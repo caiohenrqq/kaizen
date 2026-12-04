@@ -39,6 +39,7 @@ jobs:
           budget=477000
           echo "Binary size is $size bytes. Budget is $budget bytes."
           test "$size" -le "$budget"
+      - run: target/x86_64-unknown-linux-musl/release/kaizen check rules/AGENTS.md
       - run: cargo install --locked --version 0.22.3 cargo-deny
       - run: cargo deny check
       - run: cargo install --locked --version 0.10.1 cargo-machete

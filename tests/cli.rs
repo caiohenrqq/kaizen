@@ -10,8 +10,9 @@ fn help_lists_the_available_options() {
     assert!(output.status.success());
     assert_eq!(output.stderr, b"");
     let help = String::from_utf8(output.stdout).unwrap();
-    assert!(help.contains("Usage: kaizen [OPTIONS]"));
+    assert!(help.contains("Usage: kaizen [OPTIONS] [COMMAND]"));
     assert!(help.contains("--version"));
+    assert!(help.contains("check <FILE>"));
 }
 
 #[test]
@@ -31,7 +32,12 @@ fn version_matches_the_package_version() {
 
 #[test]
 fn unexpected_arguments_fail_with_usage_hint() {
-    for args in [&["unknown"][..], &["--version", "extra"]] {
+    for args in [
+        &["unknown"][..],
+        &["--version", "extra"],
+        &["check"],
+        &["check", "rules/AGENTS.md", "extra"],
+    ] {
         let output = Command::new(env!("CARGO_BIN_EXE_kaizen"))
             .args(args)
             .output()
@@ -41,4 +47,20 @@ fn unexpected_arguments_fail_with_usage_hint() {
         assert_eq!(output.stdout, b"");
         assert!(String::from_utf8(output.stderr).unwrap().contains("--help"));
     }
+}
+
+#[test]
+fn check_reports_the_file_and_line_on_failure() {
+    let output = Command::new(env!("CARGO_BIN_EXE_kaizen"))
+        .args(["check", "rules/probation.md"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, b"");
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("rules/probation.md:1: missing ## Core")
+    );
 }
