@@ -46,4 +46,4 @@ Name branches `<type>/<issue>-<slug>`. Add `Closes #<n>` to the pull request and
 
 Release notes are generated from the merged pull request titles. Write each title as a Conventional Commit header that reads well to users. Leave the package version to the release.
 
-For a release, bump the Cargo version and lockfile in a `chore: release X.Y.Z` pull request. After it merges, tag that commit on `main` as `vX.Y.Z`. The tag workflow publishes the generated notes and attaches the Linux binary and its SHA-256 checksum. Use a minor release for a Friday retro and a patch for a hotfix.
+For a release, bump the Cargo version and lockfile in a `chore: release X.Y.Z` pull request. After it merges, create an annotated `vX.Y.Z` tag on that commit on `main`. Write one to five highlight bullets in the tag message, each starting with a bold lead such as `- **Faster checks.** ...`. The tag workflow publishes these highlights above the generated notes and attaches the Linux binary and its SHA-256 checksum. Use a minor release for a Friday retro and a patch for a hotfix.
