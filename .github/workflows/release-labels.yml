@@ -1,0 +1,61 @@
+name: release labels
+
+on:
+  pull_request_target:
+    types: [opened, edited, reopened]
+
+permissions: {}
+
+concurrency:
+  group: release-labels-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  label:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Set the release label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^([a-z]+)(\(([^()]+)\))?!?:[[:space:]]+[^[:space:]]'
+          label=
+          if [[ $PR_TITLE =~ $pattern ]]; then
+            case "${BASH_REMATCH[3]}:${BASH_REMATCH[1]}" in
+              rules:*) label=rules ;;
+              *:feat) label=features ;;
+              *:fix) label=fixes ;;
+              *:chore|*:ci|*:build|*:docs|*:test|*:refactor|*:perf|*:style) label=maintenance ;;
+            esac
+          fi
+
+          repo="repos/$GH_REPO"
+          issue="$repo/issues/$PR_NUMBER"
+          # Skip stale events after another title edit.
+          current=$(gh api "$issue" --jq 'select(.title == env.PR_TITLE) | [.labels[].name] | @json')
+          [[ -n $current ]] || exit 0
+          current=$(jq -r '.[]' <<< "$current")
+
+          if [[ -n $label ]] && ! grep -Fxiq -- "$label" <<< "$current"; then
+            if ! gh api "$repo/labels/$label" --silent 2>/dev/null; then
+              gh label create "$label" --force --color EDEDED
+            fi
+            gh api --method POST "$issue/labels" -f "labels[]=$label" --silent
+          fi
+
+          while IFS= read -r previous; do
+            [[ ${previous,,} == "$label" ]] && continue
+            case "${previous,,}" in
+              features|fixes|rules|maintenance)
+                gh api --method DELETE "$issue/labels/$previous" --silent ;;
+            esac
+          done <<< "$current"
