@@ -44,6 +44,6 @@ Name branches `<type>/<issue>-<slug>`. Add `Closes #<n>` to the pull request and
 
 ## Releases
 
-Add entries under `## Unreleased` in each pull request and leave the package version to the release. Start each changelog bullet with a bold lead.
+Release notes are generated from the merged pull request titles. Write each title as a Conventional Commit header that reads well to users. Leave the package version to the release.
 
-For a release, move the entries under `## X.Y.Z (YYYY-MM-DD)`, update the Cargo version and lockfile, and tag the resulting commit `vX.Y.Z`. The tag workflow publishes that section as the release notes and attaches the Linux binary and its SHA-256 checksum. Use a minor release for a Friday retro and a patch for a hotfix.
+For a release, bump the Cargo version and lockfile in a `chore: release X.Y.Z` pull request. After it merges, tag that commit on `main` as `vX.Y.Z`. The tag workflow publishes the generated notes and attaches the Linux binary and its SHA-256 checksum. Use a minor release for a Friday retro and a patch for a hotfix.

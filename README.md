@@ -63,10 +63,9 @@ src/               the CLI
 tests/             CLI smoke tests
 .githooks/         local commit-message checks
 .github/workflows/ CI and tag-triggered releases
-CHANGELOG.md       changes and release notes
 ```
 
-The CLI reads its version from Cargo. The release workflow builds the same executable for musl and uses the tagged version's changelog entry as the release notes.
+The CLI reads its version from Cargo. The release workflow builds the same executable for musl and generates the release notes from the merged pull requests.
 
 ## FAQ
 
