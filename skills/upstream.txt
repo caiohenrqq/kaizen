@@ -1,0 +1,2 @@
+# One skill per line: GitHub owner/repo, full 40-character commit, skill name.
+# Leave empty until personal installs can replace the project-level copies.

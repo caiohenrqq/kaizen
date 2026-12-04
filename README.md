@@ -20,7 +20,8 @@ Shared rules for coding agents
 Usage: kaizen [OPTIONS] [COMMAND]
 
 Commands:
-  check <FILE>   Validate a shared rules file
+  check <FILE>      Validate a shared rules file
+  install [--plan]  Set up shared rules and skills from the current checkout
 
 Options:
   -h, --help     Print help
@@ -38,7 +39,7 @@ Kaizen (改善) is Japanese for continuous improvement. The planned Friday retro
 ## Features
 
 - **CLI:** a dependency-free Rust CLI with `--help` and `--version`, built as a static Linux binary.
-- **Shared rules:** a rules file for Claude Code and Codex with a format validator. Rule linking and skills are planned.
+- **Shared rules and skills:** links one validated rules file and the checkout's skills into Claude Code and Codex. Preview changes with `install --plan`.
 - **Local evidence:** hook capture with secret scrubbing, friction counters and rule hotfixes backed by evidence (planned).
 - **Friday retro:** reviews results, reverts harmful changes and puts doubtful rules on probation (planned).
 
@@ -56,7 +57,11 @@ cargo build --locked
 ./target/debug/kaizen --version
 ./target/debug/kaizen --help
 ./target/debug/kaizen check rules/AGENTS.md
+./target/debug/kaizen install --plan
+./target/debug/kaizen install
 ```
+
+Run `kaizen install` from the checkout root. Keep the checkout in place so both agents can follow the links. If a destination already contains a different file or link, kaizen names it and stops. Move it aside before retrying.
 
 The release workflow attaches a `kaizen-x86_64-unknown-linux-musl` binary and its `.sha256` checksum to each versioned release.
 
@@ -65,7 +70,8 @@ The release workflow attaches a `kaizen-x86_64-unknown-linux-musl` binary and it
 ```text
 src/               the CLI
 rules/             shared rules and inactive rules on probation
-tests/             CLI smoke tests
+skills/            local skill directories and the pinned upstream manifest
+tests/             CLI tests
 .githooks/         local commit-message checks
 .github/workflows/ CI and tag-triggered releases
 ```
@@ -74,12 +80,16 @@ The CLI reads its version from Cargo. The release workflow builds the same execu
 
 `kaizen check` validates the shared file's section order, rule metadata, and line and sentence limits. Review-by dates are checked against the current UTC date.
 
+`kaizen install` links `rules/AGENTS.md` into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`. It links local skills into `~/.claude/skills` and `~/.agents/skills`. Running it again skips links and upstream skills already installed.
+
+[`skills/upstream.txt`](skills/upstream.txt) starts empty. Each entry names a GitHub repository, a full commit SHA and one skill. With entries, kaizen uses `npx skills` to install each pin in its own directory under `~/.local/share/kaizen/upstream`, then links the results into the same user skill folders. Node.js and `npx` are needed only to install upstream skills.
+
 ## FAQ
 
 <details>
-<summary><b>Does kaizen link my rules or collect session data yet?</b></summary>
+<summary><b>Does kaizen collect session data yet?</b></summary>
 
-Rule linking and local event capture are planned. The CLI can validate the shared rules file.
+Local event capture is planned.
 
 </details>
 
