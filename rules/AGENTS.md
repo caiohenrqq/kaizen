@@ -12,7 +12,7 @@ Write each rule as `- ID | status | YYYY-MM-DD | instruction`. Start section des
 - PRIV-001 | active | 2027-03-04 | Keep private names, account details, credentials, production data, and raw session text out of public artifacts.
 - PRIV-002 | active | 2027-03-04 | Share evidence as counts and redacted one-line summaries. Send project-specific lessons to their own project.
 - AGENT-001 | active | 2027-03-04 | Launch Codex through `codex-account` with the `personal` account by default. Let the launcher isolate account logins.
-- AGENT-002 | active | 2027-03-04 | Use `secondary` when `personal` reaches its limit and the owner authorizes the switch. Honor launcher restrictions.
+- AGENT-002 | active | 2027-03-04 | Switch to `secondary` when `personal` reaches its limit. Resume the same session by its ID.
 - AGENT-003 | active | 2027-03-04 | Check available usage before long Codex runs. Report launcher refusals to the owner.
 
 ## Profile
