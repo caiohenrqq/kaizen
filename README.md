@@ -82,7 +82,7 @@ The CLI reads its version from Cargo. The release workflow builds the same execu
 
 `kaizen install` links `rules/AGENTS.md` into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`. It links local skills into `~/.claude/skills` and `~/.agents/skills`. Running it again skips links and upstream skills already installed.
 
-[`skills/upstream.txt`](skills/upstream.txt) starts empty. Each entry names a GitHub repository, a full commit SHA and one skill. With entries, kaizen uses `npx skills` to install each pin in its own directory under `~/.local/share/kaizen/upstream`, then links the results into the same user skill folders. Node.js and `npx` are needed only to install upstream skills.
+[`skills/upstream.txt`](skills/upstream.txt) starts empty. Each entry names a GitHub repository, a full 40-character commit SHA and a relative skill directory containing `SKILL.md`. The last path component becomes the skill name. Kaizen uses Git to fetch each pinned commit once into `~/.local/share/kaizen/upstream/<owner>/<repo>/<commit>` and links the selected directories into both user skill folders.
 
 ## FAQ
 

@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -35,17 +35,35 @@ impl Fixture {
         Self { root, home, repo }
     }
 
-    fn install(&self, options: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_kaizen"))
-            .arg("install")
-            .args(options)
-            .current_dir(&self.repo)
+    fn command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
+        command
             .env("HOME", &self.home)
             .env("CODEX_HOME", self.root.join("account"))
-            .env("PATH", &self.root)
-            .env("NPX_LOG", self.root.join("npx-arguments"))
-            .output()
-            .unwrap()
+            .env("GIT_CONFIG_GLOBAL", self.root.join("gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_ALLOW_PROTOCOL", "file");
+        command
+    }
+
+    fn installer(&self, options: &[&str]) -> Command {
+        let mut command = self.command(env!("CARGO_BIN_EXE_kaizen"));
+        command.arg("install").args(options).current_dir(&self.repo);
+        command
+    }
+
+    fn install(&self, options: &[&str]) -> Output {
+        self.installer(options).output().unwrap()
+    }
+
+    fn git(&self, cwd: &Path, args: &[&str]) -> String {
+        success(
+            self.command("git")
+                .current_dir(cwd)
+                .args(args)
+                .output()
+                .unwrap(),
+        )
     }
 
     fn manifest(&self, contents: &str) {
@@ -53,21 +71,66 @@ impl Fixture {
         fs::write(self.repo.join("skills/upstream.txt"), contents).unwrap();
     }
 
-    fn upstream(&self) {
-        self.manifest(&format!("example/skills {PIN} demo\n"));
-        let npx = self.root.join("npx");
-        fs::write(
-            &npx,
-            concat!(
-                "#!/bin/sh\n",
-                "set -eu\n",
-                "printf '%s\\n' \"$@\" >> \"$NPX_LOG\"\n",
-                "/bin/mkdir -p \"$HOME/.agents/skills/demo\"\n",
-                "printf '%s\\n' 'Upstream skill' > \"$HOME/.agents/skills/demo/SKILL.md\"\n"
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(npx, fs::Permissions::from_mode(0o755)).unwrap();
+    fn route_upstream_locally(&self) -> PathBuf {
+        let remotes = self.root.join("remotes");
+        fs::create_dir_all(remotes.join("example")).unwrap();
+        // Exercise the actual fetch using Git's URL rewriting in the fixture config.
+        self.git(
+            &self.root,
+            &[
+                "config",
+                "--global",
+                &format!("url.file://{}/.insteadOf", remotes.display()),
+                "https://github.com/",
+            ],
+        );
+        remotes.join("example/skills")
+    }
+
+    fn upstream(&self) -> (String, PathBuf) {
+        let bare = self.route_upstream_locally();
+        let source = self.root.join("upstream");
+        fs::create_dir(&source).unwrap();
+        self.git(&source, &["init", "--object-format=sha1"]);
+        for name in ["demo", "other"] {
+            let skill = source.join("packages").join(name);
+            fs::create_dir_all(&skill).unwrap();
+            fs::write(skill.join("SKILL.md"), "Pinned skill\n").unwrap();
+        }
+        self.git(&source, &["add", "."]);
+        self.commit(&source);
+        let commit = self.git(&source, &["rev-parse", "HEAD"]).trim().to_owned();
+        fs::write(source.join("packages/demo/SKILL.md"), "Newer skill\n").unwrap();
+        self.commit(&source);
+        self.git(&source, &["clone", "--bare", ".", bare.to_str().unwrap()]);
+
+        self.manifest(&format!(
+            "example/skills {commit} packages/demo\nexample/skills {commit} packages/other\n"
+        ));
+        (commit, bare)
+    }
+
+    fn commit(&self, source: &Path) {
+        self.git(
+            source,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "-am",
+                "Update skills",
+            ],
+        );
+    }
+
+    fn store(&self, commit: &str) -> PathBuf {
+        self.home
+            .join(".local/share/kaizen/upstream/example/skills")
+            .join(commit)
     }
 
     fn assert_link(&self, target: &str, source: &Path) {
@@ -93,7 +156,13 @@ fn success(output: Output) -> String {
 #[test]
 fn installs_rules_when_skills_are_missing() {
     let fixture = Fixture::new();
-    success(fixture.install(&[]));
+    success(
+        fixture
+            .installer(&[])
+            .env("PATH", &fixture.root)
+            .output()
+            .unwrap(),
+    );
 
     let rules = fixture.repo.join("rules/AGENTS.md");
     fixture.assert_link(".claude/CLAUDE.md", &rules);
@@ -117,12 +186,18 @@ fn links_local_skills_and_reports_no_changes_on_second_run() {
 }
 
 #[test]
-fn plan_lists_changes_without_writing_or_running_npx() {
+fn plan_lists_changes_without_writing_or_running_git() {
     let fixture = Fixture::new();
-    fixture.upstream();
+    fixture.manifest(&format!("example/skills {PIN} packages/demo\n"));
     fs::create_dir(fixture.repo.join("skills/local")).unwrap();
 
-    let plan = success(fixture.install(&["--plan"]));
+    let plan = success(
+        fixture
+            .installer(&["--plan"])
+            .env("PATH", &fixture.root)
+            .output()
+            .unwrap(),
+    );
     for entry in [
         ".claude/CLAUDE.md",
         ".codex/AGENTS.md",
@@ -135,13 +210,12 @@ fn plan_lists_changes_without_writing_or_running_npx() {
         assert!(plan.contains(entry), "{plan}");
     }
     assert!(fs::read_dir(&fixture.home).unwrap().next().is_none());
-    assert!(!fixture.root.join("npx-arguments").exists());
 }
 
 #[test]
 fn foreign_file_or_dangling_link_blocks_install_before_any_changes() {
     let fixture = Fixture::new();
-    fixture.upstream();
+    fixture.manifest(&format!("example/skills {PIN} packages/demo\n"));
     fs::create_dir(fixture.home.join(".codex")).unwrap();
     let target = fixture.home.join(".codex/AGENTS.md");
     fs::write(&target, "Foreign rules").unwrap();
@@ -153,7 +227,7 @@ fn foreign_file_or_dangling_link_blocks_install_before_any_changes() {
     assert!(error.contains("Move it aside"));
     assert_eq!(fs::read_to_string(&target).unwrap(), "Foreign rules");
     assert!(!fixture.home.join(".claude").exists());
-    assert!(!fixture.root.join("npx-arguments").exists());
+    assert!(!fixture.store(PIN).exists());
 
     fs::remove_file(&target).unwrap();
     symlink("missing", &target).unwrap();
@@ -162,20 +236,103 @@ fn foreign_file_or_dangling_link_blocks_install_before_any_changes() {
 }
 
 #[test]
-fn installs_a_pinned_upstream_skill_only_once() {
+fn fetches_the_pin_once_for_multiple_skills() {
     let fixture = Fixture::new();
-    fixture.upstream();
-    success(fixture.install(&[]));
-
-    for dir in [".claude/skills", ".agents/skills"] {
-        let skill = fixture.home.join(dir).join("demo/SKILL.md");
-        assert_eq!(fs::read_to_string(skill).unwrap(), "Upstream skill\n");
-    }
-    assert!(success(fixture.install(&[])).contains("No changes"));
-    assert_eq!(
-        fs::read_to_string(fixture.root.join("npx-arguments")).unwrap(),
-        format!(
-            "skills\nadd\nexample/skills@{PIN}\n-g\n-a\nclaude-code\ncodex\n--skill\ndemo\n-y\n"
-        )
+    let (commit, remote) = fixture.upstream();
+    let foreign_index = fixture.root.join("foreign-index");
+    fs::write(&foreign_index, "Foreign file").unwrap();
+    let output = success(
+        fixture
+            .installer(&[])
+            .env("GIT_INDEX_FILE", &foreign_index)
+            .output()
+            .unwrap(),
     );
+    assert_eq!(fs::read_to_string(foreign_index).unwrap(), "Foreign file");
+    assert_eq!(output.matches("Fetch ").count(), 1);
+
+    let store = fixture.store(&commit);
+    assert_eq!(
+        fs::read_to_string(store.join(".git/HEAD")).unwrap().trim(),
+        commit
+    );
+    assert_eq!(
+        fs::read_to_string(store.join(".git/shallow"))
+            .unwrap()
+            .trim(),
+        commit
+    );
+    for dir in [".claude/skills", ".agents/skills"] {
+        for name in ["demo", "other"] {
+            let target = format!("{dir}/{name}");
+            fixture.assert_link(&target, &store.join("packages").join(name));
+            let skill = fixture.home.join(target).join("SKILL.md");
+            assert_eq!(fs::read_to_string(skill).unwrap(), "Pinned skill\n");
+        }
+    }
+    fs::rename(remote, fixture.root.join("offline")).unwrap();
+    assert!(success(fixture.install(&[])).contains("No changes"));
+}
+
+#[test]
+fn failed_fetch_removes_the_new_checkout_and_preserves_foreign_directories() {
+    let fixture = Fixture::new();
+    fixture.route_upstream_locally();
+    fixture.manifest(&format!("example/skills {PIN} packages/demo\n"));
+    let store = fixture.store(PIN);
+
+    fs::create_dir_all(&store).unwrap();
+    let foreign = store.join("keep");
+    fs::write(&foreign, "Foreign file").unwrap();
+    let output = fixture.install(&[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("Move it aside")
+    );
+    assert_eq!(fs::read_to_string(&foreign).unwrap(), "Foreign file");
+
+    fs::rename(&store, fixture.root.join("saved")).unwrap();
+    let output = fixture.install(&[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("git fetch failed")
+    );
+    assert!(!store.exists());
+    assert!(!fixture.home.join(".claude").exists());
+}
+
+#[test]
+fn rejects_a_missing_skill_file_before_linking() {
+    let fixture = Fixture::new();
+    let (commit, _) = fixture.upstream();
+    fixture.manifest(&format!("example/skills {commit} packages\n"));
+
+    let output = fixture.install(&[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("packages/SKILL.md")
+    );
+    assert!(!fixture.home.join(".claude").exists());
+}
+
+#[test]
+fn rejects_paths_outside_the_pin_before_writing() {
+    let fixture = Fixture::new();
+    for path in ["/demo", "packages/../demo"] {
+        fixture.manifest(&format!("example/skills {PIN} {path}\n"));
+        let output = fixture.install(&["--plan"]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .contains("upstream.txt:1")
+        );
+    }
+    assert!(fs::read_dir(&fixture.home).unwrap().next().is_none());
 }
