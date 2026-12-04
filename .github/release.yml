@@ -1,0 +1,13 @@
+changelog:
+  exclude:
+    labels: [dependencies]
+    authors: ['dependabot[bot]']
+  categories:
+    - title: Features
+      labels: [features]
+    - title: Fixes
+      labels: [fixes]
+    - title: Rules
+      labels: [rules]
+    - title: Maintenance
+      labels: [maintenance, '*']
