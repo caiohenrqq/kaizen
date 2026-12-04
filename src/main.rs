@@ -1,4 +1,5 @@
 mod check;
+mod install;
 
 use std::env;
 use std::process::ExitCode;
@@ -8,7 +9,8 @@ const HELP: &str = concat!(
     "\n\nUsage: kaizen [OPTIONS] [COMMAND]
 
 Commands:
-  check <FILE>   Validate a shared rules file
+  check <FILE>      Validate a shared rules file
+  install [--plan]  Set up shared rules and skills from the current checkout
 
 Options:
   -h, --help     Print help
@@ -18,19 +20,33 @@ Options:
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let option = args.next().unwrap_or_else(|| "--help".into());
-    match (option.to_str(), args.next(), args.next()) {
-        (Some("-h" | "--help"), None, None) => println!("{HELP}"),
-        (Some("-V" | "--version"), None, None) => println!("kaizen {}", env!("CARGO_PKG_VERSION")),
-        (Some("check"), Some(path), None) => {
-            if let Err(error) = check::run(&path) {
-                eprintln!("{error}");
-                return ExitCode::FAILURE;
-            }
+    let argument = args.next();
+    let result = match (option.to_str(), argument.as_deref(), args.next()) {
+        (Some("-h" | "--help"), None, None) => {
+            println!("{HELP}");
+            Ok(())
+        }
+        (Some("-V" | "--version"), None, None) => {
+            println!("kaizen {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        (Some("check"), Some(path), None) => check::run(path),
+        (Some("install"), None, None) => install::run(false),
+        (Some("install"), Some(flag), None) if flag == "--plan" => install::run(true),
+        (Some("install"), Some(flag), None) if flag == "-h" || flag == "--help" => {
+            println!(
+                "Usage: kaizen install [--plan]\n\nRun from the checkout root.\n\n  --plan  Show changes without applying them"
+            );
+            Ok(())
         }
         _ => {
             eprintln!("Unexpected arguments. Run 'kaizen --help' for usage.");
             return ExitCode::from(2);
         }
+    };
+    if let Err(error) = result {
+        eprintln!("{error}");
+        return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }

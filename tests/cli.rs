@@ -13,6 +13,7 @@ fn help_lists_the_available_options() {
     assert!(help.contains("Usage: kaizen [OPTIONS] [COMMAND]"));
     assert!(help.contains("--version"));
     assert!(help.contains("check <FILE>"));
+    assert!(help.contains("install [--plan]"));
 }
 
 #[test]
@@ -37,6 +38,8 @@ fn unexpected_arguments_fail_with_usage_hint() {
         &["--version", "extra"],
         &["check"],
         &["check", "rules/AGENTS.md", "extra"],
+        &["install", "--unknown"],
+        &["install", "--plan", "extra"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_kaizen"))
             .args(args)
