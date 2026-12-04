@@ -25,6 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # Keep the annotated tag object as well as its commit.
           persist-credentials: false
       - name: Check the tag
         run: |
@@ -51,5 +52,17 @@ jobs:
         working-directory: dist
         run: |
           asset="kaizen-$TARGET"
+          notes=()
+          tag="refs/tags/$GITHUB_REF_NAME"
+          tag_type=$(git cat-file -t "$tag")
+          if [[ $tag_type == tag ]]; then
+            highlights=$(git for-each-ref --format='%(contents)' "$tag")
+            signature=$(git for-each-ref --format='%(contents:signature)' "$tag")
+            highlights=${highlights%"$signature"}
+            if [[ $highlights =~ [^[:space:]] ]]; then
+              printf '%s\n\n' "$highlights" > highlights.md
+              notes=(--notes-file highlights.md)
+            fi
+          fi
           gh release create "$GITHUB_REF_NAME" "$asset" "$asset.sha256" \
-            --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+            --verify-tag --title "$GITHUB_REF_NAME" --generate-notes "${notes[@]}"
