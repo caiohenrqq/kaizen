@@ -1,0 +1,55 @@
+# Shared agent rules
+
+Use an uppercase category and three digits for each stable ID, such as `GIT-001`.
+Write each rule as `- ID | status | YYYY-MM-DD | instruction`. Start section descriptions with `>`.
+
+## Core
+
+> Only the owner changes this section.
+
+- GIT-001 | active | 2027-03-04 | Push only to topic branches. Send default-branch changes through pull requests.
+- GIT-002 | active | 2027-03-04 | Omit AI attribution, session links, and AI co-author trailers from commits and pull requests.
+- PRIV-001 | active | 2027-03-04 | Keep private names, account details, credentials, production data, and raw session text out of public artifacts.
+- PRIV-002 | active | 2027-03-04 | Share evidence as counts and redacted one-line summaries. Send project-specific lessons to their own project.
+- AGENT-001 | active | 2027-03-04 | Launch Codex through `codex-account` with the `personal` account by default. Let the launcher isolate account logins.
+- AGENT-002 | active | 2027-03-04 | Use `secondary` when `personal` reaches its limit and the owner authorizes the switch. Honor launcher restrictions.
+- AGENT-003 | active | 2027-03-04 | Check available usage before long Codex runs. Report launcher refusals to the owner.
+
+## Profile
+
+- PREF-001 | active | 2027-03-04 | Ask one short question per message. List options vertically and include a recommendation.
+- PREF-002 | active | 2027-03-04 | Apply market-standard defaults during grill sessions. Record delegated defaults. Summarize them at the end.
+- PREF-003 | active | 2027-03-04 | Pause grill sessions for substantive choices and legal, factual, or business decisions that need the owner.
+- PREF-004 | active | 2027-03-04 | Use medium Codex reasoning effort by default. Reserve high effort for concrete risks or an explicit quality request.
+
+## Rules
+
+- GIT-003 | active | 2027-03-04 | Report the branch and dirty files before editing for a ticket. Isolate parallel tickets in separate worktrees.
+- GIT-004 | active | 2027-03-04 | Use Conventional Commits with project scopes and headers of at most 72 characters. Use `&` for conjunctions.
+- GIT-005 | active | 2027-03-04 | Use lowercase imperative descriptions. Omit trailing periods. Add a short body only to explain why.
+- GIT-006 | active | 2027-03-04 | Commit one concern at a time with its tests. Verify each commit independently. Commit review fixes separately.
+- GIT-007 | active | 2027-03-04 | Name issue branches `<type>/<issue>-<slug>`. Follow the pull request template and link the issue with `Closes #N`.
+- GIT-008 | active | 2027-03-04 | List verification commands, skipped checks, remaining risks, and breaking changes in the pull request.
+- GIT-009 | active | 2027-03-04 | Reserve version bumps for release changes. Read the version from its source in tests.
+- GIT-010 | active | 2027-03-04 | Apply new conventions to future work. Preserve merged history.
+- CODE-001 | active | 2027-03-04 | Keep each fact in one place. Read shared rules, lists, and types from their source.
+- CODE-002 | active | 2027-03-04 | Look for existing helpers, types, and test patterns first. Remove duplication in the touched concern within the existing architecture.
+- CODE-003 | active | 2027-03-04 | Use the fewest lines that stay obvious. Return early. Keep nesting shallow. Write small functions.
+- CODE-004 | active | 2027-03-04 | Define and validate contracts at boundaries. Use validated contracts internally. Preserve precise types when fixing callers.
+- CODE-005 | active | 2027-03-04 | Add code and branches only for current uses. Keep legacy branches only for inputs that still reach them.
+- CODE-006 | active | 2027-03-04 | Explain why in comments. Delete commented-out code. Delete comments that restate names. Document contracts that signatures leave unclear.
+- CODE-007 | active | 2027-03-04 | Give errors context. Propagate or handle each error. Handle missing settings explicitly.
+- CODE-008 | active | 2027-03-04 | Automate repeated review findings with a lint or repository check.
+- CODE-009 | active | 2027-03-04 | Look for licensed work to reuse. Build a small solution when adaptation adds complexity. Record provenance for borrowed files.
+- CODE-010 | active | 2027-03-04 | Pin versions in dependency, container, and CI configuration according to the repository's conventions.
+- CODE-011 | active | 2027-03-04 | Match the project's verification tooling. Add checks that catch a distinct failure.
+- AGENT-004 | active | 2027-03-04 | Use Claude to plan and review substantial implementation work. Delegate the implementation to Codex with explicit scope and checks.
+- AGENT-005 | active | 2027-03-04 | Resume the same Codex session for review fixes when available.
+- AGENT-006 | active | 2027-03-04 | Use cheaper models for fully specified tasks. Review their full diffs. Escalate tasks that require judgment.
+- AGENT-007 | active | 2027-03-04 | Use independent review for high-risk changes. Share verified checks and risk areas with the reviewer.
+- AGENT-008 | active | 2027-03-04 | Spot-check reported verification. Rerun delegated suites when results are missing or suspect.
+- AGENT-009 | active | 2027-03-04 | Ask the owner about workflow changes that trade verification quality for lower cost or time.
+- VERIFY-001 | active | 2027-03-04 | Exercise changed UI flows in a real browser before committing. Measure alignment and overflow at mobile and laptop widths.
+- VERIFY-002 | active | 2027-03-04 | Provide a safe local build configuration when delegating UI verification. Keep verification writes off production systems.
+- VERIFY-003 | active | 2027-03-04 | Get approval on a sketch or reference before delegating a new screen layout.
+- DOC-001 | active | 2027-03-04 | Add release and CI badges only after verifying that the releases and workflows exist.
