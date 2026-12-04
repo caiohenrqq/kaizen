@@ -1,7 +1,8 @@
 use std::env;
-use std::fs::{self, DirBuilder, File};
+use std::ffi::OsString;
+use std::fs;
 use std::io::{self, ErrorKind};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, symlink};
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -23,36 +24,35 @@ pub(crate) fn run(plan: bool) -> Result<(), String> {
         Link::new(&rules, home.join(".claude/CLAUDE.md")),
         Link::new(&rules, home.join(".codex/AGENTS.md")),
     ];
-    for source in local_skills(&repo.join("skills"))? {
-        let name = source.file_name().ok_or("Missing skill directory name.")?;
+    let skills = repo.join("skills");
+    for name in local_skills(&skills)? {
+        let source = skills.join(&name);
         for dir in SKILL_DIRS {
-            links.push(Link::new(&source, home.join(dir).join(name)));
+            links.push(Link::new(&source, home.join(dir).join(&name)));
         }
     }
 
     let manifest = repo.join(MANIFEST);
     let contents = read_manifest(&manifest)?;
-    let mut downloads = Vec::new();
+    let mut checkouts: Vec<Checkout<'_>> = Vec::new();
+    let mut pending_skills = Vec::new();
     for (index, line) in contents.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let pin = Pin::parse(line).ok_or_else(|| {
+        let (repo, commit, path) = parse_pin(line).ok_or_else(|| {
             format!(
-                "{}:{}: expected owner/repo full-commit skill-name",
+                "{}:{}: expected owner/repo full-commit path/to/skill-dir",
                 manifest.display(),
                 index + 1
             )
         })?;
-        let store = home
-            .join(STORE)
-            .join(pin.repo)
-            .join(pin.commit)
-            .join(pin.name);
-        let source = store.join(SKILL_DIRS[1]).join(pin.name);
+        let store = home.join(STORE).join(repo).join(&commit);
+        let source = store.join(path);
+        let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
         for dir in SKILL_DIRS {
-            let target = home.join(dir).join(pin.name);
+            let target = home.join(dir).join(name);
             if links.iter().any(|link| link.target == target) {
                 return Err(format!(
                     "{}: multiple sources for this skill. Give it one source.",
@@ -61,8 +61,17 @@ pub(crate) fn run(plan: bool) -> Result<(), String> {
             }
             links.push(Link::new(&source, target));
         }
-        if !download_ready(&store, &source)? {
-            downloads.push((pin, store, source));
+        if checkouts.iter().any(|checkout| checkout.store == store) {
+            pending_skills.push((store, source));
+        } else if checkout_exists(&store, &commit)? {
+            require_skill(&store, &source)?;
+        } else {
+            pending_skills.push((store.clone(), source));
+            checkouts.push(Checkout {
+                repo,
+                commit,
+                store,
+            });
         }
     }
 
@@ -72,20 +81,24 @@ pub(crate) fn run(plan: bool) -> Result<(), String> {
             pending.push(link);
         }
     }
-    if pending.is_empty() && downloads.is_empty() {
+    if pending.is_empty() && checkouts.is_empty() {
         println!("Already installed. No changes.");
         return Ok(());
     }
-    for (pin, store, source) in downloads {
+    for checkout in checkouts {
         println!(
-            "Install {} from {}@{} into {}",
-            pin.name,
-            pin.repo,
-            pin.commit,
-            store.display()
+            "Fetch {}@{} into {}",
+            checkout.repo,
+            checkout.commit,
+            checkout.store.display()
         );
         if !plan {
-            pin.install(&store, &source)?;
+            checkout.install()?;
+        }
+    }
+    if !plan {
+        for (store, source) in pending_skills {
+            require_skill(&store, &source)?;
         }
     }
     for link in pending {
@@ -137,7 +150,7 @@ impl Link {
     }
 }
 
-fn local_skills(dir: &Path) -> Result<Vec<PathBuf>, String> {
+fn local_skills(dir: &Path) -> Result<Vec<OsString>, String> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -150,7 +163,7 @@ fn local_skills(dir: &Path) -> Result<Vec<PathBuf>, String> {
             .file_type()
             .map_err(|error| path_error(&entry.path(), &error))?;
         if kind.is_dir() {
-            skills.push(entry.path());
+            skills.push(entry.file_name());
         }
     }
     Ok(skills)
@@ -171,83 +184,105 @@ fn read_manifest(path: &Path) -> Result<String, String> {
     }
 }
 
-struct Pin<'a> {
-    repo: &'a str,
-    commit: &'a str,
-    name: &'a str,
+fn parse_pin(line: &str) -> Option<(&str, String, &str)> {
+    let mut fields = line.split_whitespace();
+    let (repo, commit, path) = (fields.next()?, fields.next()?, fields.next()?);
+    let (owner, project) = repo.split_once('/')?;
+    if fields.next().is_some()
+        || !valid_name(owner)
+        || !valid_name(project)
+        || commit.len() != 40
+        || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || path
+            .split('/')
+            .any(|part| matches!(part, "" | "." | ".." | ".git"))
+    {
+        return None;
+    }
+    Some((repo, commit.to_ascii_lowercase(), path))
 }
 
-impl<'a> Pin<'a> {
-    fn parse(line: &'a str) -> Option<Self> {
-        let mut fields = line.split_whitespace();
-        let (repo, commit, name) = (fields.next()?, fields.next()?, fields.next()?);
-        let (owner, project) = repo.split_once('/')?;
-        (fields.next().is_none()
-            && valid_name(owner)
-            && valid_name(project)
-            && valid_name(name)
-            && commit.len() == 40
-            && commit.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .then_some(Self { repo, commit, name })
-    }
+struct Checkout<'a> {
+    repo: &'a str,
+    commit: String,
+    store: PathBuf,
+}
 
-    fn install(&self, store: &Path, source: &Path) -> Result<(), String> {
-        // Give the external installer a new home so its writes cannot replace user skills.
-        create_parent(store)?;
-        DirBuilder::new()
-            .mode(0o700)
-            .create(store)
-            .map_err(|error| {
-                if error.kind() == ErrorKind::AlreadyExists {
-                    conflict(store)
-                } else {
-                    path_error(store, &error)
-                }
-            })?;
-        if let Err(error) = self.download(store, source) {
-            fs::remove_dir_all(store).map_err(|cleanup| {
-                format!("{error}. Cleanup failed: {}", path_error(store, &cleanup))
+impl Checkout<'_> {
+    fn install(&self) -> Result<(), String> {
+        create_parent(&self.store)?;
+        // Claim the directory before Git writes to it, even if another install races us.
+        fs::create_dir(&self.store).map_err(|error| {
+            if error.kind() == ErrorKind::AlreadyExists {
+                conflict(&self.store)
+            } else {
+                path_error(&self.store, &error)
+            }
+        })?;
+        if let Err(error) = self.fetch() {
+            fs::remove_dir_all(&self.store).map_err(|cleanup| {
+                format!(
+                    "{error}. Cleanup failed: {}",
+                    path_error(&self.store, &cleanup)
+                )
             })?;
             return Err(error);
         }
         Ok(())
     }
 
-    fn download(&self, store: &Path, source: &Path) -> Result<(), String> {
-        let pinned = format!("{}@{}", self.repo, self.commit);
-        let status = Command::new("npx")
-            .args([
-                "skills",
-                "add",
-                &pinned,
-                "-g",
-                "-a",
-                "claude-code",
-                "codex",
-                "--skill",
-                self.name,
-                "-y",
-            ])
-            .current_dir(store)
-            .env("HOME", store)
-            .env("CODEX_HOME", store.join(".codex"))
-            .env("CLAUDE_CONFIG_DIR", store.join(".claude"))
-            .env("XDG_STATE_HOME", store.join(".local/state"))
-            .env("npm_config_cache", store.join(".npm"))
-            .env("npm_config_yes", "true")
-            .status()
-            .map_err(|error| format!("Cannot run npx for {pinned}: {error}"))?;
-        if !status.success() {
-            return Err(format!(
-                "npx failed to install {} from {pinned}: {status}",
-                self.name
-            ));
+    fn fetch(&self) -> Result<(), String> {
+        let url = format!("https://github.com/{}", self.repo);
+        for args in [
+            &["init", "-q", "--template=", "--object-format=sha1"][..],
+            &["fetch", "-q", "--depth", "1", &url, &self.commit],
+            &["checkout", "-q", "--detach", "FETCH_HEAD"],
+        ] {
+            let status = git_command()
+                .arg("-C")
+                .arg(&self.store)
+                .args([
+                    "--git-dir=.git",
+                    "--work-tree=.",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ])
+                .args(args)
+                .status()
+                .map_err(|error| path_error(&self.store, &error))?;
+            if !status.success() {
+                return Err(format!(
+                    "{}: git {} failed: {status}",
+                    self.store.display(),
+                    args[0]
+                ));
+            }
         }
-        require_file(&source.join("SKILL.md"))?;
-        let ready = store.join("ready");
-        File::create_new(&ready).map_err(|error| path_error(&ready, &error))?;
-        Ok(())
+        if checkout_exists(&self.store, &self.commit)? {
+            Ok(())
+        } else {
+            Err(format!(
+                "{}: Git checkout disappeared",
+                self.store.display()
+            ))
+        }
     }
+}
+
+fn git_command() -> Command {
+    // Keep paths inherited from Git hooks out of the new checkout.
+    let mut command = Command::new("env");
+    for key in [
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_SHALLOW_FILE",
+    ] {
+        command.args(["-u", key]);
+    }
+    command.arg("git");
+    command
 }
 
 fn valid_name(name: &str) -> bool {
@@ -259,16 +294,14 @@ fn valid_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
 }
 
-fn download_ready(store: &Path, source: &Path) -> Result<bool, String> {
+fn checkout_exists(store: &Path, commit: &str) -> Result<bool, String> {
     match fs::symlink_metadata(store) {
-        Ok(metadata) if metadata.is_dir() => {
-            if require_file(&store.join("ready")).is_ok()
-                && require_file(&source.join("SKILL.md")).is_ok()
-            {
-                Ok(true)
-            } else {
-                Err(conflict(store))
-            }
+        Ok(metadata)
+            if metadata.is_dir()
+                && fs::read_to_string(store.join(".git/HEAD"))
+                    .is_ok_and(|head| head.trim() == commit) =>
+        {
+            Ok(true)
         }
         Ok(_) => Err(conflict(store)),
         Err(error) if missing_component(&error) => {
@@ -277,6 +310,25 @@ fn download_ready(store: &Path, source: &Path) -> Result<bool, String> {
         }
         Err(error) => Err(path_error(store, &error)),
     }
+}
+
+fn require_skill(store: &Path, source: &Path) -> Result<(), String> {
+    // A symlink could resolve outside the pinned checkout.
+    for dir in source.ancestors().take_while(|dir| *dir != store) {
+        let metadata = fs::symlink_metadata(dir).map_err(|error| path_error(dir, &error))?;
+        if !metadata.is_dir() {
+            return Err(format!(
+                "{}: expected a skill directory in the checkout",
+                dir.display()
+            ));
+        }
+    }
+    let file = source.join("SKILL.md");
+    let metadata = fs::symlink_metadata(&file).map_err(|error| path_error(&file, &error))?;
+    if !metadata.is_file() {
+        return Err(format!("{}: expected a file", file.display()));
+    }
+    Ok(())
 }
 
 fn require_file(path: &Path) -> Result<(), String> {
