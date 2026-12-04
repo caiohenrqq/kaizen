@@ -1,0 +1,65 @@
+name: release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: x86_64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare release notes
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Expected a tag in the form vX.Y.Z." >&2
+            exit 1
+          fi
+          mkdir dist
+          if ! awk -v version="${GITHUB_REF_NAME#v}" '
+            found && /^## / { exit }
+            found { print }
+            $1 == "##" && $2 == version && NF == 3 &&
+              $3 ~ /^\([0-9]{4}-[0-9]{2}-[0-9]{2}\)$/ { found = 1 }
+            END { if (!found) exit 1 }
+          ' CHANGELOG.md > dist/release-notes.md || ! grep -q '[^[:space:]]' dist/release-notes.md; then
+            echo "Missing changelog notes for $GITHUB_REF_NAME." >&2
+            exit 1
+          fi
+      - name: Build the binary and checksum
+        run: |
+          cargo build --release --locked --target "$TARGET"
+          binary="target/$TARGET/release/kaizen"
+          if [[ $("$binary" --version) != "kaizen ${GITHUB_REF_NAME#v}" ]]; then
+            echo "The binary version does not match $GITHUB_REF_NAME." >&2
+            exit 1
+          fi
+          asset="kaizen-$TARGET"
+          cp "$binary" "dist/$asset"
+          cd dist
+          sha256sum "$asset" > "$asset.sha256"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist
+        run: |
+          asset="kaizen-$TARGET"
+          gh release create "$GITHUB_REF_NAME" "$asset" "$asset.sha256" \
+            --verify-tag --title "$GITHUB_REF_NAME" --notes-file release-notes.md
