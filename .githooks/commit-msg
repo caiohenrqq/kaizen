@@ -1,0 +1,35 @@
+#!/bin/sh
+
+fail() {
+    printf 'commit-msg: %s\nSee AGENTS.md for commit conventions.\n' "$1" >&2
+    exit 1
+}
+
+message=$(git stripspace --strip-comments < "$1") || fail 'could not read the commit message.'
+header=$(printf '%s\n' "$message" | head -n 1)
+types='feat|fix|docs|refactor|perf|test|build|ci|chore|style|revert'
+scopes='cli|hooks|retro|rules|skills|install|ci|docs'
+
+[ "${#header}" -le 72 ] || fail 'header must be 72 characters or fewer.'
+printf '%s\n' "$header" | grep -Eq "^($types)(\(($scopes)\))?!?: [^[:space:]]" \
+    || fail 'use an allowed type and scope in a Conventional Commit header.'
+description=${header#*: }
+if printf '%s\n' "$description" | grep -Eq '^[^[:lower:]]|\.$|(^|[^[:alnum:]_])and([^[:alnum:]_]|$)'; then
+    fail 'start with a lowercase letter, omit the trailing period and write & in place of the conjunction.'
+fi
+
+if printf '%s\n' "$message" | grep -Eqi '^[[:space:]]*co-authored-by[[:space:]]*:|generated[[:space:]]+with'; then
+    fail 'remove AI attribution.'
+fi
+
+[ -z "$(printf '%s\n' "$message" | sed -n '2p')" ] || fail 'leave a blank line after the header.'
+body_lines=$(printf '%s\n' "$message" | awk '
+    NR > 2 && NF == 0 { footers = 0; next }
+    NR > 2 {
+        lines++
+        if (footers >= 0 && /^(BREAKING[ -]CHANGE|Refs): .+/) footers++
+        else footers = -1
+    }
+    END { print lines - (footers > 0 ? footers : 0) }
+')
+[ "$body_lines" -le 6 ] || fail 'body must be six lines or fewer.'

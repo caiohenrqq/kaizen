@@ -61,6 +61,7 @@ The release workflow attaches a `kaizen-x86_64-unknown-linux-musl` binary and it
 ```text
 src/               the CLI
 tests/             CLI smoke tests
+.githooks/         local commit-message checks
 .github/workflows/ CI and tag-triggered releases
 CHANGELOG.md       changes and release notes
 ```
@@ -85,7 +86,15 @@ The static binary runs directly on x86-64 Linux. Use Rustup when building from s
 
 ## Contributing
 
-Spotted a bug or a typo? Open an issue. The [CI workflow](.github/workflows/ci.yml) checks every pull request and push to `main`.
+Spotted a bug or a typo? Open an issue. Every pull request and push to `main` runs [CI](.github/workflows/ci.yml).
+
+Enable the commit-message hook once per clone.
+
+```sh
+git config core.hooksPath .githooks
+```
+
+See the commit, pull request and release conventions in [AGENTS.md](AGENTS.md).
 
 ## License
 

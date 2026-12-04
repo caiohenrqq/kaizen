@@ -1,0 +1,49 @@
+# Working on kaizen
+
+## Public repository
+
+This repository is public.
+
+- Keep private project names, email addresses and private account names out of files, commits, PRs and issues.
+- Keep secrets and raw session text out of those same places.
+- Share evidence only as counts and redacted one-line summaries.
+- Send project-specific lessons to their own project.
+
+## Code
+
+- Keep each fact in one place. Read shared rules, lists and types from their source.
+- Look for an existing helper, type or test pattern before adding one. Remove duplication in the concern you touch and keep the surrounding architecture in place.
+- Use the fewest lines that stay obvious. Return early, keep nesting shallow and write small functions.
+- State clear contracts at boundaries. Validate inputs there and use those contracts inside.
+- Add only code and branches that serve a current use.
+- Explain why in comments. Delete commented-out code and comments that restate a name. Write doc comments when the signature leaves the contract unclear.
+- Give errors context and propagate or handle each one.
+- Use `#[expect(lint, reason = "...")]` for a justified lint exception.
+- Turn a repeated review finding into a lint or a `kaizen check` rule.
+
+## Reuse or build
+
+Look for existing work to reuse, adapt or improve. Build a small version when reuse would bring unnecessary complexity. Record each borrowed file in `NOTICE` with its source, upstream commit and licence notice.
+
+## Commits
+
+Use Conventional Commits in the form `<type>(<scope>)!: <description>`. The scope and breaking-change marker are optional.
+
+- **Types.** `feat`, `fix`, `docs`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `style`, `revert`.
+- **Scopes.** `cli`, `hooks`, `retro`, `rules`, `skills`, `install`, `ci`, `docs`.
+- **Header.** Use 72 characters or fewer. Start the imperative description with a lowercase letter. Use `&` in place of the conjunction and omit the trailing period.
+- **Body.** Use the header alone by default. Explain why in one to three lines when needed. Leave a blank line after the header and use at most six nonblank body lines.
+- **Footers.** Use `Refs: #<issue>` to link an issue or `Refs: <sha>` when reverting. Use `BREAKING CHANGE: <what breaks>` to describe a breaking change.
+- **Attribution.** Keep AI attribution out of commit messages and pull requests.
+
+Commit one logical change at a time with its tests. Keep every commit green with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`. Keep review fixes in separate commits.
+
+## Branches and pull requests
+
+Name branches `<type>/<issue>-<slug>`. Add `Closes #<n>` to the pull request and complete the verification and breaking-changes fields. Rebase and merge, then delete the branch. The first commits on `main` were the bootstrap exception.
+
+## Releases
+
+Add entries under `## Unreleased` in each pull request and leave the package version to the release. Start each changelog bullet with a bold lead.
+
+For a release, move the entries under `## X.Y.Z (YYYY-MM-DD)`, update the Cargo version and lockfile, and tag the resulting commit `vX.Y.Z`. The tag workflow publishes that section as the release notes and attaches the Linux binary and its SHA-256 checksum. Use a minor release for a Friday retro and a patch for a hotfix.
