@@ -17,7 +17,10 @@ kaizen 0.1.0
 $ kaizen --help
 Shared rules for coding agents
 
-Usage: kaizen [OPTIONS]
+Usage: kaizen [OPTIONS] [COMMAND]
+
+Commands:
+  check <FILE>   Validate a shared rules file
 
 Options:
   -h, --help     Print help
@@ -35,7 +38,7 @@ Kaizen (改善) is Japanese for continuous improvement. The planned Friday retro
 ## Features
 
 - **CLI:** a dependency-free Rust CLI with `--help` and `--version`, built as a static Linux binary.
-- **Shared rules:** rules and skills for Claude Code and Codex, rule validation and an installer (planned).
+- **Shared rules:** a rules file for Claude Code and Codex with a format validator. Rule linking and skills are planned.
 - **Local evidence:** hook capture with secret scrubbing, friction counters and rule hotfixes backed by evidence (planned).
 - **Friday retro:** reviews results, reverts harmful changes and puts doubtful rules on probation (planned).
 
@@ -52,6 +55,7 @@ From a clone of this repository, run:
 cargo build --locked
 ./target/debug/kaizen --version
 ./target/debug/kaizen --help
+./target/debug/kaizen check rules/AGENTS.md
 ```
 
 The release workflow attaches a `kaizen-x86_64-unknown-linux-musl` binary and its `.sha256` checksum to each versioned release.
@@ -60,6 +64,7 @@ The release workflow attaches a `kaizen-x86_64-unknown-linux-musl` binary and it
 
 ```text
 src/               the CLI
+rules/             shared rules and inactive rules on probation
 tests/             CLI smoke tests
 .githooks/         local commit-message checks
 .github/workflows/ CI and tag-triggered releases
@@ -67,12 +72,14 @@ tests/             CLI smoke tests
 
 The CLI reads its version from Cargo. The release workflow builds the same executable for musl and generates the release notes from the merged pull requests.
 
+`kaizen check` validates the shared file's section order, rule metadata, and line and sentence limits. Review-by dates are checked against the current UTC date.
+
 ## FAQ
 
 <details>
 <summary><b>Does kaizen link my rules or collect session data yet?</b></summary>
 
-Rule linking and local event capture are planned. The bootstrap binary prints help and its version.
+Rule linking and local event capture are planned. The CLI can validate the shared rules file.
 
 </details>
 
