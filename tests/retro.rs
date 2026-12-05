@@ -154,13 +154,16 @@ impl Fixture {
     }
 
     fn retro(&self, case: &str, args: &[&str]) -> Output {
-        self.cmd(env!("CARGO_BIN_EXE_kaizen"))
-            .current_dir(&self.repo)
+        self.retro_command(case, args).output().unwrap()
+    }
+
+    fn retro_command(&self, case: &str, args: &[&str]) -> Command {
+        let mut cmd = self.cmd(env!("CARGO_BIN_EXE_kaizen"));
+        cmd.current_dir(&self.repo)
             .env("RETRO_CASE", case)
             .arg("retro")
-            .args(args)
-            .output()
-            .unwrap()
+            .args(args);
+        cmd
     }
 
     fn log_event(&self, age: u64, offset: u64, signal: &str, project: &str) {
@@ -730,7 +733,14 @@ fn cleans_up_a_failed_post_checkout_hook() {
     fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     f.git(&["config", "core.hooksPath", hooks.to_str().unwrap()]);
-    failure(f.retro("empty", &[]), "git worktree add for retro");
+    let alias = f.root.join("state-alias");
+    std::os::unix::fs::symlink(f.state.parent().unwrap(), &alias).unwrap();
+    let output = f
+        .retro_command("empty", &[])
+        .env("XDG_STATE_HOME", alias)
+        .output()
+        .unwrap();
+    failure(output, "git worktree add for retro");
     f.assert_no_publish();
     assert!(fs::read_dir(&f.state).unwrap().all(|entry| {
         !entry

@@ -69,6 +69,9 @@ impl<'a> Checkout<'a> {
         let origin = git_at(root, &["remote", "get-url", "origin"])?
             .trim_end()
             .to_owned();
+        let state = state
+            .canonicalize()
+            .map_err(|error| format!("cannot resolve retro state directory: {error}"))?;
         let branch = format!("retro/{week}");
         let journal_path = state.join(format!("{JOURNAL_PREFIX}{week}.json"));
         let journal = PublishState::load(&journal_path, &origin)?;
@@ -90,7 +93,7 @@ impl<'a> Checkout<'a> {
         let mut add = command("git", root);
         add.args(["worktree", "add"]);
         let target = if let Some(record) = &journal {
-            record.clean_interrupted_checkout(root, state, week)?;
+            record.clean_interrupted_checkout(root, &state, week)?;
             add.arg("--detach");
             &base
         } else {
