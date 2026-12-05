@@ -17,7 +17,7 @@ use std::path::Path;
 use std::process::Command;
 
 const REVIEW_WINDOW: u64 = 14;
-const PRIVATE_LEDGER: &str = "retro-projects.tsv";
+const PRIVATE_LEDGER: &str = "retro-local.tsv";
 const PROGRAM: &str = "retro/program.md";
 
 pub(crate) fn run(dry: bool) -> Result<(), String> {
@@ -47,7 +47,8 @@ pub(crate) fn run(dry: bool) -> Result<(), String> {
         .as_deref()
         .map_or_else(|error| format!("Failed: {error}"), str::to_owned);
     let full = summary.render(&week, &short);
-    let saved = private_write(&state.join(format!("retro-{week}.md")), &full);
+    let path = state.join(format!("retro-{week}.md"));
+    let saved = save_summary(&path, &full);
     if dry {
         print!("{full}");
     }
@@ -105,6 +106,16 @@ fn notify(root: &Path, text: &str) {
         Ok(output) => eprintln!("notify-send failed ({})", output.status),
         Err(error) => eprintln!("notify-send: {error}"),
     }
+}
+
+fn save_summary(path: &Path, latest: &str) -> Result<(), String> {
+    let previous = optional(path)?;
+    let contents = if previous.is_empty() {
+        latest.to_owned()
+    } else {
+        format!("{latest}\n---\n\n{previous}")
+    };
+    private_write(path, &contents)
 }
 
 fn private_write(path: &Path, text: &str) -> Result<(), String> {
@@ -223,13 +234,9 @@ fn plan(
     let public_before = optional(&cwd.join(ledger::PATH))?;
     let private_before = optional(&state.join(PRIVATE_LEDGER))?;
     let mut rows = evidence::rows(&public_before)?;
-    let local_rows = evidence::rows(&private_before)?;
+    rows.extend(evidence::rows(&private_before)?);
     let mut seen = BTreeSet::new();
-    if rows
-        .iter()
-        .chain(&local_rows)
-        .any(|row| !seen.insert(row.hash))
-    {
+    if rows.iter().any(|row| !seen.insert(row.hash)) {
         return Err("duplicate evidence hash in the retro ledgers".into());
     }
     let trials = rules::trials(cwd, base, &before.shared)?;
@@ -296,7 +303,12 @@ fn plan(
     let has_other_work = public_ledger != public_before
         || rules.shared != before.shared
         || rules.probation != before.probation;
-    append_judgments(&mut public_ledger, &judges, today, has_other_work)?;
+    let judge_ledger = if has_other_work {
+        &mut public_ledger
+    } else {
+        &mut private_ledger
+    };
+    append_judgments(judge_ledger, &judges, today)?;
     rules.validate(cwd, &before.shared)?;
     Ok(Plan {
         before,
@@ -309,22 +321,19 @@ fn plan(
 }
 
 fn append_judgments(
-    public_ledger: &mut String,
+    ledger: &mut String,
     judges: &[rules::Judgment],
     today: u64,
-    has_other_work: bool,
 ) -> Result<(), String> {
     for judge in judges {
-        if has_other_work || judge.verdict != rules::Verdict::NotEnoughData {
-            ledger::Row {
-                day: today,
-                hash: &judge.hash,
-                verdict: judge.verdict.label(),
-                rule: &judge.id,
-                summary: &judge.summary,
-            }
-            .append(public_ledger)?;
+        ledger::Row {
+            day: today,
+            hash: &judge.hash,
+            verdict: judge.verdict.label(),
+            rule: &judge.id,
+            summary: &judge.summary,
         }
+        .append(ledger)?;
     }
     Ok(())
 }
