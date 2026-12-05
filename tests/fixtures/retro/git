@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+if [ "${RETRO_CASE:-}" = tag-failure ] && [ "$1" = push ]; then
+    for argument do
+        case "$argument" in
+            refs/tags/*)
+                echo 'Fixture interrupted the tag push' >&2
+                exit 1
+                ;;
+        esac
+    done
+fi
+exec "$FIXTURE_GIT" "$@"

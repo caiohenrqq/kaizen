@@ -61,6 +61,7 @@ impl Fixture {
         for (name, script) in [
             ("claude", include_str!("fixtures/retro/claude")),
             ("gh", include_str!("fixtures/retro/gh")),
+            ("git", include_str!("fixtures/retro/git")),
             ("notify-send", include_str!("fixtures/retro/notify-send")),
         ] {
             let path = fixture.root.join("bin").join(name);
@@ -90,9 +91,15 @@ impl Fixture {
     fn cmd(&self, program: &str) -> Command {
         let mut path = vec![self.root.join("bin")];
         path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+        let git = path[1..]
+            .iter()
+            .map(|dir| dir.join("git"))
+            .find(|path| path.is_file())
+            .unwrap();
         let mut cmd = Command::new(program);
         cmd.env("PATH", std::env::join_paths(path).unwrap())
             .env("FIXTURE_ROOT", &self.root)
+            .env("FIXTURE_GIT", git)
             .env("HOME", self.root.join("home"))
             .env("XDG_STATE_HOME", self.root.join("state"))
             .env("XDG_CONFIG_HOME", self.root.join("config"))
@@ -549,5 +556,37 @@ fn stops_before_auto_merge_if_main_moves_during_ci() {
     assert!(!f.root.join("auto-merges").exists());
     assert_eq!(f.remote(&["tag"]), "");
     failure(f.retro("base-change", &[]), "already exists");
+    f.assert_clean();
+}
+
+#[test]
+fn resumes_an_interrupted_tag_push_without_another_release_bump() {
+    let f = Fixture::new();
+    f.evidence();
+    failure(f.retro("tag-failure", &[]), "remains pending");
+    assert_eq!(f.remote(&["tag"]), "");
+    assert_eq!(f.git(&["tag"]), format!("v{}\n", next_minor()));
+    let record = f.state.join("retro-pending-tag.json");
+    assert!(record.is_file());
+    let dry = success(f.retro("happy", &["--dry-run"]));
+    assert!(dry.contains("Pending release tag"));
+    assert!(record.is_file());
+    assert_eq!(f.remote(&["tag"]), "");
+
+    success(f.retro("happy", &[]));
+    let merge = fs::read_to_string(f.root.join("merged-2")).unwrap();
+    assert_eq!(
+        f.remote(&["rev-parse", &format!("v{}^{{}}", next_minor())]),
+        merge
+    );
+    assert!(!record.exists());
+    assert_eq!(
+        fs::read_to_string(f.root.join("auto-merges")).unwrap(),
+        "1\n2\n"
+    );
+    assert_eq!(
+        fs::read_to_string(f.root.join("models")).unwrap(),
+        "sonnet\nopus\n"
+    );
     f.assert_clean();
 }
