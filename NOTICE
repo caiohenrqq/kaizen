@@ -40,6 +40,8 @@ Upstream commit: 6f7f7831a625f040a8e06a0e7954826b87ce775a
 
 - `skills/productivity/writing-for-agents` → `skills/writing-for-agents` (adapted into a short guide with linked references)
 - `skills/productivity/grilling` → `skills/grilling` (adapted to look up facts inline before escalating research)
+- `skills/engineering/diagnosing-bugs` → `skills/diagnosing-bugs` (adapted into six short phases with linked references)
+- `skills/engineering/diagnosing-bugs/scripts/hitl-loop.template.sh` → `skills/diagnosing-bugs/references/hitl-loop.template.sh` (copied verbatim)
 
 MIT License
 
