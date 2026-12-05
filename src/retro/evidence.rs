@@ -70,8 +70,9 @@ impl Evidence {
         }
         if signal == "session_start" && (earliest_session..=*days.end()).contains(&day) {
             let harness = event["harness"].as_str().ok_or("missing session harness")?;
-            let session = session.ok_or("missing session ID")?;
-            self.sessions.push((day, format!("{harness}:{session}")));
+            // Older stats inputs may have a session start without an ID.
+            self.sessions
+                .push((day, format!("{harness}:{}", session.unwrap_or(line))));
         }
         if !days.contains(&day) {
             return Ok(());
@@ -94,7 +95,11 @@ impl Evidence {
             return false;
         }
         let lower = text.to_lowercase();
-        let words = || lower.split(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '_' | '-'));
+        let words = || {
+            lower
+                .split(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '_' | '-' | '.'))
+                .map(|word| word.trim_matches('.'))
+        };
         !words().any(|word| self.private.contains(word))
             && !self
                 .private

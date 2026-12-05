@@ -22,6 +22,8 @@ case "$model" in
                         {verdict: "project_specific", project, summary: "Keep the local test."}
                       elif $mode == "unredacted" then
                         {summary: .snippet}
+                      elif $mode == "private-name" then
+                        {summary: ("Keep the rules in " + .project + ".")}
                       else {} end
                 )} | {is_error: false, subtype: "success", structured_output: .}
             '
@@ -40,6 +42,7 @@ case "$model" in
                     elif $mode == "core" then [$add | .op="reword" | .id="CODE-001"]
                     elif $mode == "invalid-id" then [$add | .id="NEW-001"]
                     elif $mode == "delete-active" then [$add | del(.text) | .op="delete_from_probation" | .id="CODE-002"]
+                    elif $mode == "renew" then [$add | del(.text) | .op="renew" | .id="CODE-002" | .review_by="2099-04-01"]
                     elif $mode == "probation" then [$add | del(.text) | .op="to_probation" | .id="CODE-002"]
                     elif $mode == "delete-probation" then [$add | del(.text) | .op="delete_from_probation" | .id="CODE-004"]
                     else [] end
