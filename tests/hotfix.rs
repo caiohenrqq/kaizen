@@ -146,6 +146,18 @@ esac
             .to_owned()
     }
 
+    fn assert_title(&self, title: &str) {
+        let branch = self.published_branch();
+        let args = fs::read_to_string(self.root.join("gh-args")).unwrap();
+        assert!(args.contains(&format!(
+            "pr\ncreate\n--base\ntrunk\n--head\n{branch}\n--title\n{title}\n--body-file\n-\n"
+        )));
+        assert_eq!(
+            self.git(&self.remote, &["show", "-s", "--format=%B", &branch]),
+            format!("{title}\n\nEvidence: {EVIDENCE}\n\n")
+        );
+    }
+
     fn assert_no_pr(&self) {
         assert!(!self.root.join("gh-args").exists());
         assert_eq!(
@@ -195,10 +207,8 @@ fn opens_an_auto_rebase_pr_and_updates_default_after_merge() {
     assert!(output.contains("Set CODE-001 to trial"));
     let branch = fixture.published_branch();
     assert!(branch.starts_with("fix/hotfix-code-001-"));
+    fixture.assert_title("fix(rules): update CODE-001");
     let args = fs::read_to_string(fixture.root.join("gh-args")).unwrap();
-    assert!(args.contains(&format!(
-        "pr\ncreate\n--base\ntrunk\n--head\n{branch}\n--title\nfix(rules): update CODE-001\n--body-file\n-\n"
-    )));
     assert!(args.contains("pr\nmerge\nhttps://example.invalid/pull/1\n--auto\n--rebase\n"));
     assert!(args.contains("--repo\n"));
     let body = fs::read_to_string(fixture.root.join("pr-body")).unwrap();
@@ -211,10 +221,6 @@ fn opens_an_auto_rebase_pr_and_updates_default_after_merge() {
         assert!(body.contains(&format!("## {heading}\n")));
     }
     assert!(body.contains(EVIDENCE));
-    assert_eq!(
-        fixture.git(&fixture.remote, &["show", "-s", "--format=%B", &branch]),
-        format!("fix(rules): update CODE-001\n\nEvidence: {EVIDENCE}\n\n")
-    );
     assert_eq!(
         fs::read_to_string(fixture.repo.join(RULES)).unwrap(),
         INITIAL
@@ -309,9 +315,28 @@ fn inserts_a_new_rule_on_the_fresh_base_as_a_trial() {
     ));
 
     success(fixture.hotfix("CODE-003"));
+    fixture.assert_title("fix(rules): add CODE-003");
     let rules = fs::read_to_string(fixture.repo.join(RULES)).unwrap();
     assert!(rules.contains("Keep the expanded test."));
     assert!(rules.ends_with("- CODE-003 | trial | 2099-01-01 | Keep tests local.\n"));
+}
+
+#[test]
+fn removes_a_rule_and_keeps_an_adjacent_upstream_edit() {
+    let fixture = Fixture::new();
+    fixture.advance_default("original test", "expanded test");
+    let edited = INITIAL.replace(
+        "- CODE-001 | active | 2099-01-01 | Use the original helper.\n",
+        "",
+    );
+    fixture.write(&edited);
+
+    success(fixture.hotfix("CODE-001"));
+    fixture.assert_title("fix(rules): remove CODE-001");
+    assert_eq!(
+        fs::read_to_string(fixture.repo.join(RULES)).unwrap(),
+        edited.replace("original test", "expanded test")
+    );
 }
 
 #[test]
