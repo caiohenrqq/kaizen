@@ -10,6 +10,7 @@ mod local;
 mod retro;
 mod scrub;
 mod stats;
+mod transcript;
 
 use std::env;
 use std::process::ExitCode;
