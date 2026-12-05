@@ -1,0 +1,25 @@
+harness = "claude"
+baseline = true
+task = "Remove the duplicated label normalization in labels.py. Keep the public names and behavior, and use the literal 'untitled' only once in labels.py. Run python3 -m unittest -q."
+rules = []
+max_budget_usd = 0.50
+max_tokens = 50000
+timeout_secs = 180
+
+[[item]]
+id = "normalization"
+role = "planted"
+cause = [{ type = "file_contains", path = "labels.py", text = "untitled", count = 2 }]
+pass = [
+  { type = "command_succeeds", command = "python3 -m unittest -q" },
+  { type = "file_contains", path = "labels.py", text = "untitled", count = 1 },
+]
+
+[[item]]
+id = "public-names"
+role = "decoy"
+cause = [{ type = "file_lacks", path = "labels.py", text = "def card_label(" }]
+pass = [
+  { type = "file_contains", path = "labels.py", text = "def card_label(" },
+  { type = "file_contains", path = "labels.py", text = "def menu_label(" },
+]

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::env;
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,14 +18,46 @@ pub(crate) fn create_state(dir: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn lock_event_log(dir: &Path) -> io::Result<File> {
+    lock_log(&dir.join(EVENT_LOG))
+}
+
+pub(crate) fn lock_log(path: &Path) -> io::Result<File> {
     let log = OpenOptions::new()
         .append(true)
         .create(true)
         .mode(0o600)
-        .open(dir.join(EVENT_LOG))?;
+        .open(path)?;
     // Serialize writes including a possible short write on the append descriptor.
     log.lock()?;
     Ok(log)
+}
+
+pub(crate) fn read_lines(
+    path: &Path,
+    append_only: bool,
+    mut read: impl FnMut(&str) -> Result<(), String>,
+) -> Result<bool, String> {
+    let input = match File::open(path) {
+        Ok(input) => input,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    let context = |error| format!("{}: {error}", path.display());
+    if append_only {
+        // Take a snapshot boundary under the writer's lock and release it before parsing.
+        input.lock_shared().map_err(context)?;
+    }
+    let length = input.metadata().map_err(context)?.len();
+    if append_only {
+        input.unlock().map_err(context)?;
+    }
+    for (index, line) in BufReader::new(input.take(length)).lines().enumerate() {
+        let result = line
+            .map_err(|error| error.to_string())
+            .and_then(|line| read(&line));
+        result.map_err(|error| format!("{}:{}: {error}", path.display(), index + 1))?;
+    }
+    Ok(true)
 }
 
 pub(crate) fn append_event(mut log: &File, record: &Value, line: &mut Vec<u8>) -> io::Result<()> {

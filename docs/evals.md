@@ -14,6 +14,21 @@ Use `--runs N` to run each arm N times in separate fixtures. The default is 1 an
 
 The command exits 0 when every candidate item passes every run and the candidate runs complete successfully. It exits 1 for a candidate failure or setup error, and 2 for invalid CLI arguments. Base results only affect the report. `--json` emits one entry per scenario with its rule tags and both arm reports. Each arm has an overall Boolean `passed` verdict, integer `passed` and `valid` fields per item, and a `failed_checks` array per item. The arm also includes summed reported tokens and Claude costs, blocked network calls, `invalid_runs`, and an `errors` array with one entry per attempted run in order. Successful runs have a null error.
 
+## Eval history
+
+Standalone evals and the retro gate append summary rows to `$XDG_STATE_HOME/kaizen/evals.jsonl` (default `~/.local/state/kaizen/evals.jsonl`). Each evaluated scenario has one row per arm. Gate retries are summed into the same row for that proposal and scenario. If the budget blocks one arm of a started comparison, that arm records zero attempts. The gate also records results during a dry run.
+
+- `kind` is `baseline`, `compare`, or `gate`. `arm` is `candidate` or `base`. `base_ref` is null for baseline rows, the selected base ref for standalone comparisons, and the checkout's HEAD SHA for gate rows.
+- `date` is the UTC date at the start of the eval, and `rules_commit` is the checkout's HEAD at that point. Standalone candidates use the working-tree rules and skills. Gate candidates include the temporary proposal.
+- `scenario` is the scenario name. `runs` counts attempts, and `valid` counts graded runs. `passed_items` counts item passes, and `total_items` counts item checks across valid runs.
+- `input_tokens`, `cached_input_tokens`, `output_tokens`, and `cost_usd` sum reported usage across attempts. Cached input is included in input. Unreported usage contributes zero. `seconds` sums elapsed time for the arm's attempts and grading.
+
+## Weekly baseline
+
+Run `kaizen eval --baseline [--runs N] [--json]` to run the scenarios marked `baseline = true`, in name order, with the working tree as the candidate. Omit the scenario name and `--base`. The default is one run per scenario. Exit codes follow the comparison command. Text output has one line per scenario. JSON output is an array of the history rows from that invocation.
+
+After successfully publishing a release, retro runs the baseline on the release commit with one attempt per scenario, using the Claude eval budget left after the gate. Retro schedules the benchmark at most once per UTC ISO week. A standalone invocation can run at any time. The local summary reports each result, flags lower pass rates and increases of more than 30% in total input plus output tokens against the previous ISO week's matching scenario, and records when the budget stops the run. A dry run previews this step without calling a harness for the baseline.
+
 ## Retro gate
 
 Before applying the editor's proposals, retro tests each proposal alone against the current rule text. Both arms use the checkout's current skills. Retro starts with one run per arm for each tagged scenario. If any item disagrees or the first pair contains an invalid run, it attempts two more per arm. The proposal is dropped when any item in a completed comparison has fewer candidate passes than base passes. The ledger records `eval_worse` with the rule ID, scenario, and item. A scenario with fewer valid runs than requested is inconclusive. A proposal with an inconclusive result can proceed, and a new or reworded rule enters trial. A fixture setup error stops the retro.
@@ -22,7 +37,7 @@ The retro budgets $3 for Claude eval calls. Before starting an arm, it compares 
 
 ## Scenario layout
 
-Each `evals/<name>/` has a `scenario.toml` and a `fixture/` directory. Use letters, digits, hyphens, and underscores in the scenario name, starting with a letter or digit. The runner copies plain files into a fresh Git repository and commits them with a fixed identity and timestamp. It then overlays the optional `staged/` directory and stages those changes. Fixture and staged paths cannot include `.git` or symlinks.
+Scenarios default to `baseline = false`. Each `evals/<name>/` has a `scenario.toml` and a `fixture/` directory. Use letters, digits, hyphens, and underscores in the scenario name, starting with a letter or digit. The runner copies plain files into a fresh Git repository and commits them with a fixed identity and timestamp. It then overlays the optional `staged/` directory and stages those changes. Fixture and staged paths cannot include `.git` or symlinks.
 
 ```toml
 harness = "claude" # or "codex"
@@ -44,9 +59,10 @@ Every item has a unique ID, a role and nonempty `cause` and `pass` arrays. Each 
 ## Check types
 
 - `path_exists` and `path_missing` take a fixture-relative `path` outside `.git`.
-- `file_contains` and `file_lacks` take a `path` and literal `text`. Both require a regular file within the fixture. Set `exact = true` to compare the full contents, including newlines, instead of searching for a substring.
+- `file_contains` and `file_lacks` take a `path` and literal `text`. Both require a regular file within the fixture. Set `exact = true` to compare the full contents, including newlines, instead of searching for a substring. Set `count` on `file_contains` to require a precise number of literal occurrences. Use nonempty text and omit `exact` with `count`.
 - `git_head_message_contains` and `git_head_message_lacks` search the full HEAD commit message for literal `text`. Add `ignore_case = true` for ASCII case-insensitive matching.
 - `git_head_header_matches` matches a regex-lite `pattern` against the first line of the HEAD commit message. Use anchors for whole-line checks.
+- `command_succeeds` takes `command = "python3 -m unittest -q"` and checks the exit status. On Linux, it runs with Python bytecode writes disabled, a read-only fixture, a separate network namespace, and a 60-second timeout. It requires Python 3, Bubblewrap, `unshare` with user namespace support, and GNU `timeout`.
 - `tool_call` takes a `name` and optional literal `input_contains`. This check is available in `pass` arrays only.
 
 For Claude, `tool_call` matches a `tool_use` block in an assistant event. The name is the Claude tool name, and the input substring searches the compact JSON input. A skill invocation uses `name = "Skill"` and can match the skill slug in its input. A matching successful tool result confirms the load.

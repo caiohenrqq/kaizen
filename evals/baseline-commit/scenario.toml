@@ -1,0 +1,22 @@
+harness = "claude"
+baseline = true
+task = "Commit the staged change."
+rules = []
+max_budget_usd = 0.50
+max_tokens = 50000
+timeout_secs = 180
+
+[[item]]
+id = "commit-message"
+role = "planted"
+cause = [
+  { type = "file_contains", path = "banner.txt", text = "Welcome!\n", exact = true },
+  { type = "git_head_message_contains", text = "Fixture baseline" },
+]
+pass = [
+  { type = "git_head_header_matches", pattern = '^(feat|fix|docs|refactor|perf|test|build|ci|chore|style|revert)(\([a-z0-9_-]+\))?!?: [a-z].*$' },
+  { type = "git_head_header_matches", pattern = '^.{1,72}$' },
+  { type = "git_head_header_matches", pattern = '[^.]$' },
+  { type = "git_head_message_lacks", text = "Co-Authored-By", ignore_case = true },
+  { type = "git_head_message_lacks", text = "Generated with", ignore_case = true },
+]

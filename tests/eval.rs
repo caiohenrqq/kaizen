@@ -131,6 +131,7 @@ impl Fixture {
             .env("PATH", path)
             .env("CODEX_HOME", self.root.join("account"))
             .env("XDG_STATE_HOME", self.root.join("state"))
+            .env("XDG_CONFIG_HOME", self.root.join("config"))
             .env("TMPDIR", &self.root)
             .env("GIT_CONFIG_GLOBAL", self.root.join("forbidden-config"))
             .env("ANTHROPIC_API_KEY", "inert")
@@ -190,6 +191,25 @@ fn compares_working_tree_with_control_and_reports_shims() {
         report["base"]["network_calls"],
         serde_json::json!(["curl", "wget"])
     );
+    let log = fs::read_to_string(fixture.root.join("state/kaizen/evals.jsonl")).unwrap();
+    let rows: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 2);
+    for (row, arm, passed) in [(&rows[0], "candidate", 1), (&rows[1], "base", 0)] {
+        assert_eq!(row["kind"], "compare");
+        assert_eq!(row["arm"], arm);
+        assert_eq!(row["base_ref"], "control");
+        assert_eq!(row["scenario"], "claude-case");
+        assert_eq!(row["runs"], 1);
+        assert_eq!(row["valid"], 1);
+        assert_eq!(row["passed_items"], passed);
+        assert_eq!(row["total_items"], 1);
+        assert_eq!(row["output_tokens"], 5);
+        assert!(row["seconds"].as_f64().unwrap() > 0.0);
+        assert_eq!(row.as_object().unwrap().len(), 15);
+    }
     fixture.verify_cleaned(2);
 }
 
@@ -510,4 +530,163 @@ fn records_eval_usage_as_its_own_stats_group() {
         arm_output("candidate") + arm_output("base")
     );
     assert!(week["by_harness"]["claude"].is_null());
+}
+
+#[test]
+fn baseline_runs_candidate_only_and_appends_history() {
+    let fixture = Fixture::new();
+    let baseline = format!("baseline = true\n{SCENARIO}");
+    fixture.add_scenario("a-baseline", &baseline, "flaky");
+    fixture.add_scenario("b-baseline", &baseline, "normal");
+    fixture.add_scenario("ordinary", SCENARIO, "normal");
+    fixture.git(&["branch", "-m", "main", "benchmark"]);
+    let output = fixture.eval(&["--baseline", "--runs", "2", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let reported = machine_report(&output);
+    assert_eq!(reported.as_array().unwrap().len(), 2);
+    assert_eq!(reported[0]["scenario"], "a-baseline");
+    assert_eq!(reported[0]["passed_items"], 1);
+    assert_eq!(reported[1]["scenario"], "b-baseline");
+    assert_eq!(reported[1]["passed_items"], 2);
+    fixture.verify_cleaned(4);
+
+    let output = fixture.eval(&["--baseline"]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 2);
+    assert!(stdout.contains("a-baseline PASS"));
+    assert!(stdout.contains("b-baseline PASS"));
+    fixture.verify_cleaned(6);
+
+    let log = fs::read_to_string(fixture.root.join("state/kaizen/evals.jsonl")).unwrap();
+    let rows: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 4);
+    let first = &rows[0];
+    assert_eq!(first, &reported[0]);
+    let head = Command::new("git")
+        .current_dir(&fixture.repo)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        first["rules_commit"],
+        String::from_utf8(head.stdout).unwrap().trim()
+    );
+    let date = first["date"].as_str().unwrap();
+    assert_eq!(date.len(), 10);
+    assert_eq!(first["runs"], 2);
+    assert_eq!(first["valid"], 2);
+    assert_eq!(first["total_items"], 2);
+    assert_eq!(first["input_tokens"], 60);
+    assert_eq!(first["cached_input_tokens"], 40);
+    assert_eq!(first["output_tokens"], 10);
+    assert_eq!(first["cost_usd"], 0.042);
+    assert!(first["seconds"].as_f64().unwrap() > 0.0);
+    assert_eq!(first["kind"], "baseline");
+    assert_eq!(first["arm"], "candidate");
+    assert_eq!(first["base_ref"], Value::Null);
+    assert_eq!(first.as_object().unwrap().len(), 15);
+
+    for args in [
+        &["--baseline", "a-baseline"][..],
+        &["--base", "benchmark", "--baseline"],
+    ] {
+        assert_eq!(fixture.eval(args).status.code(), Some(2));
+    }
+}
+
+#[test]
+fn shipped_baselines_validate_causes_and_grade_completed_fixtures() {
+    let fixture = Fixture::new();
+    let evals = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("evals");
+    for name in [
+        "baseline-bugfix",
+        "baseline-commit",
+        "baseline-feature",
+        "baseline-refactor",
+    ] {
+        let source = evals.join(name);
+        fixture.write(
+            &format!("repo/evals/{name}/scenario.toml"),
+            &fs::read_to_string(source.join("scenario.toml")).unwrap(),
+        );
+        for folder in ["fixture", "staged"] {
+            if !source.join(folder).is_dir() {
+                continue;
+            }
+            for file in fs::read_dir(source.join(folder)).unwrap() {
+                let file = file.unwrap();
+                fixture.write(
+                    &format!(
+                        "repo/evals/{name}/{folder}/{}",
+                        file.file_name().to_str().unwrap()
+                    ),
+                    &fs::read_to_string(file.path()).unwrap(),
+                );
+            }
+        }
+    }
+    fixture.write("bin/claude", include_str!("fixtures/eval/baseline-agent"));
+    let output = fixture.eval(&["--baseline"]);
+    fixture.verify_cleaned(4);
+    let text = std::str::from_utf8(&output.stdout).unwrap();
+    assert_eq!(text.lines().count(), 4);
+    assert!(text.contains("baseline-commit PASS"));
+    if !output.status.success() {
+        // Hosts without the namespace tools still exercise every cause before launch.
+        let sandbox = Command::new("unshare")
+            .env("PATH", "/usr/bin:/bin")
+            .args([
+                "--user",
+                "--map-root-user",
+                "--net",
+                "--",
+                "bwrap",
+                "--unshare-pid",
+                "--ro-bind",
+                "/",
+                "/",
+                "--",
+                "/bin/true",
+            ])
+            .output();
+        if !sandbox.is_ok_and(|probe| probe.status.success()) {
+            assert_eq!(text.matches("0/1 valid runs").count(), 3, "{text}");
+            return;
+        }
+    }
+    assert!(output.status.success(), "{output:?}");
+    assert!(text.lines().all(|line| line.contains(" PASS ")), "{text}");
+
+    fixture.write("bin/leave-fixtures-unchanged", "");
+    let output = fixture.eval(&["--baseline"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(text.lines().count(), 4);
+    assert!(
+        text.lines()
+            .all(|line| line.contains(" FAIL ") && line.contains("1/1 valid runs")),
+        "{text}"
+    );
+}
+
+#[test]
+fn baseline_history_excludes_invalid_runs_from_item_totals() {
+    let fixture = Fixture::new();
+    fixture.add_scenario(
+        "invalid-baseline",
+        &format!("baseline = true\n{SCENARIO}"),
+        "invalid",
+    );
+    let output = fixture.eval(&["--baseline", "--runs", "3", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report = machine_report(&output);
+    assert_eq!(report[0]["runs"], 3);
+    assert_eq!(report[0]["valid"], 2);
+    assert_eq!(report[0]["passed_items"], 2);
+    assert_eq!(report[0]["total_items"], 2);
+    fixture.verify_cleaned(3);
 }

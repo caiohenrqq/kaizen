@@ -7,11 +7,15 @@ use super::{
 use regex_lite::Regex;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::{fmt, fs};
+
+pub(super) const UNITTEST_COMMAND: &str = "python3 -m unittest -q";
 
 pub(super) enum Check {
     Path(PathBuf, bool),
-    File(PathBuf, String, bool, bool),
+    File(PathBuf, String, bool, bool, Option<usize>),
+    UnitTests,
     Message(String, bool, bool),
     Header(Regex),
     Tool(String, Option<String>),
@@ -28,7 +32,7 @@ impl fmt::Display for Check {
                 },
                 path.to_str().unwrap_or_default(),
             ),
-            Self::File(path, _, contains, _) => (
+            Self::File(path, _, contains, _, _) => (
                 if *contains {
                     "file_contains"
                 } else {
@@ -36,6 +40,7 @@ impl fmt::Display for Check {
                 },
                 path.to_str().unwrap_or_default(),
             ),
+            Self::UnitTests => ("command_succeeds", UNITTEST_COMMAND),
             Self::Message(text, contains, _) => (
                 if *contains {
                     "git_head_message_contains"
@@ -94,7 +99,7 @@ impl<'a> Grade<'a> {
                     Err(error) => Err(at(&path, &error)),
                 }
             }
-            Check::File(path, text, contains, exact) => {
+            Check::File(path, text, contains, exact, count) => {
                 let path = self.root.join(path);
                 // Avoid reading a symlink target outside the fixture or a special file.
                 let resolved = match path.canonicalize() {
@@ -108,6 +113,12 @@ impl<'a> Grade<'a> {
                 let content = fs::read(&resolved).map_err(|error| at(&path, &error))?;
                 let found = if *exact {
                     content == text.as_bytes()
+                } else if let Some(count) = count {
+                    content
+                        .windows(text.len())
+                        .filter(|window| *window == text.as_bytes())
+                        .count()
+                        == *count
                 } else {
                     text.is_empty()
                         || content
@@ -116,6 +127,7 @@ impl<'a> Grade<'a> {
                 };
                 Ok(found == *contains)
             }
+            Check::UnitTests => unit_tests(self.root),
             Check::Message(text, contains, ignore_case) => {
                 let message = self.message()?;
                 let found = if *ignore_case {
@@ -136,6 +148,52 @@ impl<'a> Grade<'a> {
                 .is_some_and(|line| regex.is_match(line))),
             Check::Tool(name, input) => Ok(self.events.called(name, input.as_deref())),
         }
+    }
+}
+
+fn unit_tests(root: &Path) -> Result<bool, String> {
+    // Grade model-edited Python with no host home, no network, and a read-only fixture.
+    let status = Command::new("timeout")
+        .args([
+            "--kill-after=1s",
+            "60s",
+            "unshare",
+            "--user",
+            "--map-root-user",
+            "--net",
+            "--",
+        ])
+        .args(["bwrap", "--unshare-pid", "--die-with-parent"])
+        .args(["--ro-bind", "/usr", "/usr", "--ro-bind-try", "/bin", "/bin"])
+        .args([
+            "--ro-bind-try",
+            "/lib",
+            "/lib",
+            "--ro-bind-try",
+            "/lib64",
+            "/lib64",
+        ])
+        .args(["--dev", "/dev", "--tmpfs", "/tmp", "--ro-bind"])
+        .arg(root)
+        .args(["/fixture", "--chdir", "/fixture", "--", "/bin/sh", "-c"])
+        // Distinguish unittest's failure status from a namespace setup failure.
+        .arg(format!(
+            "{UNITTEST_COMMAND}; case $? in 0) exit 0;; 1|5) exit 10;; *) exit 11;; esac"
+        ))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", "/tmp")
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|error| format!("start sandboxed unittest: {error}"))?;
+    match status.code() {
+        Some(0) => Ok(true),
+        Some(10) => Ok(false),
+        Some(124 | 137) => Err("sandboxed unittest timed out".into()),
+        _ => Err(format!("sandboxed unittest failed ({status})")),
     }
 }
 

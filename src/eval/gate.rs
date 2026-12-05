@@ -1,5 +1,5 @@
 use super::{
-    Budget, BuiltScenario, Pair, RETRO_BUDGET_USD, Scenario, Scratch, Source, at, fixture, load,
+    Budget, BuiltScenario, History, Kind, Pair, Scenario, Scratch, Source, at, fixture, load,
     scenario_names,
 };
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ pub(crate) struct Gate<'a> {
     scenarios: Vec<(String, Scenario)>,
     scratch: Scratch,
     sources: [Source; 2],
-    budget: Budget,
+    history: History,
 }
 
 #[derive(Default)]
@@ -57,19 +57,23 @@ impl<'a> Gate<'a> {
             scenarios,
             scratch,
             sources: [candidate, base],
-            budget: Budget(RETRO_BUDGET_USD),
+            history: History::local(checkout, Kind::Gate)?,
         }))
     }
 
-    pub(crate) fn compare(&mut self, id: &str, candidate: &str) -> Result<Outcome, String> {
+    pub(crate) fn compare(
+        &self,
+        id: &str,
+        candidate: &str,
+        budget: &mut Budget,
+    ) -> Result<Outcome, String> {
         let mut outcome = Outcome::default();
         write_rules(&self.sources[0].rules, candidate)?;
-        let mut budget = Budget(self.budget.0);
         for (name, scenario) in &self.scenarios {
             if !tagged(scenario, id) {
                 continue;
             }
-            let (pair, complete) = self.compare_scenario(name, scenario, &mut budget)?;
+            let (pair, complete) = self.compare_scenario(name, scenario, budget)?;
             pair.describe(name, &mut outcome.counts);
             let invalid = pair.has_invalid();
             outcome.inconclusive |= invalid;
@@ -87,7 +91,6 @@ impl<'a> Gate<'a> {
                 break;
             }
         }
-        self.budget = budget;
         Ok(outcome)
     }
 
@@ -99,24 +102,28 @@ impl<'a> Gate<'a> {
     ) -> Result<(Pair<'s>, bool), String> {
         let mut pair = Pair::new(scenario);
         let path = self.root.join(name);
-        for requested in 1..=3 {
-            if budget.permits(scenario) {
-                let built = BuiltScenario::new(name, scenario, &path, &self.scratch.0)?;
-                built.run(&self.sources, self.checkout, budget, &mut pair);
+        let execution = (|| {
+            for requested in 1..=3 {
+                if budget.permits(scenario) {
+                    let built = BuiltScenario::new(name, scenario, &path, &self.scratch.0, 2)?;
+                    built.run(&self.sources, self.checkout, budget, &mut pair.0);
+                }
+                if pair.0[1].errors.len() < requested {
+                    return Ok(false);
+                }
+                if requested == 1
+                    && !pair.has_invalid()
+                    && pair
+                        .items()
+                        .all(|(candidate, base)| candidate.passed == base.passed)
+                {
+                    break;
+                }
             }
-            if pair.0[1].errors.len() < requested {
-                return Ok((pair, false));
-            }
-            if requested == 1
-                && !pair.has_invalid()
-                && pair
-                    .items()
-                    .all(|(candidate, base)| candidate.passed == base.passed)
-            {
-                break;
-            }
-        }
-        Ok((pair, true))
+            Ok::<_, String>(true)
+        })();
+        self.history.append_pair(name, None, &pair)?;
+        Ok((pair, execution?))
     }
 }
 
