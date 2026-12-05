@@ -107,6 +107,27 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn skips_capture_during_retro() {
+    let fixture = Fixture::new();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kaizen"))
+        .args(["hook", "claude:SessionStart"])
+        .env("XDG_STATE_HOME", fixture.root.join("state"))
+        .env("KAIZEN_RETRO", "1")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The hook may exit before the writer runs.
+    let _ = child.stdin.take().unwrap().write_all(
+        fixture
+            .payload("claude:SessionStart")
+            .to_string()
+            .as_bytes(),
+    );
+    assert!(child.wait().unwrap().success());
+    assert!(!fixture.root.join("state").exists());
+}
+
+#[test]
 fn logs_documented_signals_for_both_harnesses() {
     let fixture = Fixture::new();
     for harness in ["claude", "codex"] {
