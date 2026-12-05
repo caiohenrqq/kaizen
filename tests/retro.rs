@@ -879,3 +879,23 @@ fn tests_the_rebased_retro_head_before_auto_merge() {
     assert_eq!(f.publish_state()["tag_pushed"], true);
     f.assert_clean();
 }
+
+#[test]
+fn reconciles_a_sent_tag_on_a_later_week() {
+    let f = Fixture::new();
+    f.evidence();
+    failure(f.retro("tag-ack-lost", &[]), "remains pending");
+    assert_eq!(f.remote(&["tag"]), format!("v{}\n", next_minor()));
+    assert_eq!(f.publish_state()["tag_pushed"], false);
+    let prior = f.state.join("retro-publish-2000-W01.json");
+    fs::rename(f.publish_record(), &prior).unwrap();
+    success(f.retro("happy", &[]));
+    assert!(f.state.join("retro-2000-W01.md").is_file());
+    assert_eq!(f.publish_state()["tag_pushed"], true);
+    assert_eq!(f.remote(&["tag"]), format!("v{}\n", next_minor()));
+    assert_eq!(
+        fs::read_to_string(f.root.join("auto-merges")).unwrap(),
+        "1\n2\n"
+    );
+    f.assert_clean();
+}

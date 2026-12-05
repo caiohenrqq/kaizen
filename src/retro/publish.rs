@@ -11,6 +11,44 @@ const REMOTE_BASE: &str = "refs/remotes/origin/main";
 pub(super) const RETRO_TITLE: &str = "chore(retro): weekly retro ";
 const MANIFEST: &str = "Cargo.toml";
 const LOCK: &str = "Cargo.lock";
+const JOURNAL_PREFIX: &str = "retro-publish-";
+
+pub(super) fn pending_week(state: &Path, current: &str) -> Result<String, String> {
+    let entries =
+        fs::read_dir(state).map_err(|error| format!("cannot read retro state: {error}"))?;
+    let mut oldest = current.to_owned();
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("cannot read retro state entry: {error}"))?;
+        let name = entry.file_name();
+        let Some(week) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(JOURNAL_PREFIX))
+            .and_then(|name| name.strip_suffix(".json"))
+            .filter(|week| {
+                week.len() == 8
+                    && week.split_once("-W").is_some_and(|(year, number)| {
+                        year.len() == 4
+                            && year.bytes().all(|byte| byte.is_ascii_digit())
+                            && number
+                                .parse::<u8>()
+                                .is_ok_and(|number| (1..=53).contains(&number))
+                    })
+            })
+        else {
+            continue;
+        };
+        if week >= oldest.as_str() {
+            continue;
+        }
+        let saved = optional(&entry.path())?;
+        let journal: PublishState = serde_json::from_str(&saved)
+            .map_err(|_| format!("invalid publish record for {week}"))?;
+        if !journal.tag_pushed {
+            oldest = week.into();
+        }
+    }
+    Ok(oldest)
+}
 
 pub(super) struct Checkout<'a> {
     pub path: PathBuf,
@@ -32,7 +70,7 @@ impl<'a> Checkout<'a> {
             .trim_end()
             .to_owned();
         let branch = format!("retro/{week}");
-        let journal_path = state.join(format!("retro-publish-{week}.json"));
+        let journal_path = state.join(format!("{JOURNAL_PREFIX}{week}.json"));
         let journal = PublishState::load(&journal_path, &origin)?;
         if journal.is_none() {
             ensure_remote_absent(root, "heads", &branch)?;
