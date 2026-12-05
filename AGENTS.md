@@ -38,6 +38,8 @@ Use Conventional Commits in the form `<type>(<scope>)!: <description>`. The scop
 
 Commit one logical change at a time with its tests. Keep every commit green with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`. Keep review fixes in separate commits.
 
+When the static binary exceeds the size budget in `.github/workflows/ci.yml`, remove obvious waste once. Then raise the budget in a separate `ci(cli)` commit and report the new size. Don't spend more rebuilds on linker flags.
+
 ## Branches and pull requests
 
 Name branches `<type>/<issue>-<slug>`. Add `Closes #<n>` to the pull request and complete the verification and breaking-changes fields. Rebase and merge, then delete the branch. The first commits on `main` were the bootstrap exception.
