@@ -59,7 +59,15 @@ case "$2" in
         echo https://example.invalid/pull/1
         ;;
     merge) ;;
+    update-branch)
+        [ "$4" = --rebase ]
+        : > "$FIXTURE_ROOT/rebased"
+        ;;
     view)
+        if [ -f "$FIXTURE_ROOT/behind" ] && [ ! -f "$FIXTURE_ROOT/rebased" ]; then
+            case "$7" in *BEHIND*) echo BEHIND ;; *) exit 98 ;; esac
+            exit
+        fi
         if [ -f "$FIXTURE_ROOT/failed-check" ]; then
             echo FAILED
             exit
@@ -340,4 +348,18 @@ fn preserves_the_original_edit_and_published_topic_on_failed_ci() {
     let branch = fixture.published_branch();
     let saved = fixture.git(&fixture.remote, &["show", &format!("{branch}:{RULES}")]);
     assert!(saved.contains("Use the shared helper."));
+}
+
+#[test]
+fn rebases_a_behind_pull_request_and_waits_for_merge() {
+    let fixture = Fixture::new();
+    fixture.write(&INITIAL.replace("original helper", "shared helper"));
+    fs::write(fixture.root.join("behind"), "").unwrap();
+    success(fixture.hotfix("CODE-001"));
+    assert!(fixture.root.join("rebased").is_file());
+    assert!(
+        fs::read_to_string(fixture.repo.join(RULES))
+            .unwrap()
+            .contains("Use the shared helper.")
+    );
 }
