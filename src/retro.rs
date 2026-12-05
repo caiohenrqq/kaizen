@@ -198,14 +198,20 @@ fn execute(
     dry: bool,
     summary: &mut Summary,
 ) -> Result<String, String> {
-    if let Some(status) = checkout.resume(week, dry)? {
-        return Ok(status);
-    }
     let cwd = &checkout.path;
     if !git_at(cwd, &["status", "--porcelain", "--untracked-files=all"])?.is_empty() {
         return Err("the retro worktree has unexpected local changes".into());
     }
-    let plan = plan(cwd, &checkout.base, state, today, week, summary)?;
+    let before = Rules {
+        shared: crate::check::read(&cwd.join(RULES))?,
+        probation: optional(&cwd.join(PROBATION))?,
+    };
+    summary.core_due = before.due(today)?.1;
+    if let Some(status) = checkout.resume(week, dry)? {
+        return Ok(status);
+    }
+    let cwd = &checkout.path;
+    let plan = plan(cwd, &checkout.base, state, today, week, before, summary)?;
     summary.upstream = upstream::changes(cwd)?;
     let changes = plan.changes();
     for &(path, contents) in &changes {
@@ -232,12 +238,9 @@ fn plan(
     state: &Path,
     today: u64,
     week: &str,
+    before: Rules,
     summary: &mut Summary,
 ) -> Result<Plan, String> {
-    let before = Rules {
-        shared: crate::check::read(&cwd.join(RULES))?,
-        probation: optional(&cwd.join(PROBATION))?,
-    };
     let mut rules = Rules {
         shared: before.shared.clone(),
         probation: before.probation.clone(),
@@ -298,8 +301,7 @@ fn plan(
         rows.push(row);
     }
     let judges = rules::judge(trials, &mut rules, now, week, &evidence, &rows)?;
-    let (due, owner) = rules.due(today)?;
-    summary.core_due = owner;
+    let (due, _) = rules.due(today)?;
     let proposals = propose(
         cwd,
         editor,
