@@ -670,3 +670,15 @@ fn issue_status(cwd: &Path, url: &str) -> Result<(u64, bool), String> {
     };
     Ok((since, closed))
 }
+
+#[cfg(test)]
+mod tests {
+    // A row the parser rejects stops every retro and hotfix, so check the committed ledger in CI.
+    #[test]
+    fn committed_ledger_parses() {
+        let text = include_str!("../../retro/operations.tsv");
+        if let Err(error) = super::Operations::parse(text, u64::MAX) {
+            panic!("{error}");
+        }
+    }
+}
