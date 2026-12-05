@@ -308,7 +308,7 @@ fn plan(
         &rules,
         &judges,
         classified.is_empty() && due.is_empty(),
-        &editor_input(&due, &judges, &lessons, today, &evidence.trend),
+        &editor_input(&due, &judges, &lessons, today, &evidence),
     )?;
     let lesson_hashes = lessons.iter().map(|entry| entry.hash.as_str()).collect();
     let (edited, renewed) =
@@ -383,16 +383,20 @@ fn editor_input(
     judges: &[rules::Judgment],
     lessons: &[&model::Classification],
     today: u64,
-    trend: &Value,
+    evidence: &Evidence,
 ) -> Value {
-    let votes: Vec<_> = trend["weeks"]
+    let votes: Vec<_> = evidence.trend["weeks"]
         .as_array()
         .into_iter()
         .flatten()
         .map(|week| json!({"week": week["week"], "votes": week["votes"]}))
         .collect();
+    let lessons: Vec<_> = lessons.iter().map(|entry| {
+        let event = &evidence.events[&entry.hash];
+        json!({"hash": entry.hash, "rule_id": entry.rule_id, "signal": event.signal, "snippet": event.snippet})
+    }).collect();
     json!({
-        "new_lessons": lessons.iter().map(|entry| json!({"hash": entry.hash, "summary": entry.summary, "rule_id": entry.rule_id})).collect::<Vec<_>>(),
+        "new_lessons": lessons,
         "verdicts": judges.iter().map(rules::Judgment::json).collect::<Vec<_>>(),
         "due": due, "today": date::iso_date(today), "weekly_votes": votes
     })

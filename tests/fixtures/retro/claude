@@ -37,6 +37,7 @@ case "$model" in
         fi
         printf '%s\n' "$prompt" | sed -n '/^<editor-data>$/,/^<\/editor-data>$/p' | sed '1d;$d' |
             jq --arg mode "$RETRO_CASE" '
+                if any(.new_lessons[]; has("summary") or has("project")) then error("private model notes in editor input") else . end |
                 [.new_lessons[].hash] as $hashes |
                 {op:"add", id:"CODE-003", text:"Reuse the common helper.",
                  evidence:$hashes, reason:"The same friction occurred twice."} as $add |
