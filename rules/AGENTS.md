@@ -17,7 +17,7 @@ Write each rule as `- ID | status | YYYY-MM-DD | instruction`. Start section des
 
 ## Profile
 
-- PREF-001 | active | 2027-03-04 | Ask one short question per message. List options vertically and include a recommendation.
+- PREF-001 | trial | 2027-03-04 | Ask one short question per message. List options vertically and include a recommendation. Use lists instead of tables, because the owner reads on a phone.
 - PREF-002 | active | 2027-03-04 | Apply market-standard defaults during grill sessions. Record delegated defaults. Summarize them at the end.
 - PREF-003 | active | 2027-03-04 | Pause grill sessions for substantive choices and legal, factual, or business decisions that need the owner.
 - PREF-004 | active | 2027-03-04 | Use medium Codex reasoning effort by default. Reserve high effort for concrete risks or an explicit quality request.
