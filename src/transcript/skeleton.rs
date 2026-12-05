@@ -1,4 +1,4 @@
-use super::{claude_entries, claude_usage, codex_usage, entries};
+use super::{claude_entries, claude_usage, codex_usage, entries, prompt};
 use crate::{hook::Harness, local::Tokens, scrub};
 use serde_json::Value;
 use std::cell::Cell;
@@ -33,13 +33,17 @@ enum Content {
 }
 
 impl Skeleton {
-    pub(crate) fn read(path: &Path, harness: Harness) -> io::Result<Self> {
+    pub(crate) fn read(
+        path: &Path,
+        harness: Harness,
+        seen: &mut prompt::PromptDedup,
+    ) -> io::Result<Self> {
         let mut reader = Extractor::default();
         match harness {
             Harness::Claude => claude_entries(path, &mut |entry, subagent| {
-                reader.claude(entry, subagent);
+                reader.claude(entry, subagent, seen);
             })?,
-            Harness::Codex => entries(path, &mut |entry| reader.codex(entry))?,
+            Harness::Codex => entries(path, &mut |entry| reader.codex(entry, seen))?,
         }
         Ok(reader.skeleton)
     }
@@ -134,6 +138,10 @@ impl Skeleton {
         let Some(clean) = scrub::scrub(raw) else {
             return;
         };
+        self.clean_text(label, &clean);
+    }
+
+    fn clean_text(&mut self, label: &str, clean: &str) {
         if clean.trim().is_empty() {
             return;
         }
@@ -163,7 +171,7 @@ struct Extractor {
 }
 
 impl Extractor {
-    fn claude(&mut self, entry: &Value, subagent: bool) {
+    fn claude(&mut self, entry: &Value, subagent: bool, seen: &mut prompt::PromptDedup) {
         let message = &entry["message"];
         let uuid = entry["uuid"].as_str();
         let blocks = message["content"].as_array().into_iter().flatten();
@@ -193,15 +201,11 @@ impl Extractor {
                     }
                 }
                 if !subagent
-                    && entry.get("toolUseResult").is_none()
-                    && !message["content"].as_array().is_some_and(|blocks| {
-                        blocks.iter().any(|block| block["type"] == "tool_result")
-                    })
-                    && entry["isMeta"] != true
-                    && entry["isCompactSummary"] != true
+                    && let Some(raw) = prompt::claude_owner(entry)
                     && self.first("owner", uuid, entry)
+                    && let Some(text) = seen.take(Harness::Claude, entry, &raw)
                 {
-                    self.owner(&text_blocks(&message["content"]));
+                    self.skeleton.clean_text("owner", &text);
                 }
             }
             Some("system")
@@ -213,7 +217,7 @@ impl Extractor {
         }
     }
 
-    fn codex(&mut self, entry: &Value) {
+    fn codex(&mut self, entry: &Value, seen: &mut prompt::PromptDedup) {
         if let Some(current) = codex_usage(entry) {
             // Rollout token counts are cumulative and can repeat between turns.
             let delta = total(self.codex_tokens.advance(current));
@@ -226,8 +230,13 @@ impl Extractor {
         let payload = &entry["payload"];
         let call_id = payload["call_id"].as_str();
         match (entry["type"].as_str(), payload["type"].as_str()) {
-            (Some("event_msg"), Some("user_message")) if self.first("owner", None, entry) => {
-                self.owner(payload["message"].as_str().unwrap_or_default());
+            (Some("event_msg"), Some("user_message" | "item_completed")) => {
+                if let Some(raw) = prompt::codex_owner(entry)
+                    && self.first("owner", None, entry)
+                    && let Some(text) = seen.take(Harness::Codex, entry, &raw)
+                {
+                    self.skeleton.clean_text("owner", &text);
+                }
             }
             (Some("compacted"), _)
             | (Some("response_item"), Some("compaction"))
@@ -316,10 +325,6 @@ impl Extractor {
         self.skeleton
             .text("error", if text.is_empty() { "tool failed" } else { text });
     }
-
-    fn owner(&mut self, raw: &str) {
-        self.skeleton.text("owner", &owner_text(raw));
-    }
 }
 
 fn total(tokens: Tokens) -> u64 {
@@ -338,7 +343,7 @@ fn failed_output(output: &Value) -> bool {
         })
 }
 
-fn text_blocks(value: &Value) -> String {
+pub(super) fn text_blocks(value: &Value) -> String {
     if let Some(text) = value.as_str().or_else(|| value["text"].as_str()) {
         return text.into();
     }
@@ -352,7 +357,7 @@ fn text_blocks(value: &Value) -> String {
         .join("\n")
 }
 
-fn owner_text(mut raw: &str) -> String {
+pub(super) fn owner_text(mut raw: &str) -> String {
     const TAGS: &[&str] = &[
         "system-reminder",
         "task-notification",

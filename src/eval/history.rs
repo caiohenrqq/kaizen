@@ -1,6 +1,7 @@
 use super::{Arm, Pair, at, fixture, valid_name, verdict};
 use crate::{date, local};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -33,7 +34,7 @@ impl History {
     pub(super) fn new(checkout: &Path, state: &Path, day: u64, kind: Kind) -> Result<Self, String> {
         let rules_commit = fixture::git_at(checkout, &["rev-parse", "--verify", "HEAD"])?;
         local::create_state(state).map_err(|error| at(state, &error))?;
-        let path = state.join(LOG);
+        let path = log(state);
         drop(local::lock_log(&path).map_err(|error| at(&path, &error))?);
         Ok(Self {
             path,
@@ -96,19 +97,39 @@ impl History {
     }
 
     pub(super) fn append(&self, rows: &[EvalRow]) -> Result<(), String> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let mut batch = Vec::new();
-        for row in rows {
-            serde_json::to_writer(&mut batch, row)
-                .map_err(|error| format!("encode eval history row: {error}"))?;
-            batch.push(b'\n');
-        }
-        local::lock_log(&self.path)
-            .and_then(|mut file| file.write_all(&batch))
-            .map_err(|error| at(&self.path, &error))
+        append(&self.path, rows)
     }
+}
+
+pub(super) fn append(path: &Path, rows: &[impl Serialize]) -> Result<(), String> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut batch = Vec::new();
+    for row in rows {
+        serde_json::to_writer(&mut batch, row)
+            .map_err(|error| format!("encode eval history row: {error}"))?;
+        batch.push(b'\n');
+    }
+    local::lock_log(path)
+        .and_then(|mut file| file.write_all(&batch))
+        .map_err(|error| at(path, &error))
+}
+
+pub(super) fn log(state: &Path) -> PathBuf {
+    state.join(LOG)
+}
+
+pub(super) fn read(
+    state: &Path,
+    mut observe: impl FnMut(Value) -> Result<(), String>,
+) -> Result<(), String> {
+    local::read_lines(&log(state), true, |line| {
+        let row = serde_json::from_str(line)
+            .map_err(|error| format!("invalid eval history JSON ({:?})", error.classify()))?;
+        observe(row)
+    })?;
+    Ok(())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -165,8 +186,11 @@ impl EvalRow {
 
 pub(crate) fn latest_baselines(state: &Path) -> Result<BTreeMap<u64, Vec<EvalRow>>, String> {
     let mut weeks = BTreeMap::<_, Vec<EvalRow>>::new();
-    local::read_lines(&state.join(LOG), true, |line| {
-        let row: EvalRow = serde_json::from_str(line)
+    read(state, |value| {
+        if super::corrections::is_score(&value) {
+            return Ok(());
+        }
+        let row: EvalRow = serde_json::from_value(value)
             .map_err(|error| format!("invalid eval history JSON ({:?})", error.classify()))?;
         if !matches!(row.kind, Kind::Baseline) {
             return Ok(());

@@ -14,6 +14,14 @@ printf '%s\n' "$model" >> "$FIXTURE_ROOT/models"
 prompt=$(cat)
 case "$model" in
     sonnet)
+        prompts=$(printf '%s\n' "$prompt" | sed -n '/^<prompt-data>$/,/^<\/prompt-data>$/p' | sed '1d;$d')
+        if [ -n "$prompts" ]; then
+            printf '%s\n' "$prompts" | jq -e 'length' >> "$FIXTURE_ROOT/classifier-batches"
+            printf '%s\n' "$prompts" | jq '
+              {is_error: false, subtype: "success", total_cost_usd: 0.0123,
+               structured_output: {corrections: map(startswith("Rejeito"))}}'
+            exit
+        fi
         skeletons=$(printf '%s\n' "$prompt" | sed -n '/^<skeleton-data>$/,/^<\/skeleton-data>$/p' | sed '1d;$d')
         if [ -n "$skeletons" ]; then
             if [ "$RETRO_CASE" = batching ]; then
@@ -26,7 +34,9 @@ case "$model" in
             printf '%s\n' "$skeletons" |
                 jq --arg mode "$RETRO_CASE" '
                     {items: map(
-                        if $mode == "signal-quality" then
+                        if $mode == "correction-classifier" then
+                            []
+                        elif $mode == "signal-quality" then
                             if (.session | endswith("memory")) then
                                 [{session, kind: "mistake", lines: [1, 1], summary: "Apply the stored helper rule.", memory_miss: true}]
                             else
@@ -58,6 +68,8 @@ case "$model" in
                     {hash, verdict: "new_lesson", summary: "Use the shared helper."}
                     + if .signal == "session_start" or .signal == "session_end" then
                         {verdict: "noise", summary: "Recorded session boundary."}
+                      elif $mode == "correction-classifier" then
+                        {verdict: "covered", rule_id: "CODE-002", summary: "Apply the stored helper rule."}
                       elif .project == "project-marker" then
                         {verdict: "project_specific", project, summary: "Keep the local test."}
                       elif $mode == "unredacted" then

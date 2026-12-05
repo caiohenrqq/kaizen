@@ -1,6 +1,6 @@
-use super::{command, model};
+use super::{Mode, command, model};
 use crate::{
-    date, git, hook, ledger, local, scrub,
+    corrections, date, git, hook, ledger, local, scrub,
     stats::{self, SignalQuality},
 };
 use serde_json::Value;
@@ -48,13 +48,49 @@ impl Evidence {
         since: u64,
         earliest: u64,
         seen: &BTreeSet<&str>,
+        mode: Mode,
     ) -> Result<Self, String> {
+        let corrections = if mode == Mode::Daily {
+            Vec::new()
+        } else {
+            corrections::weekly(cwd, state, today)?
+        };
+        if mode == Mode::Publish {
+            corrections::append(state, &corrections)?;
+        }
         let repos = stats::repos()?;
         let mut evidence = Self::new(cwd, &repos)?;
         evidence.week_start = date::monday(today);
-        evidence.trend = stats::report(today, 4, cwd, state, &repos, |line, event| {
-            evidence.observe(cwd, since..=today, earliest, seen, line, event)
-        })?;
+        let snippets: BTreeMap<_, _> = corrections
+            .iter()
+            .filter_map(|correction| {
+                let id = correction.event["prompt_id"].as_str()?;
+                evidence.protect_text(&correction.text);
+                Some((id, correction.text.as_str()))
+            })
+            .collect();
+        let window = since..=today;
+        evidence.trend = stats::report(
+            today,
+            4,
+            cwd,
+            state,
+            &repos,
+            &corrections,
+            |line, event, qualified| {
+                let snippet = event["prompt_id"]
+                    .as_str()
+                    .and_then(|id| snippets.get(id).copied());
+                evidence.observe(
+                    cwd,
+                    &window,
+                    earliest,
+                    seen,
+                    (line, event),
+                    (snippet, qualified),
+                )
+            },
+        )?;
         evidence.repos = repos;
         Ok(evidence)
     }
@@ -125,11 +161,11 @@ impl Evidence {
     fn observe(
         &mut self,
         cwd: &Path,
-        days: std::ops::RangeInclusive<u64>,
+        days: &std::ops::RangeInclusive<u64>,
         earliest: u64,
         seen: &BTreeSet<&str>,
-        line: &str,
-        event: &Value,
+        (line, event): (&str, &Value),
+        (snippet, qualified): (Option<&str>, bool),
     ) -> Result<(), String> {
         self.protect_event(event);
         let signal = event["signal"].as_str().ok_or("missing event signal")?;
@@ -154,8 +190,10 @@ impl Evidence {
         let project = event["repo"].as_str();
         let session = event["session_id"].as_str();
         let current_week = (self.week_start..=*days.end()).contains(&day);
+        let classifier = corrections::is_classifier(event);
         if current_week
             && signal == "correction"
+            && !classifier
             && event["delegated"] != true
             && event["retro"] != true
             && event["eval"] != true
@@ -177,9 +215,11 @@ impl Evidence {
         {
             self.observe_session(event, id, timestamp);
         }
-        // Hook corrections had no true positive when measured, so they don't drive verdicts.
-        let friction =
-            timestamp >= earliest && signal == "failure_loop" && event["delegated"] != true;
+        let owner = event["delegated"] != true && event["retro"] != true && event["eval"] != true;
+        let friction = timestamp >= earliest
+            && owner
+            && (signal == "failure_loop" || (classifier && qualified));
+        let candidate = candidate && (!classifier || (qualified && owner && snippet.is_some()));
         if !candidate && !friction {
             return Ok(());
         }
@@ -193,7 +233,9 @@ impl Evidence {
                 day,
                 signal: signal.into(),
                 project: project.map(str::to_owned),
-                snippet: event["snippet"].as_str().and_then(scrub::scrub),
+                snippet: snippet
+                    .or_else(|| event["snippet"].as_str())
+                    .and_then(scrub::scrub),
             });
         }
         Ok(())
@@ -296,7 +338,7 @@ fn git_email(cwd: &Path) -> Result<String, String> {
     }
 }
 
-pub(super) fn hash(cwd: &Path, text: &str) -> Result<String, String> {
+pub(crate) fn hash(cwd: &Path, text: &str) -> Result<String, String> {
     // Hash without writing the blob. The only tracked data is the digest.
     let output = git::input(
         command("git", cwd).args(["hash-object", "--stdin"]),
