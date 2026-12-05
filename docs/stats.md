@@ -1,10 +1,14 @@
 # Weekly stats
 
-Run `kaizen stats [--weeks N] [--json]` to count friction without model calls. The default covers the current ISO week and the three preceding weeks. Weeks start Monday at midnight UTC and appear oldest first, including empty weeks.
+Run `kaizen stats [--weeks N] [--json]` to count friction and token usage without model calls. The default covers the current ISO week and the three preceding weeks. Weeks start Monday at midnight UTC and appear oldest first, including empty weeks.
 
 The local table shows session starts and each signal's count and rate per 10 sessions. Breakdowns use the session starts in each harness or repository group as their denominator. Linked worktrees use the repository name from the parent of their shared Git directory. Bare repositories use their directory name with any trailing `.git` removed. Friction per 10 sessions uses corrections, failure loops, CI-failed PRs and reverts.
 
-Codex sessions launched from Claude Code appear as `codex-delegated`. The hook marks their session start, compaction and session end events with `"delegated": true` and skips their agent-written prompts. The `all` row and its rates use local counts from direct sessions. Repository breakdowns include both direct and delegated sessions. Older event lines without the flag count as direct sessions.
+Codex sessions launched from Claude Code appear as `codex-delegated`. Claude Code sessions launched from Codex appear as `claude-delegated` when their hooks inherit `CODEX_THREAD_ID`. The hook sets `"delegated": true` on captured events from these sessions and skips their agent-written prompts. The `all` row and its rates use local counts from direct sessions. Repository breakdowns include direct and delegated sessions. Older event lines without the flag count as direct sessions.
+
+Token usage appears in the week of the session end or retro model call. A resumed session contributes the increase since its last recorded totals. Claude adds input, cache writes and cache reads to compute total input. It counts each assistant message ID once across the main transcript and subagents. Codex takes the latest cumulative usage from the matching rollout, whose input already includes cached input. The table's Cached column shows cache reads. JSON also includes cache writes and reasoning output. Reasoning output is already part of total output.
+
+The hook records session end even when usage is unavailable. It streams Claude transcripts and skips lines longer than 4 MiB. It reads the last 4 MiB of a Codex rollout. For Codex it looks in the current date and the session ID's creation date when the ID embeds one, including adjacent dates for timezone differences. The table shows a dash for groups without recorded usage. Kaizen's retro calls appear as `claude-retro` and count toward repository token totals.
 
 The Votes section shows up and down counts by rule for each week with owner votes. Each vote is a separate local event with `signal: "vote"`, a `rule_id`, and a `value` of `1` or `-1`. Votes have no snippets and count only toward vote totals.
 
@@ -22,9 +26,9 @@ date	hash	verdict	rule_id	summary
 
 Use the event's UTC date (`YYYY-MM-DD`), a stable hash of the event, its verdict, a shared rule ID or an empty field, and a deterministic one-line summary. Keep tabs and newlines out of fields. Stats counts one event per tagged evidence row in that event's week. Trial verdict rows use the retro's UTC date and do not contribute to friction. Retro joins covered rows to the local event log by hash to count only corrections and failure loops. This keeps the original event timestamps available for the two 14-day windows on either side of the merge. The judge scales the baseline count to the number of sessions in the after window and reverts if the increase is at least two. A nonzero net owner vote in that window takes precedence. Kaizen keeps project-specific rows in the local state directory. Write each event once. If the public ledger is absent, stats omits the rule counts.
 
-## JSON schema version 2
+## JSON schema version 3
 
-`--json` writes one object with integer `schema_version: 2` and an ordered `weeks` array. Version 2 adds the weekly `votes` field. A weekly object has these fields.
+`--json` writes one object with integer `schema_version: 3` and an ordered `weeks` array. Version 3 adds token counts. A weekly object has these fields.
 
 | Field | Value |
 | --- | --- |
@@ -38,3 +42,5 @@ Use the event's UTC date (`YYYY-MM-DD`), a stable hash of the event, its verdict
 | `friction_per_10_sessions` | Numeric rate or null when there are zero session starts. Uses the local components when GitHub counts are disabled |
 
 Each counts object has integer `sessions`, `corrections`, `failure_loops` and `compactions`. Its `per_10_sessions` object has `corrections`, `failure_loops` and `compactions` as numbers, or null for each rate when the group has zero sessions. GitHub's rework rate is null when the week has zero merged PRs. JSON rates retain full precision, and the table rounds rates to one decimal place.
+
+A counts object with recorded usage has a `tokens` object with integer `input`, `cached_input`, `cache_creation_input`, `output` and `reasoning_output` fields. The event log uses the same object on `session_end` entries with usage and `session_usage` entries from retro. Usage capture adds no transcript or model response text to the event log.

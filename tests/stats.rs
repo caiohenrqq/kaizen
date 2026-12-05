@@ -132,7 +132,7 @@ fn reports_weekly_schema_with_missing_sources_and_zero_sessions() {
     assert_eq!(hint.lines().count(), 1);
     assert!(hint.contains("config.toml"));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["schema_version"], 2);
+    assert_eq!(report["schema_version"], 3);
     let weeks = report["weeks"].as_array().unwrap();
     assert_eq!(weeks.len(), 4);
     assert_eq!(
@@ -330,4 +330,93 @@ fn plain_text_includes_the_weekly_trend_and_breakdowns() {
         assert!(table.contains(text), "{table}");
     }
     assert!(!table.contains("Sample summary"));
+}
+
+#[test]
+fn totals_usage_in_the_week_of_capture_and_preserves_owner_friction() {
+    let fixture = Fixture::new();
+    let mut events = fs::File::create(fixture.root.join("state/kaizen/events.jsonl")).unwrap();
+    for (weeks_ago, harness, delegated, retro, input) in [
+        (0, "codex", false, false, 100),
+        (0, "claude", false, false, 200),
+        (0, "claude", true, false, 300),
+        (0, "codex", true, false, 400),
+        (0, "claude", true, true, 500),
+        (1, "codex", false, false, 600),
+    ] {
+        writeln!(
+            events,
+            "{}",
+            json!({
+                "timestamp": (fixture.monday - weeks_ago * SECONDS_PER_WEEK) * 1000,
+                "harness": harness,
+                "repo": "sample-repo",
+                "delegated": delegated,
+                "retro": retro,
+                "signal": if retro { "session_usage" } else { "session_end" },
+                "tokens": {"input": input, "cached_input": 11, "cache_creation_input": 0,
+                           "output": 23, "reasoning_output": 2},
+            })
+        )
+        .unwrap();
+    }
+    let output = fixture.run(&["--weeks", "2", "--json"]);
+    assert!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let previous = &report["weeks"][0];
+    let current = &report["weeks"][1];
+    assert_eq!(previous["local"]["tokens"]["input"], 600);
+    assert_eq!(current["local"]["tokens"]["input"], 300);
+    assert_eq!(current["local"]["tokens"]["cached_input"], 22);
+    assert_eq!(current["local"]["sessions"], 0);
+    assert!(current["friction_per_10_sessions"].is_null());
+    assert_eq!(
+        current["by_harness"]["claude-delegated"]["tokens"]["input"],
+        300
+    );
+    assert_eq!(
+        current["by_harness"]["codex-delegated"]["tokens"]["input"],
+        400
+    );
+    assert_eq!(
+        current["by_harness"]["claude-retro"]["tokens"]["input"],
+        500
+    );
+    assert_eq!(
+        current["by_repository"]["sample-repo"]["tokens"]["input"],
+        1500
+    );
+
+    let table = fixture.run(&["--weeks", "1"]);
+    assert!(
+        String::from_utf8(table.stdout)
+            .unwrap()
+            .contains("claude-retro")
+    );
+}
+
+#[test]
+fn counts_only_new_usage_when_a_session_ends_again() {
+    let fixture = Fixture::new();
+    let mut events = fs::File::create(fixture.root.join("state/kaizen/events.jsonl")).unwrap();
+    for (weeks_ago, input, output) in [(2, 100, 20), (1, 150, 30), (0, 150, 30), (0, 250, 80)] {
+        writeln!(
+            events,
+            "{}",
+            json!({
+                "timestamp": (fixture.monday - weeks_ago * SECONDS_PER_WEEK) * 1000,
+                "harness": "codex", "repo": null, "session_id": "sample",
+                "signal": "session_end",
+                "tokens": {"input": input, "cached_input": 0, "cache_creation_input": 0,
+                           "output": output, "reasoning_output": 0},
+            })
+        )
+        .unwrap();
+    }
+    let output = fixture.run(&["--weeks", "2", "--json"]);
+    assert!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["weeks"][0]["local"]["tokens"]["input"], 50);
+    assert_eq!(report["weeks"][1]["local"]["tokens"]["input"], 100);
+    assert_eq!(report["weeks"][1]["local"]["tokens"]["output"], 50);
 }
