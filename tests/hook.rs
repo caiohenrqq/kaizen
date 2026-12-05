@@ -169,9 +169,19 @@ fn logs_documented_signals_for_both_harnesses() {
             assert_eq!(record["harness"], harness);
             assert_eq!(record["session_id"], "00000000-0000-4000-8000-000000000001");
             assert!(record["timestamp"].as_u64().is_some());
+            if signal == "session_end" {
+                assert_eq!(
+                    record["cwd"],
+                    serde_json::json!(fixture.repo.join("nested"))
+                );
+            }
             assert_eq!(
                 record.as_object().unwrap().len(),
-                if signal == "correction" { 7 } else { 6 }
+                if matches!(signal, "correction" | "session_end") {
+                    7
+                } else {
+                    6
+                }
             );
         }
     }
@@ -280,6 +290,7 @@ fn delegated_codex_skips_prompt_signals_and_keeps_lifecycle_events() {
         assert_eq!(record["delegated"], true);
         assert_eq!(record["signal"], signal);
     }
+    assert!(end.get("cwd").is_none());
     assert_eq!(correction["harness"], "claude");
     assert_eq!(correction["signal"], "correction");
     assert!(correction.get("delegated").is_none());

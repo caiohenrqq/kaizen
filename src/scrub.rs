@@ -1,4 +1,5 @@
 use regex_lite::Regex;
+use std::sync::OnceLock;
 
 const REDACTED: &str = "[REDACTED]";
 const PRIVATE_KEY: &str = r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\z)";
@@ -28,9 +29,32 @@ pub(crate) fn append_stderr(error: &mut String, stderr: &[u8]) {
     }
 }
 
+struct Patterns {
+    terminal: Regex,
+    private_key: Regex,
+    credentials: Vec<Regex>,
+}
+
+fn patterns() -> Option<&'static Patterns> {
+    static PATTERNS: OnceLock<Option<Patterns>> = OnceLock::new();
+    PATTERNS
+        .get_or_init(|| {
+            Some(Patterns {
+                terminal: Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").ok()?,
+                private_key: Regex::new(PRIVATE_KEY).ok()?,
+                credentials: CREDENTIALS
+                    .iter()
+                    .map(|pattern| Regex::new(pattern))
+                    .collect::<Result<_, _>>()
+                    .ok()?,
+            })
+        })
+        .as_ref()
+}
+
 pub(super) fn scrub(input: &str) -> Option<String> {
-    let terminal = Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").ok()?;
-    let mut text = terminal.replace_all(input, "").into_owned();
+    let patterns = patterns()?;
+    let mut text = patterns.terminal.replace_all(input, "").into_owned();
     // Dropping invisible formatting before matching keeps it from splitting credentials.
     text.retain(|ch| {
         matches!(ch, '\n' | '\r' | '\t')
@@ -43,13 +67,11 @@ pub(super) fn scrub(input: &str) -> Option<String> {
                     | '\u{feff}' | '\u{e0000}'..='\u{e0fff}'
                 ))
     });
-    let private_key = Regex::new(PRIVATE_KEY).ok()?;
-    let text = private_key.replace_all(&text, REDACTED);
+    let text = patterns.private_key.replace_all(&text, REDACTED);
 
     // Take all spans from the same text so an inner match cannot expose a suffix.
     let mut spans = Vec::new();
-    for pattern in CREDENTIALS {
-        let regex = Regex::new(pattern).ok()?;
+    for regex in &patterns.credentials {
         for captures in regex.captures_iter(&text) {
             if let Some(matched) = captures.name("secret").or_else(|| captures.get(0)) {
                 spans.push((matched.start(), matched.end()));
