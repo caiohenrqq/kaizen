@@ -22,7 +22,7 @@ const PROGRAM: &str = "retro/program.md";
 
 pub(crate) fn run(dry: bool) -> Result<(), String> {
     let today = date::today()?;
-    let week = date::iso_week(today);
+    let mut week = date::iso_week(today);
     let root = std::env::current_dir().map_err(|error| format!("cannot find checkout: {error}"))?;
     let state = local::state_dir().ok_or("set XDG_STATE_HOME or HOME to locate retro state")?;
     let mut summary = Summary::default();
@@ -34,6 +34,7 @@ pub(crate) fn run(dry: bool) -> Result<(), String> {
         }
     };
     let result = (|| {
+        week = publish::pending_week(&state, &week)?;
         let mut checkout = Checkout::prepare(&root, &state, &week)?;
         let result = execute(&mut checkout, &state, today, &week, dry, &mut summary);
         let clean = checkout.clean();
@@ -141,7 +142,9 @@ fn private_write(path: &Path, text: &str) -> Result<(), String> {
             "cannot save private retro file: {error}. Cleanup: {cleanup:?}"
         ));
     }
-    Ok(())
+    fs::File::open(path.parent().ok_or("private retro file has no parent")?)
+        .and_then(|parent| parent.sync_all())
+        .map_err(|error| format!("cannot sync private retro directory: {error}"))
 }
 
 pub(super) fn command(program: &str, cwd: &Path) -> Command {

@@ -1,11 +1,21 @@
 #!/bin/sh
 set -eu
-if [ "${RETRO_CASE:-}" = tag-failure ] && [ "$1" = push ]; then
+if [ "$1" = push ]; then
     for argument do
         case "$argument" in
             refs/tags/*)
-                echo 'Fixture interrupted the tag push' >&2
-                exit 1
+                file=$(find "$FIXTURE_ROOT/state/kaizen" -name 'retro-publish-*.json')
+                [ -n "$file" ] && jq -e '.release.number == 2 and (.tag_pushed | not)' "$file" >/dev/null
+                case "${RETRO_CASE:-}" in
+                    tag-failure)
+                        echo 'Fixture interrupted the tag push' >&2
+                        exit 1
+                        ;;
+                    tag-ack-lost)
+                        "$FIXTURE_GIT" "$@"
+                        exit 1
+                        ;;
+                esac
                 ;;
         esac
     done
