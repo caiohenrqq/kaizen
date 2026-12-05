@@ -390,29 +390,35 @@ pub(crate) fn wait_for_merge_with(
         "if .state != \"OPEN\" then .state elif .mergeStateStatus == \"DIRTY\" then \"CONFLICT\" elif .mergeStateStatus == \"BEHIND\" then \"BEHIND\" elif any(.statusCheckRollup[]?; .conclusion == \"FAILURE\" or .state == \"FAILURE\") then \"FAILED\" else \"OPEN\" end",
         "MERGED",
         before_update,
-    )
+    ).map(|_| ())
 }
 
-pub(crate) fn wait_for_retro_checks(pr: &str, commit: &str) -> Result<(), String> {
-    let filter = format!(
-        r#"
-        if .headRefOid != "{commit}" then "HEAD_CHANGED"
-        elif .state != "OPEN" then .state
-        elif .mergeStateStatus == "DIRTY" then "CONFLICT"
+pub(crate) fn wait_for_retro_checks(
+    pr: &str,
+    before_update: impl FnMut() -> Result<(), String>,
+) -> Result<String, String> {
+    let filter = r#"
+        if .state == "CLOSED" then .state
+        elif .state == "OPEN" and .mergeStateStatus == "DIRTY" then "CONFLICT"
+        elif .state == "OPEN" and .mergeStateStatus == "BEHIND" then "BEHIND"
         elif any(.statusCheckRollup[]?; .conclusion == "FAILURE" or .state == "FAILURE") then "FAILED"
         elif any(.statusCheckRollup[]?; (.name == "rust" or .name == "secrets") and .status == "COMPLETED" and .conclusion != "SUCCESS") then "CHECK_FAILED"
         elif any(.statusCheckRollup[]?; .name == "secrets" and .conclusion == "SUCCESS")
-            and any(.statusCheckRollup[]?; .name == "rust" and .conclusion == "SUCCESS") then "SCANNED"
+            and any(.statusCheckRollup[]?; .name == "rust" and .conclusion == "SUCCESS") then "SCANNED:" + .headRefOid
+        elif .state == "MERGED" then "UNVERIFIED_MERGE"
         else "OPEN" end
-    "#
-    );
-    wait_for(
+    "#;
+    let result = wait_for(
         pr,
         "state,headRefOid,mergeStateStatus,statusCheckRollup",
-        &filter,
+        filter,
         "SCANNED",
-        || Ok(()),
-    )
+        before_update,
+    )?;
+    result
+        .strip_prefix("SCANNED:")
+        .map(str::to_owned)
+        .ok_or_else(|| "missing tested PR head".into())
 }
 
 fn wait_for(
@@ -421,7 +427,7 @@ fn wait_for(
     filter: &str,
     desired: &str,
     mut before_update: impl FnMut() -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let mut updating = false;
     for _ in 0..360 {
         let result = git::output(
@@ -429,7 +435,7 @@ fn wait_for(
             "gh pr view",
         )?;
         match result.trim() {
-            state if state == desired => return Ok(()),
+            state if state.split(':').next() == Some(desired) => return Ok(state.into()),
             "BEHIND" if !updating => {
                 before_update()?;
                 git::output(

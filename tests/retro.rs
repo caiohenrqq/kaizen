@@ -867,3 +867,15 @@ fn finishes_the_release_even_if_updating_the_local_checkout_fails() {
     assert_eq!(f.remote(&["tag"]), format!("v{}\n", next_minor()));
     f.assert_clean();
 }
+
+#[test]
+fn tests_the_rebased_retro_head_before_auto_merge() {
+    let f = Fixture::new();
+    f.evidence();
+    success(f.retro("behind", &[]));
+    assert!(f.root.join("rebased-1").is_file());
+    let base = f.remote(&["show", "-s", "--format=%s", "main^^"]);
+    assert_eq!(base, "Concurrent main commit\n");
+    assert_eq!(f.publish_state()["tag_pushed"], true);
+    f.assert_clean();
+}
