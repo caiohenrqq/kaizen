@@ -372,6 +372,24 @@ fn rejects_the_whole_batch_at_each_model_boundary() {
 }
 
 #[test]
+fn rejects_reusing_the_id_of_a_deleted_rule() {
+    let f = Fixture::new();
+    f.write(
+        PROBATION,
+        "- CODE-003 | probation | 2099-01-01 | Keep the old check.\n",
+    );
+    f.commit("Seed probation", &days_ago(21));
+    f.write(PROBATION, "");
+    f.commit("Delete the rule", &days_ago(7));
+    f.evidence();
+    failure(
+        f.retro("historical-id", &[]),
+        "already appears in rule history",
+    );
+    f.assert_no_publish();
+}
+
+#[test]
 fn dry_run_prints_the_validated_diff_and_summary() {
     let f = Fixture::new();
     f.evidence();
