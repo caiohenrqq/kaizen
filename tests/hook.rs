@@ -177,10 +177,13 @@ fn logs_documented_signals_for_both_harnesses() {
             }
             assert_eq!(
                 record.as_object().unwrap().len(),
-                if matches!(signal, "correction" | "session_end") {
-                    7
-                } else {
-                    6
+                match signal {
+                    "correction" => {
+                        assert_eq!(record["source"], "hook");
+                        8
+                    }
+                    "session_end" => 7,
+                    _ => 6,
                 }
             );
         }
