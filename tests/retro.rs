@@ -903,6 +903,12 @@ fn reconciles_a_sent_tag_on_a_later_week() {
 #[test]
 fn reclaims_the_interrupted_worktree_before_resuming_publish() {
     let f = Fixture::new();
+    let due = date_at(30);
+    f.write(
+        RULES,
+        &INITIAL.replace("2099-01-01 | Keep", &format!("{due} | Keep")),
+    );
+    f.commit("Schedule the Core review", &days_ago(0));
     f.evidence();
     failure(f.retro("retro-merged", &[]), "gh pr merge");
     let saved = f.publish_state();
@@ -917,7 +923,13 @@ fn reclaims_the_interrupted_worktree_before_resuming_publish() {
         worktree.to_str().unwrap(),
         commit,
     ]);
+    fs::remove_file(f.root.join("notification")).unwrap();
     success(f.retro("happy", &[]));
+    assert!(
+        fs::read_to_string(f.root.join("notification"))
+            .unwrap()
+            .contains("Core rules due for review: CODE-001")
+    );
     assert!(!worktree.exists());
     assert_eq!(f.publish_state()["tag_pushed"], true);
     f.assert_clean();
