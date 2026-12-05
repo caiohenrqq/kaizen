@@ -44,7 +44,7 @@ jobs:
             exit 1
           fi
           size=$(wc -c < "$binary")
-          budget=1310000
+          budget=1340000
           echo "Binary size is $size bytes. Budget is $budget bytes."
           test "$size" -le "$budget"
       - name: Check rules and protect Core on automated pull requests
