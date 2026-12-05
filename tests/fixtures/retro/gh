@@ -60,7 +60,19 @@ case "$2" in
                     echo FAILED
                 else
                     : > "$FIXTURE_ROOT/scanned-$pr"
-                    echo SCANNED
+                    if [ "$RETRO_CASE" = base-change ]; then
+                        main=$(git -C "$bare" rev-parse refs/heads/main)
+                        tree=$(git -C "$bare" rev-parse "$main^{tree}")
+                        advanced=$(git -C "$bare" commit-tree "$tree" -p "$main" -m "Concurrent main commit")
+                        git -C "$bare" update-ref refs/heads/main "$advanced" "$main"
+                    fi
+                    branch=$(cat "$FIXTURE_ROOT/pr-branch")
+                    head=$(git -C "$bare" rev-parse "refs/heads/$branch")
+                    jq -nr --arg head "$head" '
+                      {state:"OPEN",headRefOid:$head,statusCheckRollup:[
+                        {name:"secrets",conclusion:"SUCCESS",status:"COMPLETED"},
+                        {name:"rust",conclusion:"SUCCESS",status:"COMPLETED"}
+                      ]} | '"$7"
                 fi
                 ;;
             state,mergeStateStatus,statusCheckRollup) [ -f "$FIXTURE_ROOT/merged-$pr" ] && echo MERGED ;;

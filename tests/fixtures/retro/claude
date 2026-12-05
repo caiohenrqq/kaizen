@@ -33,7 +33,7 @@ case "$model" in
                 {op:"add", id:"CODE-003", text:"Reuse the common helper.",
                  evidence:$hashes, reason:"The same friction occurred twice."} as $add |
                 {operations:
-                    if $mode == "happy" or $mode == "scan-failure" or $mode == "release-failure" or $mode == "historical-id" then [$add]
+                    if $mode == "happy" or $mode == "scan-failure" or $mode == "release-failure" or $mode == "historical-id" or $mode == "base-change" then [$add]
                     elif $mode == "too-many" then [range(6) | $add]
                     elif $mode == "missing-evidence" then [$add | .evidence = [$hashes[0], $hashes[0]]]
                     elif $mode == "project-evidence" then [$add | .evidence = [$hashes[0], "local-project"]]
