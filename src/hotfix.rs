@@ -377,11 +377,19 @@ pub(crate) fn fast_forward(command: &mut Command, default: &str) -> Result<(), S
 }
 
 pub(crate) fn wait_for_merge(pr: &str) -> Result<(), String> {
+    wait_for_merge_with(pr, || Ok(()))
+}
+
+pub(crate) fn wait_for_merge_with(
+    pr: &str,
+    before_update: impl FnMut() -> Result<(), String>,
+) -> Result<(), String> {
     wait_for(
         pr,
         "state,mergeStateStatus,statusCheckRollup",
-        "if .state != \"OPEN\" then .state elif .mergeStateStatus == \"DIRTY\" then \"CONFLICT\" elif any(.statusCheckRollup[]?; .conclusion == \"FAILURE\" or .state == \"FAILURE\") then \"FAILED\" else \"OPEN\" end",
+        "if .state != \"OPEN\" then .state elif .mergeStateStatus == \"DIRTY\" then \"CONFLICT\" elif .mergeStateStatus == \"BEHIND\" then \"BEHIND\" elif any(.statusCheckRollup[]?; .conclusion == \"FAILURE\" or .state == \"FAILURE\") then \"FAILED\" else \"OPEN\" end",
         "MERGED",
+        before_update,
     )
 }
 
@@ -403,10 +411,18 @@ pub(crate) fn wait_for_retro_checks(pr: &str, commit: &str) -> Result<(), String
         "state,headRefOid,mergeStateStatus,statusCheckRollup",
         &filter,
         "SCANNED",
+        || Ok(()),
     )
 }
 
-fn wait_for(pr: &str, fields: &str, filter: &str, desired: &str) -> Result<(), String> {
+fn wait_for(
+    pr: &str,
+    fields: &str,
+    filter: &str,
+    desired: &str,
+    mut before_update: impl FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    let mut updating = false;
     for _ in 0..360 {
         let result = git::output(
             git::gh().args(["pr", "view", pr, "--json", fields, "--jq", filter]),
@@ -414,7 +430,19 @@ fn wait_for(pr: &str, fields: &str, filter: &str, desired: &str) -> Result<(), S
         )?;
         match result.trim() {
             state if state == desired => return Ok(()),
-            "OPEN" => thread::sleep(Duration::from_secs(5)),
+            "BEHIND" if !updating => {
+                before_update()?;
+                git::output(
+                    git::gh().args(["pr", "update-branch", pr, "--rebase"]),
+                    "gh pr update-branch",
+                )?;
+                updating = true;
+            }
+            "BEHIND" => thread::sleep(Duration::from_secs(5)),
+            "OPEN" => {
+                updating = false;
+                thread::sleep(Duration::from_secs(5));
+            }
             state => return Err(format!("PR {pr} could not merge ({state}).")),
         }
     }
