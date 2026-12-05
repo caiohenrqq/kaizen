@@ -899,3 +899,26 @@ fn reconciles_a_sent_tag_on_a_later_week() {
     );
     f.assert_clean();
 }
+
+#[test]
+fn reclaims_the_interrupted_worktree_before_resuming_publish() {
+    let f = Fixture::new();
+    f.evidence();
+    failure(f.retro("retro-merged", &[]), "gh pr merge");
+    let saved = f.publish_state();
+    let worktree = f.state.join(saved["worktree"].as_str().unwrap());
+    let branch = saved["retro"]["branch"].as_str().unwrap();
+    let commit = saved["retro"]["commit"].as_str().unwrap();
+    f.git(&[
+        "worktree",
+        "add",
+        "-b",
+        branch,
+        worktree.to_str().unwrap(),
+        commit,
+    ]);
+    success(f.retro("happy", &[]));
+    assert!(!worktree.exists());
+    assert_eq!(f.publish_state()["tag_pushed"], true);
+    f.assert_clean();
+}

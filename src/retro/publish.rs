@@ -86,7 +86,22 @@ impl<'a> Checkout<'a> {
         if path.symlink_metadata().is_ok() {
             return Err("retro worktree path already exists".into());
         }
-        git_at(root, &["branch", &branch, &base])?;
+        let mut branches = Vec::new();
+        let mut add = command("git", root);
+        add.args(["worktree", "add"]);
+        let target = if let Some(record) = &journal {
+            record.clean_interrupted_checkout(root, state, week)?;
+            add.arg("--detach");
+            &base
+        } else {
+            git_at(root, &["branch", &branch, &base])?;
+            branches.push(branch.clone());
+            &branch
+        };
+        let result = git::output(
+            add.arg("--").arg(&path).arg(target),
+            "git worktree add for retro",
+        );
         let checkout = Self {
             path,
             base,
@@ -94,15 +109,8 @@ impl<'a> Checkout<'a> {
             root,
             journal_path,
             journal,
-            branches: vec![branch.clone()],
+            branches,
         };
-        let result = git::output(
-            command("git", root)
-                .args(["worktree", "add", "--"])
-                .arg(&checkout.path)
-                .arg(&branch),
-            "git worktree add for retro",
-        );
         if let Err(error) = result {
             return match checkout.clean() {
                 Ok(()) => Err(error),
@@ -114,7 +122,7 @@ impl<'a> Checkout<'a> {
 
     pub fn clean(self) -> Result<(), String> {
         let mut errors = Vec::new();
-        if let Err(error) = self.remove_worktree() {
+        if let Err(error) = remove_worktree(self.root, &self.path) {
             errors.push(error);
         }
         for branch in self.branches {
@@ -127,26 +135,6 @@ impl<'a> Checkout<'a> {
         } else {
             Err(errors.join(". "))
         }
-    }
-
-    fn remove_worktree(&self) -> Result<(), String> {
-        let path = self.path.to_str().ok_or("invalid retro worktree path")?;
-        let worktrees = git_at(self.root, &["worktree", "list", "--porcelain", "-z"])?;
-        if worktrees
-            .split('\0')
-            .any(|field| field.strip_prefix("worktree ") == Some(path))
-        {
-            git::output(
-                command("git", self.root)
-                    .args(["worktree", "remove", "--force", "--"])
-                    .arg(&self.path),
-                "git worktree remove for retro",
-            )?;
-        } else if self.path.exists() {
-            fs::remove_dir_all(&self.path)
-                .map_err(|error| format!("cannot remove partial retro worktree: {error}"))?;
-        }
-        Ok(())
     }
 
     pub fn diff(&self) -> Result<String, String> {
@@ -169,6 +157,11 @@ impl<'a> Checkout<'a> {
         }
         self.journal = Some(PublishState {
             origin: self.origin.clone(),
+            worktree: self
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned),
             retro: Pull::new(self.branches[0].clone(), title, body(public, true), commit),
             release: None,
             version: None,
@@ -543,6 +536,7 @@ impl Pull {
 #[serde(deny_unknown_fields)]
 struct PublishState {
     origin: String,
+    worktree: Option<String>,
     retro: Pull,
     release: Option<Pull>,
     version: Option<String>,
@@ -562,6 +556,42 @@ impl PublishState {
             return Err("weekly publish record belongs to a different origin".into());
         }
         Ok(Some(state))
+    }
+
+    fn clean_interrupted_checkout(
+        &self,
+        root: &Path,
+        state: &Path,
+        week: &str,
+    ) -> Result<(), String> {
+        let prefix = format!("worktree-{week}-");
+        let Some(name) = self.worktree.as_deref().filter(|name| {
+            name.strip_prefix(&prefix)
+                .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()))
+        }) else {
+            return Ok(());
+        };
+        let path = state.join(name);
+        if !path.exists() {
+            return Ok(());
+        }
+        remove_worktree(root, &path)?;
+        if self.retro.branch == format!("retro/{week}") {
+            let branch = git_at(
+                root,
+                &[
+                    "branch",
+                    "--list",
+                    "--format=%(objectname)",
+                    "--",
+                    &self.retro.branch,
+                ],
+            )?;
+            if branch.trim() == self.retro.commit {
+                git_at(root, &["branch", "-D", "--", &self.retro.branch])?;
+            }
+        }
+        Ok(())
     }
 
     fn pull(&self, stage: Stage) -> Result<&Pull, String> {
@@ -754,6 +784,26 @@ fn verify_local_tag(
         return Err(format!(
             "local {reference} differs from the pending release"
         ));
+    }
+    Ok(())
+}
+
+fn remove_worktree(root: &Path, worktree: &Path) -> Result<(), String> {
+    let path = worktree.to_str().ok_or("invalid retro worktree path")?;
+    let worktrees = git_at(root, &["worktree", "list", "--porcelain", "-z"])?;
+    if worktrees
+        .split('\0')
+        .any(|field| field.strip_prefix("worktree ") == Some(path))
+    {
+        git::output(
+            command("git", root)
+                .args(["worktree", "remove", "--force", "--"])
+                .arg(worktree),
+            "git worktree remove for retro",
+        )?;
+    } else if worktree.exists() {
+        fs::remove_dir_all(worktree)
+            .map_err(|error| format!("cannot remove partial retro worktree: {error}"))?;
     }
     Ok(())
 }
