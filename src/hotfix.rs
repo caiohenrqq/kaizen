@@ -343,27 +343,23 @@ pub(crate) fn open_pr(
     title: &str,
     body: &str,
 ) -> Result<String, String> {
-    let output = git::input(
-        git::gh().args([
-            "pr",
-            "create",
-            "--base",
-            default,
-            "--head",
-            branch,
-            "--title",
-            title,
-            "--body-file",
-            "-",
-            "--repo",
-            origin,
-        ]),
-        "gh pr create",
-        body.as_bytes(),
-    )?;
-    if !output.status.success() {
-        return Err(format!("gh pr create failed ({})", output.status));
-    }
+    let mut command = git::gh();
+    command.args([
+        "pr",
+        "create",
+        "--base",
+        default,
+        "--head",
+        branch,
+        "--title",
+        title,
+        "--body-file",
+        "-",
+        "--repo",
+        origin,
+    ]);
+    let output = git::input(&mut command, "gh pr create", body.as_bytes())?;
+    git::ensure_success(&command, "gh pr create", &output)?;
     let url =
         String::from_utf8(output.stdout).map_err(|error| format!("invalid PR URL: {error}"))?;
     let url = url.trim();

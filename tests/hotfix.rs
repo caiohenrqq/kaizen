@@ -52,6 +52,17 @@ impl Fixture {
 set -eu
 printf '%s\n' "$@" >> "$FIXTURE_ROOT/gh-args"
 case "$2" in
+    create|view)
+        printf '%s\n' 'hint: use an event subscription' \
+            '    gh event listen --resource https://example.invalid/pull/1' \
+            '  - Event notification guidance.' >&2
+        if [ -f "$FIXTURE_ROOT/fail-$2" ]; then
+            printf '%s\n' 'gh: request failed' '    Server refused the operation.' >&2
+            exit 1
+        fi
+        ;;
+esac
+case "$2" in
     create)
         printf '%s\n' "$4" > "$FIXTURE_ROOT/base"
         printf '%s\n' "$6" > "$FIXTURE_ROOT/head"
@@ -203,7 +214,10 @@ fn opens_an_auto_rebase_pr_and_updates_default_after_merge() {
     fixture.git(&fixture.repo, &["switch", "-c", "topic"]);
     fixture.write(&INITIAL.replace("original helper", "shared helper"));
 
-    let output = success(fixture.hotfix("CODE-001"));
+    let result = fixture.hotfix("CODE-001");
+    assert_eq!(result.stderr, [] as [u8; 0]);
+    let output = success(result);
+    assert!(!output.contains("gh event listen"));
     assert!(output.contains("Set CODE-001 to trial"));
     let branch = fixture.published_branch();
     assert!(branch.starts_with("fix/hotfix-code-001-"));
@@ -373,6 +387,25 @@ fn preserves_the_original_edit_and_published_topic_on_failed_ci() {
     let branch = fixture.published_branch();
     let saved = fixture.git(&fixture.remote, &["show", &format!("{branch}:{RULES}")]);
     assert!(saved.contains("Use the shared helper."));
+}
+
+#[test]
+fn hides_gh_hints_and_reports_errors_on_create_and_view() {
+    for operation in ["create", "view"] {
+        let fixture = Fixture::new();
+        fixture.write(&INITIAL.replace("original helper", "shared helper"));
+        fs::write(fixture.root.join(format!("fail-{operation}")), "").unwrap();
+
+        let output = fixture.hotfix("CODE-001");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("gh event listen"));
+        let error = failure(output);
+        assert_eq!(
+            error,
+            format!(
+                "gh pr {operation} failed (exit status: 1): gh: request failed\n    Server refused the operation.\n"
+            )
+        );
+    }
 }
 
 #[test]
