@@ -249,6 +249,8 @@ fn plan(
     if rows.iter().any(|row| !seen.insert(row.hash)) {
         return Err("duplicate evidence hash in the retro ledgers".into());
     }
+    let now =
+        u64::try_from(date::since_epoch()?.as_millis()).map_err(|_| "retro timestamp overflow")?;
     let trials = rules::trials(cwd, base, &before.shared)?;
     let since = since(cwd, base, today)?;
     let evidence = Evidence::collect(
@@ -256,7 +258,7 @@ fn plan(
         state,
         today,
         since,
-        rules::earliest_session(&trials, today),
+        rules::earliest(&trials, now),
         &seen,
     )?;
     summary.trend(&evidence.trend);
@@ -294,7 +296,7 @@ fn plan(
         row.append(&mut public_ledger)?;
         rows.push(row);
     }
-    let judges = rules::judge(trials, &mut rules, today, week, &evidence.sessions, &rows)?;
+    let judges = rules::judge(trials, &mut rules, now, week, &evidence, &rows)?;
     let (due, owner) = rules.due(today)?;
     let proposals = if classified.is_empty()
         && due.is_empty()

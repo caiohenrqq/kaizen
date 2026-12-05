@@ -2,6 +2,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const UNIX_DAY: u64 = days_before_year(1970);
 const SECONDS_PER_DAY: u64 = 86_400;
+pub(crate) const MILLIS_PER_DAY: u64 = SECONDS_PER_DAY * 1000;
 
 pub(crate) fn since_epoch() -> Result<Duration, String> {
     SystemTime::now()
@@ -14,7 +15,7 @@ pub(crate) fn today() -> Result<u64, String> {
 }
 
 pub(crate) fn day_from_millis(timestamp: u64) -> u64 {
-    UNIX_DAY + timestamp / (SECONDS_PER_DAY * 1000)
+    UNIX_DAY + timestamp / MILLIS_PER_DAY
 }
 
 pub(crate) fn parse_day(date: &str) -> Option<u64> {

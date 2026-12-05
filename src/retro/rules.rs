@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub(super) const PROBATION: &str = "rules/probation.md";
-const WINDOW: u64 = 14;
+const WINDOW: u64 = 14 * date::MILLIS_PER_DAY;
 const MIN_SESSIONS: usize = 5;
 
 pub(super) struct Rules {
@@ -351,13 +351,11 @@ pub(super) fn trials(cwd: &Path, base: &str, rules: &str) -> Result<Vec<Trial>, 
         } else {
             String::new()
         };
-        let changed = date::day_from_millis(
-            timestamp
-                .parse::<u64>()
-                .map_err(|_| "invalid rule change timestamp")?
-                .checked_mul(1000)
-                .ok_or("rule change timestamp overflow")?,
-        );
+        let changed = timestamp
+            .parse::<u64>()
+            .map_err(|_| "invalid rule change timestamp")?
+            .checked_mul(1000)
+            .ok_or("rule change timestamp overflow")?;
         pending.retain(|&id, text| {
             let old = rule(&previous, id);
             if old
@@ -385,12 +383,12 @@ pub(super) fn trials(cwd: &Path, base: &str, rules: &str) -> Result<Vec<Trial>, 
     Ok(trials)
 }
 
-pub(super) fn earliest_session(trials: &[Trial], today: u64) -> u64 {
+pub(super) fn earliest(trials: &[Trial], now: u64) -> u64 {
     trials
         .iter()
         .map(|trial| trial.changed.saturating_sub(WINDOW))
         .min()
-        .unwrap_or(today)
+        .unwrap_or(now)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -410,11 +408,21 @@ impl Verdict {
     }
 }
 
-fn verdict(before: (usize, usize), after: (usize, usize)) -> Verdict {
+fn verdict(before: (usize, usize), after: (usize, usize), votes: i64) -> Verdict {
+    if votes != 0 {
+        return if votes < 0 {
+            Verdict::Reverted
+        } else {
+            Verdict::Kept
+        };
+    }
     if before.1 < MIN_SESSIONS || after.1 < MIN_SESSIONS {
         return Verdict::NotEnoughData;
     }
-    if after.0 as u128 * before.1 as u128 > before.0 as u128 * after.1 as u128 {
+    // Scale the baseline count to the number of sessions in the after window.
+    if after.0.saturating_sub(2) as u128 * before.1 as u128 >= before.0 as u128 * after.1 as u128
+        && after.0 >= 2
+    {
         Verdict::Reverted
     } else {
         Verdict::Kept
@@ -437,33 +445,48 @@ impl Judgment {
 pub(super) fn judge(
     trials: Vec<Trial>,
     rules: &mut Rules,
-    today: u64,
+    now: u64,
     week: &str,
-    sessions: &[(u64, String)],
+    evidence: &Evidence,
     rows: &[ledger::Row<'_>],
 ) -> Result<Vec<Judgment>, String> {
     let mut judgments = Vec::new();
     for trial in trials
         .into_iter()
-        .filter(|trial| trial.changed + WINDOW <= today)
+        .filter(|trial| trial.changed + WINDOW <= now)
     {
         let id = &trial.id;
         let metrics = |from, to| {
-            let days = from..to;
+            let window = from..to;
             let events = rows
                 .iter()
-                .filter(|row| row.rule == id && row.is_tagged_event() && days.contains(&row.day))
+                .filter(|row| {
+                    row.rule == id
+                        && row.verdict == "covered"
+                        && evidence
+                            .friction
+                            .get(row.hash)
+                            .is_some_and(|stamp| window.contains(stamp))
+                })
                 .count();
-            let sessions: BTreeSet<_> = sessions
+            let sessions: BTreeSet<_> = evidence
+                .sessions
                 .iter()
-                .filter(|(day, _)| days.contains(day))
+                .filter(|(timestamp, _)| window.contains(timestamp))
                 .map(|(_, session)| session)
                 .collect();
             (events, sessions.len())
         };
         let before = metrics(trial.changed.saturating_sub(WINDOW), trial.changed);
         let after = metrics(trial.changed, trial.changed + WINDOW);
-        let outcome = verdict(before, after);
+        let after_window = trial.changed..trial.changed + WINDOW;
+        let votes = evidence
+            .votes
+            .iter()
+            .filter(|(stamp, rule, _)| rule == id && after_window.contains(stamp))
+            .map(|(_, _, value)| value)
+            .sum();
+        let outcome = verdict(before, after, votes);
         let hash = format!("judge:{week}:{}:{id}", trial.revision);
         if rows.iter().any(|row| row.hash == hash) {
             continue;
@@ -483,7 +506,7 @@ pub(super) fn judge(
             hash,
             verdict: outcome,
             summary: format!(
-                "{} tagged events in {} sessions before. {} in {} sessions after.",
+                "{} covered friction events in {} sessions before. {} in {} sessions after. Net vote {votes}.",
                 before.0, before.1, after.0, after.1
             ),
         });
@@ -497,11 +520,13 @@ mod tests {
 
     #[test]
     fn judges_normalized_friction_and_requires_five_sessions_per_window() {
-        assert_eq!(verdict((4, 5), (2, 5)), Verdict::Kept);
-        assert_eq!(verdict((4, 10), (2, 5)), Verdict::Kept);
-        assert_eq!(verdict((2, 10), (2, 5)), Verdict::Reverted);
-        assert_eq!(verdict((3, 10), (2, 5)), Verdict::Reverted);
-        assert_eq!(verdict((4, 4), (0, 5)), Verdict::NotEnoughData);
-        assert_eq!(verdict((0, 5), (4, 4)), Verdict::NotEnoughData);
+        assert_eq!(verdict((4, 5), (2, 5), 0), Verdict::Kept);
+        assert_eq!(verdict((4, 10), (2, 5), 0), Verdict::Kept);
+        assert_eq!(verdict((2, 10), (2, 5), 0), Verdict::Kept);
+        assert_eq!(verdict((2, 10), (3, 5), 0), Verdict::Reverted);
+        assert_eq!(verdict((4, 4), (0, 5), 0), Verdict::NotEnoughData);
+        assert_eq!(verdict((0, 5), (4, 4), 0), Verdict::NotEnoughData);
+        assert_eq!(verdict((0, 0), (0, 0), -1), Verdict::Reverted);
+        assert_eq!(verdict((0, 5), (9, 5), 1), Verdict::Kept);
     }
 }
