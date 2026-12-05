@@ -1,6 +1,6 @@
 mod github;
 
-use crate::{check, date, local};
+use crate::{check, date, hook::Harness, local};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -225,7 +225,12 @@ fn count_event(report: &mut Report, line: &str) -> Result<(), String> {
             Value::String(name) => name,
             _ => return Err("invalid event repository".into()),
         };
-        week.local.add(signal);
+        let harness = if harness == Harness::Codex.name() && event["delegated"] == true {
+            "codex-delegated"
+        } else {
+            week.local.add(signal);
+            harness
+        };
         week.by_harness
             .entry(harness.into())
             .or_default()

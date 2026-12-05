@@ -173,6 +173,45 @@ fn reports_weekly_schema_with_missing_sources_and_zero_sessions() {
 }
 
 #[test]
+fn reports_delegated_codex_separately_from_owner_totals() {
+    let fixture = Fixture::new();
+    let mut events = fs::File::create(fixture.root.join("state/kaizen/events.jsonl")).unwrap();
+    for (signal, delegated) in [
+        ("session_start", false),
+        ("correction", false),
+        ("session_start", true),
+        ("compaction", true),
+        ("session_end", true),
+    ] {
+        let mut event = json!({
+            "timestamp": fixture.monday * 1000,
+            "harness": "codex",
+            "repo": "sample-repo",
+            "signal": signal,
+        });
+        if delegated {
+            event["delegated"] = json!(true);
+        }
+        writeln!(events, "{event}").unwrap();
+    }
+
+    let output = fixture.run(&["--json", "--weeks", "1"]);
+    assert!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let week = &report["weeks"][0];
+    assert_eq!(week["local"]["sessions"], 1);
+    assert_eq!(week["local"]["compactions"], 0);
+    assert_eq!(week["local"]["per_10_sessions"]["corrections"], 10.0);
+    assert_eq!(week["friction_per_10_sessions"], 10.0);
+    assert_eq!(week["by_harness"]["codex"], week["local"]);
+    let delegated = &week["by_harness"]["codex-delegated"];
+    assert_eq!(delegated["sessions"], 1);
+    assert_eq!(delegated["compactions"], 1);
+    assert_eq!(delegated["per_10_sessions"]["compactions"], 10.0);
+    assert_eq!(week["by_repository"]["sample-repo"]["sessions"], 2);
+}
+
+#[test]
 fn counts_prs_by_outcome_week_and_reads_ledger_and_github_pages() {
     let fixture = Fixture::new();
     fixture.with_events();
