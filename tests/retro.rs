@@ -485,6 +485,27 @@ fn rejects_matching_phrases_configured_repo_names_and_git_email() {
 }
 
 #[test]
+fn rejects_links_and_headings_but_accepts_backticks_in_rule_text() {
+    let f = Fixture::new();
+    f.evidence();
+    for text in [
+        "Open [a reference.",
+        "Use label](relative).",
+        "Use <tag.",
+        "Use > here.",
+        "# Heading",
+        "Check HTTP links.",
+    ] {
+        failure(
+            f.retro(&format!("text:{text}"), &[]),
+            "redacted one-line instruction",
+        );
+        f.assert_no_publish();
+    }
+    let diff = success(f.retro("text:Run `cargo test`.", &["--dry-run"]));
+    assert!(diff.contains("Run `cargo test`."));
+}
+#[test]
 fn only_moves_or_deletes_rules_through_probation() {
     let f = Fixture::new();
     f.evidence();

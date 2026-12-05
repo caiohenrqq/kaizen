@@ -101,11 +101,14 @@ impl Evidence {
     }
 
     pub fn public_text(&self, text: &str, limit: usize) -> bool {
-        if !model::one_line(text, limit) || text.contains(['/', '\\', '@', '<', '>', '&', '`', '|'])
+        if !model::one_line(text, limit) || text.contains(['/', '\\', '@', '<', '>', '&', '[', '|'])
         {
             return false;
         }
         let lower = text.to_lowercase();
+        if lower.starts_with('#') || lower.contains("](") || lower.contains("http") {
+            return false;
+        }
         let words = || {
             lower
                 .split(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '_' | '-' | '.'))

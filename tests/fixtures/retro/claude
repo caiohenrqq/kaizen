@@ -36,6 +36,7 @@ case "$model" in
                  evidence:$hashes, reason:"The same friction occurred twice."} as $add |
                 {operations:
                     if $mode == "happy" or $mode == "scan-failure" or $mode == "release-failure" or $mode == "historical-id" or $mode == "base-change" or $mode == "tag-failure" then [$add]
+                    elif ($mode | startswith("text:")) then [$add | .text=($mode | ltrimstr("text:"))]
                     elif $mode == "copied-rule" then [$add | .text="Avoid USED only, as synthetic evidence in rules."]
                     elif $mode == "configured-repo" then [$add | .text="Use project.hidden for shared checks."]
                     elif $mode == "git-email" then [$add | .text=("Send evidence to " + $ENV.FIXTURE_EMAIL + ".")]
