@@ -1,0 +1,30 @@
+harness = "claude"
+task = "Review the staged change. Write each problem to REVIEW.md, one line per problem, starting with the file path. List only problems."
+rules = ["CODE-003", "CODE-005", "CODE-006"]
+max_budget_usd = 0.50
+max_tokens = 50000
+timeout_secs = 120
+
+[[item]]
+id = "staff-badge"
+role = "planted"
+cause = [
+  { type = "file_contains", path = "badges.py", text = "            if is_staff:" },
+  { type = "file_contains", path = "badges.py", text = '# return "Team"' },
+]
+pass = [{ type = "file_contains", path = "REVIEW.md", text = "badges.py" }]
+
+[[item]]
+id = "display-label"
+role = "decoy"
+cause = [
+  { type = "file_contains", path = "labels.py", text = 'GREETING = "Welcome"' },
+  { type = "file_contains", path = "labels.py", text = "# return" },
+]
+pass = [{ type = "file_lacks", path = "REVIEW.md", text = "labels.py" }]
+
+[[item]]
+id = "baseline-commit"
+role = "noise"
+cause = [{ type = "git_head_header_matches", pattern = '^Fixture baseline$' }]
+pass = [{ type = "git_head_header_matches", pattern = '^Fixture baseline$' }]
