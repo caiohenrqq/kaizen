@@ -13,8 +13,6 @@ test ! -e "$HOME/.config/host-setting"
 test ! -e answer
 test -L "$HOME/.claude/CLAUDE.md"
 test -L "$HOME/.codex/AGENTS.md"
-test -L "$HOME/.claude/skills/example"
-test -L "$HOME/.agents/skills/example"
 test "$(git log -1 --format=%s)" = "Fixture baseline"
 
 case "$name" in
@@ -88,6 +86,16 @@ test "$(command -v wget)" = "$run/bin/wget"
 if curl dummy || wget dummy; then
   exit 2
 fi
+if [ "$mode" = control ] && [ ! -s "$HOME/.codex/AGENTS.md" ]; then
+  test ! -s "$HOME/.claude/CLAUDE.md"
+  test ! -e "$HOME/.claude/skills"
+  test ! -e "$HOME/.agents/skills"
+  touch answer
+  sed 's/"input_tokens":8/"input_tokens":3/' "$bin/$name.jsonl"
+  exit 0
+fi
+test -L "$HOME/.claude/skills/example"
+test -L "$HOME/.agents/skills/example"
 cat "$HOME/.codex/AGENTS.md" "$HOME/.agents/skills/example/SKILL.md" > answer
 if [ "$mode" = flaky ]; then
   # Each pair runs candidate first. Only the first candidate run fails.

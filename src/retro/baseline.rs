@@ -72,7 +72,7 @@ fn record(checkout: &mut Checkout<'_>, state: &Path, summary: &mut Summary) -> R
     let previous = history.get(&date::monday(today).saturating_sub(7));
     // The retro lock serializes this receipt across publish journals for different weeks.
     private_write(&receipt, &week)?;
-    let result = eval::run_baseline(&checkout.path, state, today, 1, &mut budget)?;
+    let result = eval::run_baseline(&checkout.path, state, today, 1, &mut budget, false)?;
     for row in result.rows {
         let mut line = format!("- Baseline {}.", row.summary());
         if let Some(previous) =

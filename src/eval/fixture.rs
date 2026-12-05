@@ -1,5 +1,9 @@
 use super::at;
-use crate::{check::RULES, git, install::SKILLS};
+use crate::{
+    check::RULES,
+    git,
+    install::{self, SKILLS},
+};
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, BufReader, ErrorKind, Write};
@@ -61,6 +65,13 @@ pub(super) fn candidate(checkout: &Path, dest: &Path) -> Result<(), String> {
     copy_plain_file(&checkout.join(RULES), &dest.join(RULES))?;
     skills(checkout, &dest.join(SKILLS))?;
     Ok(())
+}
+
+pub(super) fn empty_control(home: &Path) -> Result<(), String> {
+    let rules = home.join(RULES);
+    create_parent(&rules)?;
+    fs::write(&rules, []).map_err(|error| at(&rules, &error))?;
+    install::link_local(home, &rules, &home.join(SKILLS))
 }
 
 pub(super) fn skills(checkout: &Path, dest: &Path) -> Result<(), String> {

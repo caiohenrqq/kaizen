@@ -18,7 +18,7 @@ The command exits 0 when all candidate runs pass and every base arm has a valid 
 
 Standalone evals and the retro gate append summary rows to `$XDG_STATE_HOME/kaizen/evals.jsonl` (default `~/.local/state/kaizen/evals.jsonl`). Each evaluated scenario has one row per arm. Gate retries are summed into the same row for that proposal and scenario. If the budget blocks one arm of a started comparison, that arm records zero attempts. The gate also records results during a dry run.
 
-- `kind` is `baseline`, `compare`, or `gate`. `arm` is `candidate` or `base`. `base_ref` is null for baseline rows, the selected base ref for standalone comparisons, and the checkout's HEAD SHA for gate rows.
+- `kind` is `baseline`, `control`, `compare`, or `gate`. `arm` is `candidate` or `base`. `base_ref` is null for baseline and no-kaizen control rows. It holds the selected base ref for Git comparisons and the checkout's HEAD SHA for gate rows.
 - `date` is the UTC date at the start of the eval, and `rules_commit` is the checkout's HEAD at that point. Standalone candidates use the working-tree rules and skills. Gate candidates include the temporary proposal.
 - `scenario` is the scenario name. `runs` counts attempts, and `valid` counts graded runs. `passed_items` counts item passes, and `total_items` counts item checks across valid runs.
 - `input_tokens`, `cached_input_tokens`, `output_tokens`, and `cost_usd` sum reported usage across attempts. Cached input is included in input. Unreported usage contributes zero. `seconds` sums elapsed time for the arm's attempts and grading.
@@ -26,6 +26,8 @@ Standalone evals and the retro gate append summary rows to `$XDG_STATE_HOME/kaiz
 ## Weekly baseline
 
 Run `kaizen eval --baseline [--runs N] [--json]` to run the scenarios marked `baseline = true`, in name order, with the working tree as the candidate. Omit the scenario name and `--base`. The default is one run per scenario. Exit codes follow the comparison command. Text output has one summary line per arm and sends run errors to stderr. JSON output contains the history rows with a `passed` verdict and an `errors` array for each arm.
+
+Add `--control none` to compare the working tree against an empty rules file in each control run's temporary HOME with no local skills. Both arms use the same scenarios and harness settings. The candidate and base rows are recorded together with `kind = "control"`. This mode uses the checkout's HEAD to label the batch and requires no base ref.
 
 After successfully publishing a release, retro runs the baseline on the release commit with one attempt per scenario, using the Claude eval budget left after the gate. Retro schedules the benchmark at most once per UTC ISO week. A standalone invocation can run at any time. The local summary reports each result, flags lower pass rates and increases of more than 30% in total input plus output tokens against the previous ISO week's matching scenario, and records when the budget stops the run. A dry run previews this step without calling a harness for the baseline.
 

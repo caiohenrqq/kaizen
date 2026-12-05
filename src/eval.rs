@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "Usage: kaizen eval [<scenario>] [--base <ref>] [--runs <1-5>] [--json]\n       kaizen eval --baseline [--runs <1-5>] [--json]\n       kaizen eval --corrections [--runs <1-5>] [--json]";
+const USAGE: &str = "Usage: kaizen eval [<scenario>] [--base <ref>] [--runs <1-5>] [--json]\n       kaizen eval --baseline [--control none] [--runs <1-5>] [--json]\n       kaizen eval --corrections [--runs <1-5>] [--json]";
 
 #[derive(Default)]
 struct Options {
@@ -40,8 +40,13 @@ struct Options {
     base: Option<String>,
     json: bool,
     baseline: bool,
+    control: Option<Control>,
     corrections: bool,
     runs: Option<usize>,
+}
+
+enum Control {
+    NoKaizen,
 }
 
 struct Report<'a> {
@@ -121,6 +126,9 @@ fn parse(args: impl Iterator<Item = OsString>) -> Option<Options> {
                         .filter(|runs| (1..=5).contains(runs))?,
                 );
             }
+            "--control" if options.control.is_none() && args.next()?.ok()? == "none" => {
+                options.control = Some(Control::NoKaizen);
+            }
             "--baseline" if !options.baseline => options.baseline = true,
             "--corrections" if !options.corrections => options.corrections = true,
             "--json" if !options.json => options.json = true,
@@ -131,6 +139,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Option<Options> {
     if (options.baseline || options.corrections)
         && (options.name.is_some() || options.base.is_some())
         || options.baseline && options.corrections
+        || options.control.is_some() && !options.baseline
     {
         return None;
     }
@@ -187,13 +196,14 @@ fn run(options: &Options) -> Result<Option<bool>, String> {
     let mut reports = Vec::new();
     let mut outcome = Some(true);
     let sources = [Source::snapshot(&candidate), Source::snapshot(&base)];
+    let arm_sources = sources.each_ref().map(Some);
     let mut budget = Budget(f64::INFINITY);
     for (first, (name, scenario)) in built.into_iter().zip(names.iter().zip(&data)) {
         let mut pair = Pair::new(scenario);
-        first.run(&sources, &checkout, &mut budget, &mut pair.0);
+        first.run(&arm_sources, &checkout, &mut budget, &mut pair.0);
         let execution = (1..options.runs.unwrap_or(1)).try_for_each(|_| {
             let next = BuiltScenario::new(name, scenario, &scenarios.join(name), &scratch.0, 2)?;
-            next.run(&sources, &checkout, &mut budget, &mut pair.0);
+            next.run(&arm_sources, &checkout, &mut budget, &mut pair.0);
             Ok::<(), String>(())
         });
         history.append_pair(name, Some(reference), scenario, &sources, &pair)?;
@@ -297,7 +307,7 @@ impl<'a> BuiltScenario<'a> {
 
     fn run(
         self,
-        sources: &[Source],
+        sources: &[Option<&Source>],
         checkout: &Path,
         budget: &mut Budget,
         results: &mut [Arm<'a>],
@@ -307,7 +317,7 @@ impl<'a> BuiltScenario<'a> {
                 break;
             }
             let start = Instant::now();
-            let cost = arm.run(self.scenario, source, &self.credential, checkout, result);
+            let cost = arm.run(self.scenario, *source, &self.credential, checkout, result);
             result.elapsed += start.elapsed();
             budget.charge(self.scenario.harness, cost);
         }
@@ -401,35 +411,38 @@ impl BuiltArm {
     fn run<'a>(
         self,
         scenario: &'a Scenario,
-        source: &Source,
+        source: Option<&Source>,
         credential: &Credential,
         checkout: &Path,
         report: &mut Arm<'a>,
     ) -> Option<f64> {
         let home = self.scratch.0.join("home");
-        let result = crate::install::link_local(&home, &source.rules, &source.skills)
-            .and_then(|()| credential.copy_to(&home, scenario))
-            .and_then(|()| {
-                let snapshot = crate::hook::config::snapshot(
-                    scenario.harness,
-                    &home,
-                    &scenario.harness.config_dir(&home),
-                    &self.fixture,
-                    &self.fixture,
-                    None,
-                )
-                .map_err(|error| at(&self.fixture, &error))?;
-                report.configs.insert(snapshot.hash);
-                report.contexts.insert(snapshot.context);
-                runner::run(
-                    scenario,
-                    &self.scratch.0,
-                    &self.fixture,
-                    &home,
-                    credential,
-                    checkout,
-                )
-            });
+        let result = match source {
+            Some(source) => crate::install::link_local(&home, &source.rules, &source.skills),
+            None => fixture::empty_control(&home),
+        }
+        .and_then(|()| credential.copy_to(&home, scenario))
+        .and_then(|()| {
+            let snapshot = crate::hook::config::snapshot(
+                scenario.harness,
+                &home,
+                &scenario.harness.config_dir(&home),
+                &self.fixture,
+                &self.fixture,
+                None,
+            )
+            .map_err(|error| at(&self.fixture, &error))?;
+            report.configs.insert(snapshot.hash);
+            report.contexts.insert(snapshot.context);
+            runner::run(
+                scenario,
+                &self.scratch.0,
+                &self.fixture,
+                &home,
+                credential,
+                checkout,
+            )
+        });
         let (events, error, network_calls) = match result {
             Ok(run) => run,
             Err(error) => {
