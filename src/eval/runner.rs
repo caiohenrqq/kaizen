@@ -26,6 +26,7 @@ pub(super) fn run(
     fixture: &Path,
     home: &Path,
     credential: &Credential,
+    checkout: &Path,
 ) -> Result<(Events, Option<String>, Vec<String>), String> {
     let stderr = run.join("stderr");
     let file = fs::File::create(&stderr).map_err(|error| at(&stderr, &error))?;
@@ -38,6 +39,7 @@ pub(super) fn run(
     let mut events = Events::default();
     let result = monitor(&mut child, scenario, &mut events);
     let stopped = stop(&mut child);
+    let _ = crate::hook::record_eval_usage(checkout, scenario.harness, run, events.tokens);
     let error = stopped
         .err()
         .or_else(|| result.unwrap_or_else(Some))

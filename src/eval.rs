@@ -153,10 +153,10 @@ fn run(options: &Options) -> Result<bool, String> {
     let mut budget = Budget(f64::INFINITY);
     for (first, (name, scenario)) in built.into_iter().zip(names.iter().zip(&data)) {
         let mut pair = Pair::new(scenario);
-        first.run(&sources, &mut budget, &mut pair);
+        first.run(&sources, &checkout, &mut budget, &mut pair);
         for _ in 1..options.runs.unwrap_or(1) {
             let next = BuiltScenario::new(name, scenario, &scenarios.join(name), &scratch.0)?;
-            next.run(&sources, &mut budget, &mut pair);
+            next.run(&sources, &checkout, &mut budget, &mut pair);
         }
         let [candidate, base] = pair.0;
         let report = Report {
@@ -253,12 +253,12 @@ impl<'a> BuiltScenario<'a> {
         })
     }
 
-    fn run(self, sources: &[Source; 2], budget: &mut Budget, pair: &mut Pair<'a>) {
+    fn run(self, sources: &[Source; 2], checkout: &Path, budget: &mut Budget, pair: &mut Pair<'a>) {
         for ((arm, source), result) in self.arms.into_iter().zip(sources).zip(&mut pair.0) {
             if !budget.permits(self.scenario) {
                 break;
             }
-            let cost = arm.run(self.scenario, source, &self.credential, result);
+            let cost = arm.run(self.scenario, source, &self.credential, checkout, result);
             budget.charge(self.scenario.harness, cost);
         }
     }
@@ -330,13 +330,21 @@ impl BuiltArm {
         scenario: &'a Scenario,
         source: &Source,
         credential: &Credential,
+        checkout: &Path,
         report: &mut Arm<'a>,
     ) -> Option<f64> {
         let home = self.scratch.0.join("home");
         let result = crate::install::link_local(&home, &source.rules, &source.skills)
             .and_then(|()| credential.copy_to(&home, scenario))
             .and_then(|()| {
-                runner::run(scenario, &self.scratch.0, &self.fixture, &home, credential)
+                runner::run(
+                    scenario,
+                    &self.scratch.0,
+                    &self.fixture,
+                    &home,
+                    credential,
+                    checkout,
+                )
             });
         let (events, error, network_calls) = match result {
             Ok(run) => run,

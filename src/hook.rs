@@ -172,15 +172,29 @@ pub(crate) fn record_retro_usage(cwd: &Path, result: &Value) -> Option<()> {
         .as_str()
         .filter(|id| valid_session_id(id))?;
     let tokens = local::Tokens::from_claude(&result["usage"])?;
-    let mut record = event_fields(
-        SystemTime::now(),
-        Harness::Claude,
-        "SessionEnd",
-        session,
-        cwd,
-    )?;
+    record_agent_usage(cwd, Harness::Claude, session, Some(tokens), "retro")
+}
+
+pub(crate) fn record_eval_usage(
+    cwd: &Path,
+    harness: Harness,
+    run: &Path,
+    tokens: Option<local::Tokens>,
+) -> Option<()> {
+    let session = run.file_name()?.to_str()?.strip_prefix('.')?;
+    record_agent_usage(cwd, harness, session, tokens, "eval")
+}
+
+fn record_agent_usage(
+    cwd: &Path,
+    harness: Harness,
+    session: &str,
+    tokens: Option<local::Tokens>,
+    kind: &str,
+) -> Option<()> {
+    let mut record = event_fields(SystemTime::now(), harness, "SessionEnd", session, cwd)?;
     record["signal"] = json!("session_usage");
-    record["retro"] = json!(true);
+    record[kind] = json!(true);
     record["delegated"] = json!(true);
     record["tokens"] = json!(tokens);
     let dir = local::state_dir()?;

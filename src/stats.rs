@@ -297,7 +297,7 @@ fn count_event(report: &mut Report, event: &Value) -> Result<(), String> {
                 return Ok(());
             };
             let tokens = match (event["harness"].as_str(), event["session_id"].as_str()) {
-                (Some(harness), Some(session)) => report
+                (Some(harness), Some(session)) if event["eval"] != true => report
                     .token_snapshots
                     .entry((harness.into(), session.into()))
                     .or_default()
@@ -322,7 +322,9 @@ fn count_event(report: &mut Report, event: &Value) -> Result<(), String> {
             Value::String(name) => name,
             _ => return Err("invalid event repository".into()),
         };
-        let harness = if event["retro"] == true {
+        let harness = if event["eval"] == true {
+            format!("{harness}-eval")
+        } else if event["retro"] == true {
             format!("{harness}-retro")
         } else if event["delegated"] == true {
             format!("{harness}-delegated")
