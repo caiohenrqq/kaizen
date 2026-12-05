@@ -6,6 +6,7 @@ mod hotfix;
 mod install;
 mod local;
 mod scrub;
+mod stats;
 
 use std::env;
 use std::process::ExitCode;
@@ -20,6 +21,7 @@ Commands:
   hook <EVENT>                             Capture a local hook signal from stdin
   hotfix --rule <ID> --evidence <SUMMARY>  Submit a rule trial from this checkout
   install [--plan]                         Set up shared rules, skills, and capture hooks
+  stats [--weeks N] [--json]               Count weekly friction from local events and GitHub
 
 Options:
   -h, --help     Print help
@@ -37,8 +39,39 @@ fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
+    let result = match option.to_str() {
+        Some("hotfix") => hotfix::run(args),
+        Some("stats") => {
+            let Some(options) = stats::parse(args) else {
+                return unexpected_arguments();
+            };
+            stats::run(&options)
+        }
+        _ => {
+            let Some(result) = fixed_command(option.to_str(), args) else {
+                return unexpected_arguments();
+            };
+            result
+        }
+    };
+    if let Err(error) = result {
+        eprintln!("{error}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+fn unexpected_arguments() -> ExitCode {
+    eprintln!("Unexpected arguments. Run 'kaizen --help' for usage.");
+    ExitCode::from(2)
+}
+
+fn fixed_command(
+    option: Option<&str>,
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Option<Result<(), String>> {
     let argument = args.next();
-    let result = match (option.to_str(), argument.as_deref(), args.next()) {
+    Some(match (option, argument.as_deref(), args.next()) {
         (Some("-h" | "--help"), None, None) => {
             println!("{HELP}");
             Ok(())
@@ -55,7 +88,6 @@ fn main() -> ExitCode {
                 .ok_or_else(|| "invalid Core comparison ref".into())
                 .and_then(check::run_core)
         }
-        (Some("hotfix"), _, next) => hotfix::run(argument.into_iter().chain(next).chain(args)),
         (Some("install"), None, None) => install::run(false),
         (Some("install"), Some(flag), None) if flag == "--plan" => install::run(true),
         (Some("install"), Some(flag), None) if flag == "-h" || flag == "--help" => {
@@ -64,14 +96,6 @@ fn main() -> ExitCode {
             );
             Ok(())
         }
-        _ => {
-            eprintln!("Unexpected arguments. Run 'kaizen --help' for usage.");
-            return ExitCode::from(2);
-        }
-    };
-    if let Err(error) = result {
-        eprintln!("{error}");
-        return ExitCode::FAILURE;
-    }
-    ExitCode::SUCCESS
+        _ => return None,
+    })
 }

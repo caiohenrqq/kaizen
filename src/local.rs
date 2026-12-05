@@ -7,6 +7,10 @@ pub(crate) fn state_dir() -> Option<PathBuf> {
     local_dir("XDG_STATE_HOME", ".local/state")
 }
 
+pub(crate) fn config_dir() -> Option<PathBuf> {
+    local_dir("XDG_CONFIG_HOME", ".config")
+}
+
 fn local_dir(variable: &str, fallback: &str) -> Option<PathBuf> {
     env::var_os(variable)
         .map(PathBuf::from)

@@ -1,0 +1,423 @@
+use super::{Report, Week, ratio};
+use crate::{date, git};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::fs;
+use std::io;
+use std::path::Path;
+use toml_edit::DocumentMut;
+
+const QUERY: &str = "
+query($owner: String!, $name: String!, $since: GitTimestamp!, $prs: Boolean!,
+      $history: Boolean!, $prCursor: String, $historyCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(first: 25, after: $prCursor, states: [MERGED, CLOSED],
+        orderBy: {field: UPDATED_AT, direction: DESC}) @include(if: $prs) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        id updatedAt mergedAt closedAt
+        commits(first: 25) {
+          pageInfo { hasNextPage endCursor }
+          nodes { commit { messageHeadline ...Checks } }
+        }
+        timelineItems(first: 10, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
+          pageInfo { hasNextPage endCursor }
+          nodes { ... on HeadRefForcePushedEvent { beforeCommit { ...Checks } } }
+        }
+      }
+    }
+    defaultBranchRef @include(if: $history) {
+      target { ... on Commit {
+        history(first: 100, since: $since, after: $historyCursor) {
+          pageInfo { hasNextPage endCursor }
+          nodes { committedDate messageHeadline }
+        }
+      } }
+    }
+  }
+}";
+
+const CHECKS: &str = "
+fragment Checks on Commit {
+  id
+  status { state }
+  checkSuites(first: 10) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ...FailedSuite }
+  }
+}";
+
+const FAILED_SUITE: &str = "
+fragment FailedSuite on CheckSuite {
+  conclusion
+  checkRuns(first: 1, filterBy: {
+      checkType: ALL, conclusions: [FAILURE, STARTUP_FAILURE, TIMED_OUT] }) {
+    nodes { conclusion }
+  }
+}";
+
+const MORE_COMMITS: &str = "
+query($id: ID!, $cursor: String!) {
+  node(id: $id) { ... on PullRequest {
+    commits(first: 100, after: $cursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes { commit { messageHeadline ...Checks } }
+    }
+  } }
+}";
+
+const MORE_PUSHES: &str = "
+query($id: ID!, $cursor: String!) {
+  node(id: $id) { ... on PullRequest {
+    timelineItems(first: 100, after: $cursor, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
+      pageInfo { hasNextPage endCursor }
+      nodes { ... on HeadRefForcePushedEvent { beforeCommit { ...Checks } } }
+    }
+  } }
+}";
+
+const MORE_SUITES: &str = "
+query($id: ID!, $cursor: String!) {
+  node(id: $id) { ... on Commit {
+    checkSuites(first: 100, after: $cursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes { ...FailedSuite }
+    }
+  } }
+}";
+
+#[derive(Default)]
+pub(super) struct Counts {
+    merged_prs: u32,
+    closed_unmerged_prs: u32,
+    fixup_commits: u32,
+    pub(super) ci_failed_prs: u32,
+    pub(super) reverts: u32,
+}
+
+impl Counts {
+    pub(super) fn json(&self) -> Value {
+        json!({
+            "merged_prs": self.merged_prs,
+            "closed_unmerged_prs": self.closed_unmerged_prs,
+            "fixup_commits": self.fixup_commits,
+            "rework_rounds_per_merged_pr": ratio(f64::from(self.fixup_commits), self.merged_prs),
+            "ci_failed_prs": self.ci_failed_prs,
+            "reverts": self.reverts,
+        })
+    }
+}
+
+pub(super) fn collect(path: &Path, report: &mut Report) -> Result<bool, String> {
+    let config = match fs::read_to_string(path) {
+        Ok(config) => config,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            eprintln!(
+                "Tip: set repos in $XDG_CONFIG_HOME/kaizen/config.toml (default ~/.config/kaizen/config.toml) to include GitHub counts."
+            );
+            return Ok(false);
+        }
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    let repos = parse_repos(&config).map_err(|error| format!("{}: {error}", path.display()))?;
+    for (owner, name) in &repos {
+        collect_repo(report, owner, name)
+            .map_err(|error| format!("GitHub {owner}/{name}: {error}"))?;
+    }
+    Ok(!repos.is_empty())
+}
+
+fn parse_repos(config: &str) -> Result<BTreeSet<(String, String)>, &'static str> {
+    let config = config.parse::<DocumentMut>().map_err(|_| "invalid TOML")?;
+    let repos = config
+        .get("repos")
+        .and_then(toml_edit::Item::as_array)
+        .ok_or("expected repos = [\"owner/name\", ...]")?;
+    repos
+        .iter()
+        .map(|item| {
+            let (owner, name) = item
+                .as_str()
+                .and_then(|repo| repo.split_once('/'))
+                .ok_or("each repos entry must be owner/name")?;
+            let valid = |part: &str| {
+                !part.is_empty()
+                    && !matches!(part, "." | "..")
+                    && part
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+            };
+            if !valid(owner) || !valid(name) {
+                return Err("each repos entry must be owner/name");
+            }
+            Ok((owner.to_ascii_lowercase(), name.to_ascii_lowercase()))
+        })
+        .collect()
+}
+
+fn collect_repo(report: &mut Report, owner: &str, name: &str) -> Result<(), String> {
+    let since = format!(
+        "{}T00:00:00Z",
+        date::iso_date(report.first.max(date::day_from_millis(0)))
+    );
+    let mut prs = Page::First;
+    let mut history = Page::First;
+    let mut seen = BTreeSet::new();
+    while prs.active() || history.active() {
+        let mut args = vec![
+            "-f".into(),
+            format!("owner={owner}"),
+            "-f".into(),
+            format!("name={name}"),
+            "-f".into(),
+            format!("since={since}"),
+        ];
+        prs.add_args(&mut args, "prs", "prCursor");
+        history.add_args(&mut args, "history", "historyCursor");
+        let data = query(&format!("{QUERY}{CHECKS}{FAILED_SUITE}"), &args)?;
+        let repo = &data["repository"];
+        if !repo.is_object() {
+            return Err("missing repository data".into());
+        }
+        if prs.active() {
+            prs = count_prs(report, &repo["pullRequests"], &mut seen)?;
+        }
+        if history.active() {
+            history = count_history(
+                report,
+                repo.get("defaultBranchRef")
+                    .ok_or("missing default branch data")?,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+enum Page {
+    First,
+    After(String),
+    Done,
+}
+
+impl Page {
+    fn active(&self) -> bool {
+        !matches!(self, Self::Done)
+    }
+
+    fn add_args(&self, args: &mut Vec<String>, enabled: &str, cursor: &str) {
+        args.extend(["-F".into(), format!("{enabled}={}", self.active())]);
+        if let Self::After(value) = self {
+            args.extend(["-f".into(), format!("{cursor}={value}")]);
+        }
+    }
+
+    fn next(connection: &Value) -> Result<Self, String> {
+        let page = &connection["pageInfo"];
+        match page["hasNextPage"].as_bool() {
+            Some(false) => Ok(Self::Done),
+            Some(true) => Ok(Self::After(field(page, "endCursor")?.into())),
+            None => Err("missing GitHub pagination data".into()),
+        }
+    }
+}
+
+fn count_prs(
+    report: &mut Report,
+    prs: &Value,
+    seen: &mut BTreeSet<String>,
+) -> Result<Page, String> {
+    for pr in nodes(prs)? {
+        if day(pr, "updatedAt")? < report.first {
+            return Ok(Page::Done);
+        }
+        let merged = !pr["mergedAt"].is_null();
+        let outcome = day(pr, if merged { "mergedAt" } else { "closedAt" })?;
+        if let Some(week) = report.week_mut(outcome)
+            && seen.insert(field(pr, "id")?.into())
+        {
+            count_pr(week, pr, merged)?;
+        }
+    }
+    Page::next(prs)
+}
+
+fn count_pr(week: &mut Week, pr: &Value, merged: bool) -> Result<(), String> {
+    let mut failed = false;
+    let mut fixes = 0;
+    let mut extra;
+    let mut commits = &pr["commits"];
+    loop {
+        for entry in nodes(commits)? {
+            let commit = &entry["commit"];
+            if merged && is_fix(field(commit, "messageHeadline")?) {
+                fixes += 1;
+            }
+            failed = failed || ci_failed(commit)?;
+        }
+        if failed && !merged {
+            break;
+        }
+        let Page::After(cursor) = Page::next(commits)? else {
+            break;
+        };
+        extra = more(
+            &format!("{MORE_COMMITS}{CHECKS}{FAILED_SUITE}"),
+            field(pr, "id")?,
+            &cursor,
+        )?;
+        commits = &extra["commits"];
+    }
+    week.github.ci_failed_prs += u32::from(failed || failed_before_force_push(pr)?);
+    if merged {
+        week.github.merged_prs += 1;
+        week.github.fixup_commits += fixes;
+    } else {
+        week.github.closed_unmerged_prs += 1;
+    }
+    Ok(())
+}
+
+fn failed_before_force_push(pr: &Value) -> Result<bool, String> {
+    let mut extra;
+    let mut pushes = &pr["timelineItems"];
+    loop {
+        for push in nodes(pushes)? {
+            let before = &push["beforeCommit"];
+            if !before.is_null() && ci_failed(before)? {
+                return Ok(true);
+            }
+        }
+        let Page::After(cursor) = Page::next(pushes)? else {
+            return Ok(false);
+        };
+        extra = more(
+            &format!("{MORE_PUSHES}{CHECKS}{FAILED_SUITE}"),
+            field(pr, "id")?,
+            &cursor,
+        )?;
+        pushes = &extra["timelineItems"];
+    }
+}
+
+fn ci_failed(commit: &Value) -> Result<bool, String> {
+    if matches!(
+        commit["status"]["state"].as_str(),
+        Some("FAILURE" | "ERROR")
+    ) {
+        return Ok(true);
+    }
+    let mut extra;
+    let mut suites = check_suites(commit)?;
+    while !suites.is_null() {
+        for suite in nodes(suites)? {
+            if matches!(
+                suite["conclusion"].as_str(),
+                Some("FAILURE" | "STARTUP_FAILURE" | "TIMED_OUT")
+            ) || suite["checkRuns"]["nodes"]
+                .as_array()
+                .is_some_and(|runs| !runs.is_empty())
+            {
+                return Ok(true);
+            }
+        }
+        let Page::After(cursor) = Page::next(suites)? else {
+            break;
+        };
+        extra = more(
+            &format!("{MORE_SUITES}{FAILED_SUITE}"),
+            field(commit, "id")?,
+            &cursor,
+        )?;
+        suites = check_suites(&extra)?;
+    }
+    Ok(false)
+}
+
+fn check_suites(commit: &Value) -> Result<&Value, String> {
+    commit
+        .get("checkSuites")
+        .ok_or_else(|| "missing GitHub check suites".into())
+}
+
+fn count_history(report: &mut Report, branch: &Value) -> Result<Page, String> {
+    if branch.is_null() {
+        return Ok(Page::Done);
+    }
+    let commits = &branch["target"]["history"];
+    for commit in nodes(commits)? {
+        let subject = field(commit, "messageHeadline")?;
+        if (subject.starts_with("Revert ") || conventional_type(subject, "revert"))
+            && let Some(week) = report.week_mut(day(commit, "committedDate")?)
+        {
+            week.github.reverts += 1;
+        }
+    }
+    Page::next(commits)
+}
+
+fn is_fix(subject: &str) -> bool {
+    subject.starts_with("fixup! ") || conventional_type(subject, "fix")
+}
+
+fn conventional_type(subject: &str, kind: &str) -> bool {
+    let Some((prefix, _)) = subject.split_once(':') else {
+        return false;
+    };
+    let prefix = prefix.strip_suffix('!').unwrap_or(prefix);
+    prefix == kind
+        || prefix
+            .strip_prefix(kind)
+            .is_some_and(|scope| scope.starts_with('(') && scope.ends_with(')'))
+}
+
+fn more(document: &str, id: &str, cursor: &str) -> Result<Value, String> {
+    let mut data = query(
+        document,
+        &[
+            "-f".into(),
+            format!("id={id}"),
+            "-f".into(),
+            format!("cursor={cursor}"),
+        ],
+    )?;
+    Ok(data["node"].take())
+}
+
+fn query(document: &str, args: &[String]) -> Result<Value, String> {
+    let response = git::output(
+        git::gh()
+            .args(["api", "graphql", "-f"])
+            .arg(format!("query={document}"))
+            .args(args),
+        "gh api graphql",
+    )?;
+    let mut response: Value =
+        serde_json::from_str(&response).map_err(|error| format!("invalid GitHub JSON: {error}"))?;
+    if response["errors"]
+        .as_array()
+        .is_some_and(|errors| !errors.is_empty())
+    {
+        return Err(format!("GitHub GraphQL errors: {}", response["errors"]));
+    }
+    Ok(response["data"].take())
+}
+
+fn nodes(connection: &Value) -> Result<&[Value], String> {
+    connection["nodes"]
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| "missing GitHub nodes".into())
+}
+
+fn field<'a>(object: &'a Value, key: &str) -> Result<&'a str, String> {
+    object[key]
+        .as_str()
+        .ok_or_else(|| format!("missing GitHub {key}"))
+}
+
+fn day(object: &Value, key: &str) -> Result<u64, String> {
+    field(object, key)?
+        .split_once('T')
+        .and_then(|(day, _)| date::parse_day(day))
+        .ok_or_else(|| format!("invalid GitHub {key} timestamp"))
+}

@@ -1,0 +1,39 @@
+{
+  "data": {
+    "repository": {
+      "pullRequests": {
+        "pageInfo": {"hasNextPage": false},
+        "nodes": [
+          {
+            "id": "force-pushed",
+            "updatedAt": "@CURRENT@",
+            "mergedAt": "@CURRENT@",
+            "closedAt": "@CURRENT@",
+            "commits": {
+              "pageInfo": {"hasNextPage": false},
+              "nodes": [{"commit": {"messageHeadline": "feat: add sample", "checkSuites": null}}]
+            },
+            "timelineItems": {
+              "pageInfo": {"hasNextPage": false},
+              "nodes": [
+                {"beforeCommit": {"status": {"state": "FAILURE"}}}
+              ]
+            }
+          },
+          {"id": "old", "updatedAt": "@OLD@", "closedAt": "@OLD@", "mergedAt": null}
+        ]
+      },
+      "defaultBranchRef": {
+        "target": {
+          "history": {
+            "pageInfo": {"hasNextPage": false},
+            "nodes": [
+              {"committedDate": "@TWO_WEEKS_AGO@", "messageHeadline": "revert(cli): restore default"},
+              {"committedDate": "@OLD@", "messageHeadline": "Revert \"old sample\""}
+            ]
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,336 @@
+mod github;
+
+use crate::{check, date, local};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read};
+use std::path::Path;
+
+#[derive(Default)]
+struct Counts {
+    sessions: u32,
+    corrections: u32,
+    failure_loops: u32,
+    compactions: u32,
+}
+
+#[derive(Clone, Copy)]
+enum Signal {
+    SessionStart,
+    Correction,
+    FailureLoop,
+    Compaction,
+}
+
+impl Counts {
+    fn add(&mut self, signal: Signal) {
+        match signal {
+            Signal::SessionStart => self.sessions += 1,
+            Signal::Correction => self.corrections += 1,
+            Signal::FailureLoop => self.failure_loops += 1,
+            Signal::Compaction => self.compactions += 1,
+        }
+    }
+
+    fn json(&self) -> Value {
+        let rate = |count| ratio(10.0 * f64::from(count), self.sessions);
+        json!({
+            "sessions": self.sessions,
+            "corrections": self.corrections,
+            "failure_loops": self.failure_loops,
+            "compactions": self.compactions,
+            "per_10_sessions": {
+                "corrections": rate(self.corrections),
+                "failure_loops": rate(self.failure_loops),
+                "compactions": rate(self.compactions),
+            },
+        })
+    }
+}
+
+fn ratio(numerator: f64, denominator: u32) -> Option<f64> {
+    (denominator > 0).then(|| numerator / f64::from(denominator))
+}
+
+#[derive(Default)]
+struct Week {
+    local: Counts,
+    by_harness: BTreeMap<String, Counts>,
+    by_repository: BTreeMap<String, Counts>,
+    github: github::Counts,
+    rule_counts: BTreeMap<String, u32>,
+}
+
+struct Report {
+    first: u64,
+    today: u64,
+    weeks: Vec<Week>,
+    has_github: bool,
+    has_ledger: bool,
+}
+
+impl Report {
+    fn new(today: u64, weeks: usize) -> Result<Self, String> {
+        let first = (weeks as u64 - 1)
+            .checked_mul(7)
+            .and_then(|span| date::monday(today).checked_sub(span))
+            .filter(|&first| first >= date::monday(date::day_from_millis(0)))
+            .ok_or("--weeks extends before the Unix epoch")?;
+        Ok(Self {
+            first,
+            today,
+            weeks: (0..weeks).map(|_| Week::default()).collect(),
+            has_github: false,
+            has_ledger: false,
+        })
+    }
+
+    fn week_mut(&mut self, day: u64) -> Option<&mut Week> {
+        (self.first..=self.today)
+            .contains(&day)
+            .then(|| &mut self.weeks[((day - self.first) / 7) as usize])
+    }
+
+    fn json(&self) -> Value {
+        let weeks: Vec<_> = self
+            .weeks
+            .iter()
+            .enumerate()
+            .map(|(index, week)| {
+                let grouped = |counts: &BTreeMap<String, Counts>| {
+                    counts
+                        .iter()
+                        .map(|(name, counts)| (name.clone(), counts.json()))
+                        .collect::<serde_json::Map<_, _>>()
+                };
+                let mut value = json!({
+                    "week": date::iso_week(self.first + index as u64 * 7),
+                    "local": week.local.json(),
+                    "by_harness": grouped(&week.by_harness),
+                    "by_repository": grouped(&week.by_repository),
+                    "github": self.has_github.then(|| week.github.json()),
+                    "friction_per_10_sessions": ratio(10.0 * (
+                        f64::from(week.local.corrections) + f64::from(week.local.failure_loops)
+                        + f64::from(week.github.ci_failed_prs) + f64::from(week.github.reverts)
+                    ), week.local.sessions),
+                });
+                if self.has_ledger {
+                    value["rule_counts"] = json!(week.rule_counts);
+                }
+                value
+            })
+            .collect();
+        json!({"schema_version": 1, "weeks": weeks})
+    }
+}
+
+pub(crate) struct Options {
+    weeks: usize,
+    json: bool,
+}
+
+pub(crate) fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
+    let mut weeks = None;
+    let mut json = false;
+    while let Some(arg) = args.next() {
+        match arg.to_str()? {
+            "--weeks" if weeks.is_none() => {
+                weeks = Some(
+                    args.next()?
+                        .to_str()?
+                        .parse::<std::num::NonZeroUsize>()
+                        .ok()?
+                        .get(),
+                );
+            }
+            "--json" if !json => json = true,
+            _ => return None,
+        }
+    }
+    Some(Options {
+        weeks: weeks.unwrap_or(4),
+        json,
+    })
+}
+
+pub(crate) fn run(options: &Options) -> Result<(), String> {
+    let mut report = Report::new(date::today()?, options.weeks)?;
+    let state = local::state_dir().ok_or("set XDG_STATE_HOME or HOME to locate the event log")?;
+    read_lines(&state.join(local::EVENT_LOG), true, |line| {
+        count_event(&mut report, line)
+    })?;
+    report.has_ledger = read_lines(Path::new("retro/ledger.tsv"), false, |line| {
+        count_rule(&mut report, line)
+    })?;
+    let config = local::config_dir()
+        .ok_or("set XDG_CONFIG_HOME or HOME to locate the stats config")?
+        .join("config.toml");
+    report.has_github = github::collect(&config, &mut report)?;
+    let output = report.json();
+    if options.json {
+        println!("{output}");
+    } else {
+        print_table(&output);
+    }
+    Ok(())
+}
+
+fn read_lines(
+    path: &Path,
+    append_only: bool,
+    mut read: impl FnMut(&str) -> Result<(), String>,
+) -> Result<bool, String> {
+    let input = match File::open(path) {
+        Ok(input) => input,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    let context = |error| format!("{}: {error}", path.display());
+    if append_only {
+        // Take a snapshot boundary under the writer's lock and release it before parsing.
+        input.lock_shared().map_err(context)?;
+    }
+    let length = input.metadata().map_err(context)?.len();
+    if append_only {
+        input.unlock().map_err(context)?;
+    }
+    for (index, line) in BufReader::new(input.take(length)).lines().enumerate() {
+        let result = line
+            .map_err(|error| error.to_string())
+            .and_then(|line| read(&line));
+        result.map_err(|error| format!("{}:{}: {error}", path.display(), index + 1))?;
+    }
+    Ok(true)
+}
+
+fn count_event(report: &mut Report, line: &str) -> Result<(), String> {
+    let event: Value = serde_json::from_str(line)
+        .map_err(|error| format!("invalid event JSON ({:?})", error.classify()))?;
+    let signal = match event["signal"].as_str().ok_or("missing event signal")? {
+        "session_start" => Signal::SessionStart,
+        "correction" => Signal::Correction,
+        "failure_loop" => Signal::FailureLoop,
+        "compaction" => Signal::Compaction,
+        _ => return Ok(()),
+    };
+    let timestamp = event["timestamp"]
+        .as_u64()
+        .ok_or("invalid event timestamp")?;
+    if let Some(week) = report.week_mut(date::day_from_millis(timestamp)) {
+        let harness = event["harness"].as_str().ok_or("invalid event harness")?;
+        let repository = match &event["repo"] {
+            Value::Null => "",
+            Value::String(name) => name,
+            _ => return Err("invalid event repository".into()),
+        };
+        week.local.add(signal);
+        week.by_harness
+            .entry(harness.into())
+            .or_default()
+            .add(signal);
+        week.by_repository
+            .entry(repository.into())
+            .or_default()
+            .add(signal);
+    }
+    Ok(())
+}
+
+const LEDGER_HEADER: &str = "date\thash\tverdict\trule_id\tsummary";
+
+fn count_rule(report: &mut Report, line: &str) -> Result<(), String> {
+    if line.is_empty() || line == LEDGER_HEADER {
+        return Ok(());
+    }
+    let fields: Vec<_> = line.split('\t').collect();
+    let [day, hash, verdict, rule, _summary] = fields.as_slice() else {
+        return Err("expected five ledger columns".into());
+    };
+    let day = date::parse_day(day).ok_or("invalid ledger date")?;
+    if hash.is_empty() || verdict.is_empty() || (!rule.is_empty() && !check::valid_id(rule)) {
+        return Err("invalid ledger hash, verdict, or rule ID".into());
+    }
+    if !rule.is_empty()
+        && let Some(week) = report.week_mut(day)
+    {
+        *week.rule_counts.entry((*rule).into()).or_default() += 1;
+    }
+    Ok(())
+}
+
+fn display_rate(value: &Value) -> String {
+    value
+        .as_f64()
+        .map_or_else(|| "-".into(), |number| format!("{number:.1}"))
+}
+
+fn print_table(report: &Value) {
+    let Some(weeks) = report["weeks"].as_array() else {
+        return;
+    };
+    println!(
+        "{:8} {:>8} {:>11} {:>11} {:>11} {:>11} {:>6} {:>7} {:>7} {:>6} {:>7} {:>6}  Group",
+        "Week",
+        "Sessions",
+        "Corrections",
+        "Loops",
+        "Compactions",
+        "Friction/10",
+        "Merged",
+        "Fix-ups",
+        "Fix/PR",
+        "CI",
+        "Reverts",
+        "Closed"
+    );
+    for week in weeks {
+        let label = week["week"].as_str().unwrap_or_default();
+        let github = &week["github"];
+        print_local(label, &week["local"]);
+        println!(
+            " {:>11} {:>6} {:>7} {:>7} {:>6} {:>7} {:>6}  all",
+            display_rate(&week["friction_per_10_sessions"]),
+            display_count(&github["merged_prs"]),
+            display_count(&github["fixup_commits"]),
+            display_rate(&github["rework_rounds_per_merged_pr"]),
+            display_count(&github["ci_failed_prs"]),
+            display_count(&github["reverts"]),
+            display_count(&github["closed_unmerged_prs"]),
+        );
+        for (key, group) in [("by_harness", "harness"), ("by_repository", "repo")] {
+            if let Some(counts) = week[key].as_object() {
+                for (name, local) in counts {
+                    print_local("", local);
+                    let name = if name.is_empty() {
+                        "(outside Git)"
+                    } else {
+                        name
+                    };
+                    println!("{:57}  {group} {name:?}", "");
+                }
+            }
+        }
+        if let Some(counts) = week["rule_counts"].as_object() {
+            for (rule, count) in counts {
+                println!("  {rule}  {count}");
+            }
+        }
+    }
+}
+
+fn print_local(week: &str, counts: &Value) {
+    print!("{week:8} {:>8}", display_count(&counts["sessions"]));
+    for signal in ["corrections", "failure_loops", "compactions"] {
+        let count = display_count(&counts[signal]);
+        let rate = display_rate(&counts["per_10_sessions"][signal]);
+        print!(" {:>11}", format!("{count}/{rate}"));
+    }
+}
+
+fn display_count(value: &Value) -> String {
+    value
+        .as_u64()
+        .map_or_else(|| "-".into(), |count| count.to_string())
+}

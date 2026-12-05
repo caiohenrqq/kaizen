@@ -10,6 +10,7 @@ fn help_lists_the_available_options() {
     assert!(output.status.success());
     assert_eq!(output.stderr, b"");
     let help = String::from_utf8(output.stdout).unwrap();
+    assert!(include_str!("../README.md").contains(&format!("$ kaizen --help\n{help}```")));
     assert!(help.contains("Usage: kaizen [OPTIONS] [COMMAND]"));
     assert!(help.contains("--version"));
     assert!(help.contains("check <FILE>"));
@@ -40,6 +41,12 @@ fn unexpected_arguments_fail_with_usage_hint() {
         &["check", "rules/AGENTS.md", "extra"],
         &["install", "--unknown"],
         &["install", "--plan", "extra"],
+        &["stats", "--weeks"],
+        &["stats", "--weeks", "0"],
+        &["stats", "--weeks", "-1"],
+        &["stats", "--weeks", "2", "--weeks", "3"],
+        &["stats", "--json", "--json"],
+        &["stats", "--unknown"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_kaizen"))
             .args(args)

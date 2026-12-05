@@ -1,0 +1,238 @@
+use serde_json::{Value, json};
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{self, Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const SECONDS_PER_WEEK: u64 = 7 * 86_400;
+const EVENTS_MONDAY: u64 = 1_609_113_600_000;
+
+struct Fixture {
+    root: PathBuf,
+    monday: u64,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = loop {
+            let root = std::env::temp_dir().join(format!(
+                "kaizen-stats-{}-{}",
+                process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::create_dir(&root) {
+                Ok(()) => break root,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+                Err(error) => panic!("create test directory: {error}"),
+            }
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let monday = now - (now + 3 * 86_400) % SECONDS_PER_WEEK;
+        fs::create_dir_all(root.join("state/kaizen")).unwrap();
+        fs::create_dir_all(root.join("config/kaizen")).unwrap();
+        fs::create_dir(root.join("retro")).unwrap();
+        fs::write(root.join("gh"), include_bytes!("fixtures/stats/gh")).unwrap();
+        fs::set_permissions(root.join("gh"), fs::Permissions::from_mode(0o700)).unwrap();
+        Self { root, monday }
+    }
+
+    fn with_events(&self) {
+        let mut events = fs::File::create(self.root.join("state/kaizen/events.jsonl")).unwrap();
+        for line in include_str!("fixtures/stats/events.jsonl").lines() {
+            let mut event: Value = serde_json::from_str(line).unwrap();
+            let offset = event["timestamp"].as_u64().unwrap() - EVENTS_MONDAY;
+            event["timestamp"] = json!((self.monday - 2 * SECONDS_PER_WEEK) * 1000 + offset);
+            writeln!(events, "{event}").unwrap();
+        }
+    }
+
+    fn date(&self, weeks_ago: u64, format: &str) -> String {
+        let date = Command::new("date")
+            .args(["-u", "-d"])
+            .arg(format!("@{}", self.monday - weeks_ago * SECONDS_PER_WEEK))
+            .arg(format)
+            .output()
+            .unwrap();
+        assert!(date.status.success());
+        String::from_utf8(date.stdout).unwrap().trim_end().into()
+    }
+
+    fn with_ledger(&self) {
+        let current = self.date(0, "+%F");
+        let previous = self.date(2, "+%F");
+        fs::write(
+            self.root.join("retro/ledger.tsv"),
+            format!(
+                "date\thash\tverdict\trule_id\tsummary\n\
+             {previous}\t001\tcovered\tCODE-001\tSample summary\n\
+             {previous}\t002\tnoise\t\tSample summary\n\
+             {current}\t003\tcovered\tCODE-001\tSample summary\n\
+             {current}\t004\tcovered\tCODE-001\tSample summary\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    fn with_github(&self) {
+        fs::write(
+            self.root.join("config/kaizen/config.toml"),
+            "repos = [\"sample-owner/sample-repo\", \"SAMPLE-OWNER/sample-repo\"]\n",
+        )
+        .unwrap();
+        for (name, source) in [
+            ("github.json", include_str!("fixtures/stats/github.json")),
+            (
+                "github-next.json",
+                include_str!("fixtures/stats/github-next.json"),
+            ),
+        ] {
+            let fixture = source
+                .replace("@CURRENT@", &self.date(0, "+%FT%TZ"))
+                .replace("@TWO_WEEKS_AGO@", &self.date(2, "+%FT%TZ"))
+                .replace("@OLD@", &self.date(4, "+%FT%TZ"));
+            fs::write(self.root.join(name), fixture).unwrap();
+        }
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        let path = std::env::join_paths([self.root.clone(), PathBuf::from("/usr/bin")]).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_kaizen"))
+            .arg("stats")
+            .args(args)
+            .current_dir(&self.root)
+            .env("HOME", &self.root)
+            .env("XDG_CONFIG_HOME", self.root.join("config"))
+            .env("XDG_STATE_HOME", self.root.join("state"))
+            .env("PATH", path)
+            .output()
+            .unwrap()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.root).unwrap();
+    }
+}
+
+#[test]
+fn reports_weekly_schema_with_missing_sources_and_zero_sessions() {
+    let fixture = Fixture::new();
+    fixture.with_events();
+    let output = fixture.run(&["--json"]);
+    assert!(output.status.success());
+    let hint = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(hint.lines().count(), 1);
+    assert!(hint.contains("config.toml"));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["schema_version"], 1);
+    let weeks = report["weeks"].as_array().unwrap();
+    assert_eq!(weeks.len(), 4);
+    assert_eq!(
+        weeks[0],
+        json!({
+            "week": fixture.date(3, "+%G-W%V"),
+            "local": {
+                "sessions": 0, "corrections": 0, "failure_loops": 0, "compactions": 0,
+                "per_10_sessions": {"corrections": null, "failure_loops": null, "compactions": null},
+            },
+            "by_harness": {}, "by_repository": {}, "github": null, "friction_per_10_sessions": null,
+        })
+    );
+    assert_eq!(weeks[1]["week"], fixture.date(2, "+%G-W%V"));
+    assert_eq!(
+        weeks[1]["local"],
+        json!({
+            "sessions": 2, "corrections": 1, "failure_loops": 1, "compactions": 1,
+            "per_10_sessions": {"corrections": 5.0, "failure_loops": 5.0, "compactions": 5.0},
+        })
+    );
+    assert_eq!(weeks[1]["by_harness"]["claude"]["sessions"], 1);
+    assert_eq!(
+        weeks[1]["by_harness"]["claude"]["per_10_sessions"]["failure_loops"],
+        10.0
+    );
+    assert_eq!(weeks[1]["by_repository"][""]["compactions"], 1);
+    assert_eq!(weeks[1]["by_repository"]["sample-repo"]["corrections"], 1);
+    assert_eq!(weeks[1]["friction_per_10_sessions"], 10.0);
+    assert_eq!(weeks[2]["local"]["corrections"], 0);
+    assert_eq!(weeks[3]["local"]["corrections"], 1);
+    assert_eq!(
+        weeks[3]["local"]["per_10_sessions"]["corrections"],
+        Value::Null
+    );
+    assert_eq!(weeks[3]["friction_per_10_sessions"], Value::Null);
+    assert!(!fixture.root.join("calls").exists());
+}
+
+#[test]
+fn counts_prs_by_outcome_week_and_reads_ledger_and_github_pages() {
+    let fixture = Fixture::new();
+    fixture.with_events();
+    fixture.with_ledger();
+    fixture.with_github();
+    let output = fixture.run(&["--json", "--weeks", "3"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stderr, b"");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let weeks = report["weeks"].as_array().unwrap();
+    assert_eq!(weeks.len(), 3);
+    assert_eq!(
+        weeks[0]["github"],
+        json!({
+            "merged_prs": 1, "closed_unmerged_prs": 0, "fixup_commits": 2,
+            "rework_rounds_per_merged_pr": 2.0, "ci_failed_prs": 1, "reverts": 1,
+        })
+    );
+    assert_eq!(weeks[0]["friction_per_10_sessions"], 20.0);
+    assert_eq!(weeks[0]["rule_counts"], json!({"CODE-001": 1}));
+    assert_eq!(weeks[1]["rule_counts"], json!({}));
+    assert_eq!(
+        weeks[1]["github"]["rework_rounds_per_merged_pr"],
+        Value::Null
+    );
+    assert_eq!(weeks[2]["rule_counts"], json!({"CODE-001": 2}));
+    assert_eq!(
+        weeks[2]["github"],
+        json!({
+            "merged_prs": 1, "closed_unmerged_prs": 1, "fixup_commits": 0,
+            "rework_rounds_per_merged_pr": 0.0, "ci_failed_prs": 2, "reverts": 1,
+        })
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("calls")).unwrap(),
+        "initial\ncommits\nsuites\nnext\n"
+    );
+}
+
+#[test]
+fn plain_text_includes_the_weekly_trend_and_breakdowns() {
+    let fixture = Fixture::new();
+    fixture.with_events();
+    fixture.with_ledger();
+    let output = fixture.run(&["--weeks", "3"]);
+    assert!(output.status.success());
+    let table = String::from_utf8(output.stdout).unwrap();
+    for text in [
+        "Sessions",
+        "Friction/10",
+        "sample-repo",
+        "claude",
+        "CODE-001",
+        "10.0",
+    ] {
+        assert!(table.contains(text), "{table}");
+    }
+    assert!(!table.contains("Sample summary"));
+}
