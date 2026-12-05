@@ -11,6 +11,7 @@ struct Fixture {
     repo: PathBuf,
     claudecode: bool,
     codex_child: bool,
+    marked: bool,
 }
 
 impl Fixture {
@@ -37,6 +38,7 @@ impl Fixture {
             repo,
             claudecode: false,
             codex_child: false,
+            marked: false,
         }
     }
 
@@ -77,6 +79,7 @@ impl Fixture {
             .env_remove("XDG_STATE_HOME")
             .env_remove("CLAUDECODE")
             .env_remove("CODEX_THREAD_ID")
+            .env_remove("KAIZEN_DELEGATED")
             .env("CODEX_HOME", self.root.join("codex"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -89,6 +92,9 @@ impl Fixture {
         }
         if self.codex_child {
             command.env("CODEX_THREAD_ID", "example-parent");
+        }
+        if self.marked {
+            command.env("KAIZEN_DELEGATED", "1");
         }
         let mut child = command.spawn().unwrap();
         child.stdin.take().unwrap().write_all(payload).unwrap();
@@ -493,6 +499,21 @@ fn marks_claude_under_codex_as_delegated_and_ignores_its_prompts() {
     payload["prompt"] = "No, use tabs. +DOC-002".into();
     fixture.hook(prompt, &payload);
     let end = "claude:SessionEnd";
+    fixture.hook(end, &fixture.payload(end));
+    let log = fixture.log();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0]["delegated"], true);
+}
+
+#[test]
+fn marks_sessions_launched_with_the_delegation_marker() {
+    let mut fixture = Fixture::new();
+    fixture.marked = true;
+    let prompt = "codex:UserPromptSubmit";
+    let mut payload = fixture.payload(prompt);
+    payload["prompt"] = "No, use tabs. +DOC-002".into();
+    fixture.hook(prompt, &payload);
+    let end = "codex:SessionEnd";
     fixture.hook(end, &fixture.payload(end));
     let log = fixture.log();
     assert_eq!(log.len(), 1);
