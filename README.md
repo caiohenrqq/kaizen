@@ -96,11 +96,13 @@ The installer links the running executable at `~/.local/bin/kaizen`. Keep the so
 
 Agent settings call `kaizen hook <harness>:<event>`. Each captured signal appends one JSON line to `$XDG_STATE_HOME/kaizen/events.jsonl` (default `~/.local/state/kaizen/events.jsonl`). The timestamp is Unix time in milliseconds, and the repo is the Git toplevel basename or null outside Git. Correction snippets contain at most 200 scrubbed characters. Both harnesses record corrections, compaction, and session boundaries. Claude also records a failure loop when the same Bash command reaches three consecutive failures. A successful Bash command resets the streak. Session end clears it, and a later hook expires abandoned state after 24 hours.
 
+Session end records token counts when the local transcript or rollout provides usage. Kaizen's own retro model calls record usage from Claude's JSON output. These usage fields contain only numbers.
+
 [`skills/upstream.txt`](skills/upstream.txt) pins upstream skills. Each entry names a GitHub repository, a full 40-character commit SHA and a relative skill directory containing `SKILL.md`. The last path component becomes the skill name. Kaizen uses Git to fetch each pinned commit once into `~/.local/share/kaizen/upstream/<owner>/<repo>/<commit>` and links the selected directories into both user skill folders.
 
 ### Weekly stats
 
-Run `kaizen stats` to see friction across the current ISO week and the three prior weeks.
+Run `kaizen stats` to see friction and token usage across the current ISO week and the three prior weeks.
 Use `--weeks N` to change the window or `--json` to get machine-readable output.
 Stats counts local events and can include GitHub outcomes from repositories you configure.
 

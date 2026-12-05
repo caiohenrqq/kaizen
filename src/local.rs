@@ -52,6 +52,24 @@ pub(crate) struct Tokens {
 }
 
 impl Tokens {
+    pub(crate) fn advance(&mut self, current: Self) -> Self {
+        fn increase(previous: &mut u64, current: u64) -> u64 {
+            let delta = current.saturating_sub(*previous);
+            *previous = (*previous).max(current);
+            delta
+        }
+        Self {
+            input: increase(&mut self.input, current.input),
+            cached_input: increase(&mut self.cached_input, current.cached_input),
+            cache_creation_input: increase(
+                &mut self.cache_creation_input,
+                current.cache_creation_input,
+            ),
+            output: increase(&mut self.output, current.output),
+            reasoning_output: increase(&mut self.reasoning_output, current.reasoning_output),
+        }
+    }
+
     pub(crate) fn from_claude(usage: &Value) -> Option<Self> {
         let optional_count = |field| match usage.get(field) {
             None | Some(Value::Null) => Some(0),

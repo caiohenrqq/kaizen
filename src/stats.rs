@@ -1,6 +1,7 @@
 mod github;
 
-use crate::{check, date, hook::Harness, ledger, local};
+use crate::{check, date, ledger, local};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -14,6 +15,7 @@ struct Counts {
     corrections: u32,
     failure_loops: u32,
     compactions: u32,
+    tokens: Option<local::Tokens>,
 }
 
 #[derive(Clone, Copy)]
@@ -22,6 +24,7 @@ enum Signal {
     Correction,
     FailureLoop,
     Compaction,
+    Usage(local::Tokens),
 }
 
 impl Counts {
@@ -31,12 +34,13 @@ impl Counts {
             Signal::Correction => self.corrections += 1,
             Signal::FailureLoop => self.failure_loops += 1,
             Signal::Compaction => self.compactions += 1,
+            Signal::Usage(tokens) => self.tokens.get_or_insert_default().add(tokens),
         }
     }
 
     fn json(&self) -> Value {
         let rate = |count| ratio(10.0 * f64::from(count), self.sessions);
-        json!({
+        let mut counts = json!({
             "sessions": self.sessions,
             "corrections": self.corrections,
             "failure_loops": self.failure_loops,
@@ -46,7 +50,11 @@ impl Counts {
                 "failure_loops": rate(self.failure_loops),
                 "compactions": rate(self.compactions),
             },
-        })
+        });
+        if let Some(tokens) = self.tokens {
+            counts["tokens"] = json!(tokens);
+        }
+        counts
     }
 }
 
@@ -106,6 +114,7 @@ struct Report {
     weeks: Vec<Week>,
     has_github: bool,
     has_ledger: bool,
+    token_snapshots: BTreeMap<(String, String), local::Tokens>,
 }
 
 impl Report {
@@ -121,6 +130,7 @@ impl Report {
             weeks: (0..weeks).map(|_| Week::default()).collect(),
             has_github: false,
             has_ledger: false,
+            token_snapshots: BTreeMap::new(),
         })
     }
 
@@ -167,7 +177,7 @@ impl Report {
                 value
             })
             .collect();
-        json!({"schema_version": 2, "weeks": weeks})
+        json!({"schema_version": 3, "weeks": weeks})
     }
 }
 
@@ -282,6 +292,20 @@ fn count_event(report: &mut Report, event: &Value) -> Result<(), String> {
         "correction" => Some(Signal::Correction),
         "failure_loop" => Some(Signal::FailureLoop),
         "compaction" => Some(Signal::Compaction),
+        "session_end" | "session_usage" => {
+            let Ok(tokens) = local::Tokens::deserialize(&event["tokens"]) else {
+                return Ok(());
+            };
+            let tokens = match (event["harness"].as_str(), event["session_id"].as_str()) {
+                (Some(harness), Some(session)) => report
+                    .token_snapshots
+                    .entry((harness.into(), session.into()))
+                    .or_default()
+                    .advance(tokens),
+                _ => tokens,
+            };
+            Some(Signal::Usage(tokens))
+        }
         "vote" => None,
         _ => return Ok(()),
     };
@@ -298,16 +322,15 @@ fn count_event(report: &mut Report, event: &Value) -> Result<(), String> {
             Value::String(name) => name,
             _ => return Err("invalid event repository".into()),
         };
-        let harness = if harness == Harness::Codex.name() && event["delegated"] == true {
-            "codex-delegated"
+        let harness = if event["retro"] == true {
+            format!("{harness}-retro")
+        } else if event["delegated"] == true {
+            format!("{harness}-delegated")
         } else {
             week.local.add(signal);
-            harness
+            harness.to_owned()
         };
-        week.by_harness
-            .entry(harness.into())
-            .or_default()
-            .add(signal);
+        week.by_harness.entry(harness).or_default().add(signal);
         week.by_repository
             .entry(repository.into())
             .or_default()
@@ -337,12 +360,15 @@ fn print_table(report: &Value) {
         return;
     };
     println!(
-        "{:8} {:>8} {:>11} {:>11} {:>11} {:>11} {:>6} {:>7} {:>7} {:>6} {:>7} {:>6}  Group",
+        "{:8} {:>8} {:>11} {:>11} {:>11} {:>11} {:>11} {:>11} {:>11} {:>6} {:>7} {:>7} {:>6} {:>7} {:>6}  Group",
         "Week",
         "Sessions",
         "Corrections",
         "Loops",
         "Compactions",
+        "Input",
+        "Cached",
+        "Output",
         "Friction/10",
         "Merged",
         "Fix-ups",
@@ -402,6 +428,9 @@ fn print_local(week: &str, counts: &Value) {
         let count = display_count(&counts[signal]);
         let rate = display_rate(&counts["per_10_sessions"][signal]);
         print!(" {:>11}", format!("{count}/{rate}"));
+    }
+    for field in ["input", "cached_input", "output"] {
+        print!(" {:>11}", display_count(&counts["tokens"][field]));
     }
 }
 
