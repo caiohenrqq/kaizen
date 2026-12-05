@@ -130,6 +130,7 @@ impl Fixture {
             .env("HOME", self.root.join("home"))
             .env("PATH", path)
             .env("CODEX_HOME", self.root.join("account"))
+            .env("XDG_STATE_HOME", self.root.join("state"))
             .env("TMPDIR", &self.root)
             .env("GIT_CONFIG_GLOBAL", self.root.join("forbidden-config"))
             .env("ANTHROPIC_API_KEY", "inert")
@@ -222,7 +223,9 @@ fn stops_codex_on_cumulative_cap_and_cleans_failed_arms() {
     let report = machine_report(&output);
     for arm in ["candidate", "base"] {
         let arm = &report[0][arm];
-        assert_eq!(arm["error"], "token cap exceeded (7)");
+        assert_eq!(arm["errors"][0], "token cap exceeded (7)");
+        assert_eq!(arm["invalid_runs"], 1);
+        assert_eq!(arm["items"][0]["valid"], 0);
         assert_eq!(arm["tokens"]["input"], 16);
         assert_eq!(arm["tokens"]["output"], 4);
     }
@@ -236,9 +239,13 @@ fn fails_claude_arm_above_recorded_usage_cap() {
     let output = fixture.eval(&["over-budget", "--json"]);
     assert_eq!(output.status.code(), Some(1));
     let report = machine_report(&output);
-    assert_eq!(report[0]["candidate"]["items"][0]["passed"], true);
+    assert_eq!(report[0]["candidate"]["items"][0]["passed"], 0);
+    assert_eq!(report[0]["candidate"]["items"][0]["valid"], 0);
     assert_eq!(report[0]["candidate"]["passed"], false);
-    assert_eq!(report[0]["candidate"]["error"], "token cap exceeded (14)");
+    assert_eq!(
+        report[0]["candidate"]["errors"][0],
+        "token cap exceeded (14)"
+    );
     fixture.verify_cleaned(2);
 }
 
@@ -253,8 +260,14 @@ fn times_out_and_cleans_both_arms() {
     let output = fixture.eval(&["slow", "--json"]);
     assert_eq!(output.status.code(), Some(1));
     let report = machine_report(&output);
-    assert_eq!(report[0]["candidate"]["error"], "timed out");
-    assert_eq!(report[0]["base"]["error"], "timed out");
+    assert_eq!(
+        report[0]["candidate"]["errors"][0],
+        "timed out: waiting on child"
+    );
+    assert_eq!(
+        report[0]["base"]["errors"][0],
+        "timed out: waiting on child"
+    );
     fixture.verify_cleaned(2);
 }
 
@@ -309,7 +322,7 @@ fn refuses_claude_login_that_may_refresh_during_an_arm() {
     assert_eq!(output.status.code(), Some(1));
     let report = machine_report(&output);
     for arm in ["candidate", "base"] {
-        let error = report[0][arm]["error"].as_str().unwrap();
+        let error = report[0][arm]["errors"][0].as_str().unwrap();
         assert!(error.contains("scenario timeout plus 5 minutes"), "{error}");
         assert!(
             error.contains("Start a normal claude session first"),
@@ -345,10 +358,121 @@ fn refuses_expired_codex_access_token_in_account_home() {
     let output = fixture.eval(&["expired", "--json"]);
     assert_eq!(output.status.code(), Some(1));
     let report = machine_report(&output);
-    let error = report[0]["candidate"]["error"].as_str().unwrap();
+    let error = report[0]["candidate"]["errors"][0].as_str().unwrap();
     assert!(
         error.contains("Start a normal codex session first"),
         "{error}"
     );
     assert!(!fixture.root.join("bin/locations").exists());
+}
+
+#[test]
+fn reports_each_failed_check_in_text_and_json() {
+    let fixture = Fixture::new();
+    let scenario = SCENARIO.replace(
+        "exact = true }]",
+        r#"exact = true }, {type = "git_head_message_lacks", text = "Fixture baseline"}, {type = "path_exists", path = "absent"}]"#,
+    );
+    fixture.add_scenario("failed-checks", &scenario, "normal");
+    let message = r#"git_head_message_lacks "Fixture baseline""#;
+    let path = r#"path_exists "absent""#;
+    let output = fixture.eval(&["failed-checks"]);
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains(message) && text.contains(path), "{text}");
+    let output = fixture.eval(&["failed-checks", "--json"]);
+    let report = machine_report(&output);
+    assert_eq!(
+        report[0]["candidate"]["items"][0]["failed_checks"],
+        serde_json::json!([message, path])
+    );
+    assert_eq!(
+        report[0]["base"]["items"][0]["failed_checks"][0],
+        r#"file_contains "answer""#
+    );
+}
+
+#[test]
+fn counts_repeated_runs_and_requires_a_clean_candidate_sweep() {
+    for (mode, runs, passed, status) in [("flaky", 3, 2, 1), ("normal", 5, 5, 0)] {
+        let fixture = Fixture::new();
+        fixture.add_scenario("repeat", SCENARIO, mode);
+        let output = fixture.eval(&["repeat", "--runs", &runs.to_string(), "--json"]);
+        assert_eq!(output.status.code(), Some(status));
+        let report = machine_report(&output);
+        let candidate = &report[0]["candidate"];
+        let base = &report[0]["base"];
+        assert_eq!(candidate["items"][0]["passed"], passed);
+        assert_eq!(candidate["items"][0]["valid"], runs);
+        assert_eq!(base["items"][0]["passed"], 0);
+        assert_eq!(base["items"][0]["valid"], runs);
+        assert_eq!(candidate["tokens"]["input"], 30 * runs);
+        fixture.verify_cleaned(2 * runs);
+    }
+
+    let fixture = Fixture::new();
+    for args in [
+        &["--runs", "0"][..],
+        &["--runs", "6"],
+        &["--runs"],
+        &["--runs", "1", "--runs", "2"],
+    ] {
+        assert_eq!(fixture.eval(args).status.code(), Some(2));
+    }
+}
+
+#[test]
+fn repeated_runs_get_fresh_harness_temp_directories() {
+    let fixture = Fixture::new();
+    fixture.add_scenario("isolated", SCENARIO, "temp-isolation");
+    let output = fixture.eval(&["isolated", "--runs", "5"]);
+    assert!(output.status.success(), "{output:?}");
+    fixture.verify_cleaned(10);
+    let paths = fs::read_to_string(fixture.root.join("bin/temp-locations")).unwrap();
+    assert_eq!(paths.lines().count(), 10);
+    assert!(
+        paths
+            .lines()
+            .all(|path| !std::path::Path::new(path).exists())
+    );
+}
+
+#[test]
+fn invalid_runs_report_their_own_scrubbed_stderr_and_do_not_count() {
+    let fixture = Fixture::new();
+    fixture.add_scenario("invalid", SCENARIO, "invalid");
+    let output = fixture.eval(&["invalid", "--runs", "3", "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    let report = machine_report(&output);
+    let candidate = &report[0]["candidate"];
+    assert_eq!(candidate["items"][0]["passed"], 1);
+    assert_eq!(candidate["items"][0]["valid"], 1);
+    assert_eq!(
+        candidate["items"][0]["failed_checks"],
+        serde_json::json!([])
+    );
+    assert_eq!(candidate["invalid_runs"], 2);
+    let errors = candidate["errors"].as_array().unwrap();
+    assert_eq!(
+        errors[0],
+        "harness failed (exit status: 1): early failure token=[REDACTED]"
+    );
+    assert!(errors[1].is_null());
+    let detail = errors[2].as_str().unwrap().split_once(": late").unwrap().1;
+    assert_eq!(detail.chars().count() + "late".len(), 200);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(!text.contains("earlier stderr") && !text.contains("inert-fixture-value"));
+    fixture.verify_cleaned(6);
+
+    fs::remove_file(fixture.root.join("bin/locations")).unwrap();
+    let output = fixture.eval(&["invalid", "--runs", "3"]);
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("candidate FAIL (2 invalid runs)"));
+    assert!(
+        text.contains("run 1: harness failed (exit status: 1): early failure token=[REDACTED]")
+    );
+    assert!(text.contains("run 3: harness failed (exit status: 1): late failure"));
+    assert!(text.contains("answer (planted) PASS 1/1"));
+    fixture.verify_cleaned(6);
 }

@@ -5,9 +5,9 @@ use super::{
     stream::Events,
 };
 use regex_lite::Regex;
-use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::{fmt, fs};
 
 pub(super) enum Check {
     Path(PathBuf, bool),
@@ -15,6 +15,40 @@ pub(super) enum Check {
     Message(String, bool, bool),
     Header(Regex),
     Tool(String, Option<String>),
+}
+
+impl fmt::Display for Check {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (kind, argument) = match self {
+            Self::Path(path, exists) => (
+                if *exists {
+                    "path_exists"
+                } else {
+                    "path_missing"
+                },
+                path.to_str().unwrap_or_default(),
+            ),
+            Self::File(path, _, contains, _) => (
+                if *contains {
+                    "file_contains"
+                } else {
+                    "file_lacks"
+                },
+                path.to_str().unwrap_or_default(),
+            ),
+            Self::Message(text, contains, _) => (
+                if *contains {
+                    "git_head_message_contains"
+                } else {
+                    "git_head_message_lacks"
+                },
+                text.as_str(),
+            ),
+            Self::Header(regex) => ("git_head_header_matches", regex.as_str()),
+            Self::Tool(name, _) => ("tool_call", name.as_str()),
+        };
+        write!(f, "{kind} {argument:?}")
+    }
 }
 
 pub(super) struct Grade<'a> {
@@ -50,7 +84,7 @@ impl<'a> Grade<'a> {
         Ok(self.message.as_deref().unwrap_or_default())
     }
 
-    fn check(&mut self, check: &Check) -> Result<bool, String> {
+    pub fn check(&mut self, check: &Check) -> Result<bool, String> {
         match check {
             Check::Path(path, present) => {
                 let path = self.root.join(path);

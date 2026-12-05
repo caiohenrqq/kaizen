@@ -5,13 +5,13 @@ use super::{
     stream::Events,
 };
 use std::env;
-use std::fs;
 use std::io::{self, BufRead, BufReader};
 use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
+use std::{fmt::Write as _, fs};
 
 const SHIM: &str =
     "#!/bin/sh\nprintf '%s\\n' \"${0##*/}\" >> \"$KAIZEN_EVAL_NETWORK_LOG\"\nexit 1\n";
@@ -27,15 +27,21 @@ pub(super) fn run(
     home: &Path,
     credential: &Credential,
 ) -> Result<(Events, Option<String>, Vec<String>), String> {
+    let stderr = run.join("stderr");
+    let file = fs::File::create(&stderr).map_err(|error| at(&stderr, &error))?;
     let mut command = command(scenario, run, fixture, home)?;
+    command.stderr(file);
     credential.configure(&mut command);
     let mut child = command
         .spawn()
         .map_err(|error| format!("start {}: {error}", scenario.harness.name()))?;
     let mut events = Events::default();
     let result = monitor(&mut child, scenario, &mut events);
-    stop(&mut child)?;
-    let error = result.unwrap_or_else(Some);
+    let stopped = stop(&mut child);
+    let error = stopped
+        .err()
+        .or_else(|| result.unwrap_or_else(Some))
+        .map(|error| with_stderr(error, &stderr));
     let log = network_log(run);
     let network = fs::read_to_string(&log)
         .map_err(|error| at(&log, &error))?
@@ -46,12 +52,24 @@ pub(super) fn run(
     Ok((events, error, network))
 }
 
+fn with_stderr(mut error: String, path: &Path) -> String {
+    match fs::read(path) {
+        Ok(bytes) => crate::scrub::append_stderr(&mut error, &bytes),
+        Err(problem) => {
+            let _ = write!(error, " (read harness stderr: {problem})");
+        }
+    }
+    error
+}
+
 fn command(
     scenario: &Scenario,
     run: &Path,
     fixture: &Path,
     home: &Path,
 ) -> Result<Command, String> {
+    let temp = run.join("tmp");
+    fs::create_dir(&temp).map_err(|error| at(&temp, &error))?;
     let shims = run.join("bin");
     fs::create_dir(&shims).map_err(|error| at(&shims, &error))?;
     for name in ["curl", "wget"] {
@@ -75,6 +93,7 @@ fn command(
         .env_clear()
         .env("PATH", path)
         .env("HOME", home)
+        .env("TMPDIR", temp)
         .env("LANG", "C.UTF-8")
         .env("SHELL", "/bin/bash")
         .env("KAIZEN_RETRO", "1")
@@ -82,7 +101,6 @@ fn command(
         .current_dir(fixture)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
         .process_group(0);
     super::fixture::clean_git_env(&mut command);
     let config_dir = scenario.harness.config_dir(home);

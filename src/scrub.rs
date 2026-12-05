@@ -13,6 +13,21 @@ const CREDENTIALS: &[&str] = &[
     r#"(?i:\b(?:secret[_-]?key(?:_base)?|(?:[a-z0-9_-]*[_-])?(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|credentials?)|(?:access|auth|refresh|session)[_-]?token|authorization))(?:\\?"|')?[[:space:]]*(?:=>|[:=])[[:space:]]*(?P<secret>\\?"(?:[^"\\\r\n]|\\.)*(?:\\?"|$)|'[^'\r\n]*(?:'|$)|(?:(?i:bearer|basic)[[:space:]]+)?[^[:space:],;'"\x60}\]]+)"#,
 ];
 
+pub(crate) fn append_stderr(error: &mut String, stderr: &[u8]) {
+    let text = String::from_utf8_lossy(stderr);
+    if let Some(detail) = text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .and_then(scrub)
+        .filter(|line| !line.trim().is_empty())
+    {
+        error.push_str(": ");
+        error.extend(detail.chars().take(200));
+    }
+}
+
 pub(super) fn scrub(input: &str) -> Option<String> {
     let terminal = Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").ok()?;
     let mut text = terminal.replace_all(input, "").into_owned();

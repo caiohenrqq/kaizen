@@ -5,7 +5,10 @@ mod runner;
 mod scenario;
 mod stream;
 
-use crate::local::{Scratch, Tokens};
+use crate::{
+    hook::Harness,
+    local::{Scratch, Tokens},
+};
 use checks::{Grade, validate_causes};
 use credentials::Credential;
 use scenario::Scenario;
@@ -16,13 +19,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: kaizen eval [<scenario>] [--base <ref>] [--json]";
+const USAGE: &str = "Usage: kaizen eval [<scenario>] [--base <ref>] [--runs <1-5>] [--json]";
 
 #[derive(Default)]
 struct Options {
     name: Option<String>,
     base: Option<String>,
     json: bool,
+    runs: Option<usize>,
 }
 
 struct Report<'a> {
@@ -34,19 +38,20 @@ struct Report<'a> {
     base: Arm<'a>,
 }
 
+#[derive(Default)]
 struct Arm<'a> {
-    passed: bool,
     items: Vec<ItemReport<'a>>,
     tokens: Option<Tokens>,
     cost_usd: Option<f64>,
     network_calls: Vec<String>,
-    error: Option<String>,
+    errors: Vec<Option<String>>,
 }
 
 struct ItemReport<'a> {
     id: &'a str,
     role: &'static str,
-    passed: bool,
+    passed: usize,
+    failed_checks: Vec<String>,
 }
 
 pub(crate) fn command(mut args: impl Iterator<Item = OsString>) -> ExitCode {
@@ -86,6 +91,15 @@ fn parse(args: impl Iterator<Item = OsString>) -> Option<Options> {
                         .filter(|value| !value.is_empty() && !value.starts_with('-'))?,
                 );
             }
+            "--runs" if options.runs.is_none() => {
+                options.runs = Some(
+                    args.next()?
+                        .ok()?
+                        .parse()
+                        .ok()
+                        .filter(|runs| (1..=5).contains(runs))?,
+                );
+            }
             "--json" if !options.json => options.json = true,
             name if options.name.is_none() && valid_name(name) => options.name = Some(arg),
             _ => return None,
@@ -110,14 +124,13 @@ fn run(options: &Options) -> Result<bool, String> {
         Some(name) => vec![name.clone()],
         None => scenario_names(&scenarios)?,
     };
-    let data = names
-        .iter()
-        .map(|name| {
-            let path = scenarios.join(name).join("scenario.toml");
-            let contents = fs::read_to_string(&path).map_err(|error| at(&path, &error))?;
-            Scenario::parse(&contents).map_err(|error| format!("{}: {error}", path.display()))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    if names.is_empty() {
+        return Err(format!("{}: no scenarios", scenarios.display()));
+    }
+    let mut data = Vec::with_capacity(names.len());
+    for name in &names {
+        data.push(load(&scenarios, name)?);
+    }
     let temp = env::temp_dir();
     let scratch = Scratch::new(&temp).map_err(|error| at(&temp, &error))?;
     let candidate = scratch.0.join("candidate");
@@ -125,19 +138,36 @@ fn run(options: &Options) -> Result<bool, String> {
     let reference = options.base.as_deref().unwrap_or("main");
     fixture::candidate(&checkout, &candidate)?;
     fixture::base(&checkout, reference, &base)?;
-    let built = names
-        .iter()
-        .zip(&data)
-        .map(|(name, scenario)| {
-            BuiltScenario::new(name, scenario, &scenarios.join(name), &scratch.0)
-                .map_err(|error| format!("eval {name}: {error}"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut built = Vec::with_capacity(names.len());
+    for (name, scenario) in names.iter().zip(&data) {
+        built.push(BuiltScenario::new(
+            name,
+            scenario,
+            &scenarios.join(name),
+            &scratch.0,
+        )?);
+    }
     let mut reports = Vec::new();
     let mut passed = true;
-    for scenario in built {
-        let report = scenario.run(&candidate, &base, reference);
-        passed &= report.candidate.passed;
+    let sources = [Source::snapshot(&candidate), Source::snapshot(&base)];
+    let mut budget = Budget(f64::INFINITY);
+    for (first, (name, scenario)) in built.into_iter().zip(names.iter().zip(&data)) {
+        let mut pair = Pair::new(scenario);
+        first.run(&sources, &mut budget, &mut pair);
+        for _ in 1..options.runs.unwrap_or(1) {
+            let next = BuiltScenario::new(name, scenario, &scenarios.join(name), &scratch.0)?;
+            next.run(&sources, &mut budget, &mut pair);
+        }
+        let [candidate, base] = pair.0;
+        let report = Report {
+            scenario: name,
+            harness: scenario.harness.name(),
+            rules: &scenario.rules,
+            base_ref: reference,
+            candidate,
+            base,
+        };
+        passed &= report.candidate.passed();
         if options.json {
             reports.push(report.json());
         } else {
@@ -150,9 +180,20 @@ fn run(options: &Options) -> Result<bool, String> {
     Ok(passed)
 }
 
+fn load(root: &Path, name: &str) -> Result<Scenario, String> {
+    let path = root.join(name).join("scenario.toml");
+    let contents = fs::read_to_string(&path).map_err(|error| at(&path, &error))?;
+    Scenario::parse(&contents).map_err(|error| format!("{}: {error}", path.display()))
+}
+
 fn scenario_names(root: &Path) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
-    for entry in fs::read_dir(root).map_err(|error| at(root, &error))? {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(names),
+        Err(error) => return Err(at(root, &error)),
+    };
+    for entry in entries {
         let entry = entry.map_err(|error| at(root, &error))?;
         if entry
             .file_type()
@@ -168,51 +209,105 @@ fn scenario_names(root: &Path) -> Result<Vec<String>, String> {
             names.push(name);
         }
     }
-    if names.is_empty() {
-        return Err(format!("{}: no scenarios", root.display()));
-    }
-    names.sort_unstable();
+    names.sort();
     Ok(names)
 }
 
+struct Source {
+    rules: PathBuf,
+    skills: PathBuf,
+}
+
+impl Source {
+    fn snapshot(root: &Path) -> Self {
+        Self {
+            rules: root.join(crate::check::RULES),
+            skills: root.join(crate::install::SKILLS),
+        }
+    }
+}
+
 struct BuiltScenario<'a> {
-    name: &'a str,
     scenario: &'a Scenario,
     credential: Credential,
-    candidate: BuiltArm,
-    base: BuiltArm,
+    arms: [BuiltArm; 2],
 }
 
 impl<'a> BuiltScenario<'a> {
     fn new(
-        name: &'a str,
+        name: &str,
         scenario: &'a Scenario,
         source: &Path,
         scratch: &Path,
     ) -> Result<Self, String> {
-        let candidate = BuiltArm::new(source, scratch, scenario)?;
-        let base = BuiltArm::new(source, scratch, scenario)?;
+        let build = || {
+            BuiltArm::new(source, scratch, scenario)
+                .map_err(|error| format!("eval {name}: {error}"))
+        };
+        let arms = [build()?, build()?];
         let credential = Credential::select(scenario.harness)?;
         Ok(Self {
-            name,
             scenario,
             credential,
-            candidate,
-            base,
+            arms,
         })
     }
 
-    fn run(self, candidate: &Path, base: &Path, reference: &'a str) -> Report<'a> {
-        Report {
-            scenario: self.name,
-            harness: self.scenario.harness.name(),
-            rules: &self.scenario.rules,
-            base_ref: reference,
-            candidate: self
-                .candidate
-                .run(self.scenario, candidate, &self.credential),
-            base: self.base.run(self.scenario, base, &self.credential),
+    fn run(self, sources: &[Source; 2], budget: &mut Budget, pair: &mut Pair<'a>) {
+        for ((arm, source), result) in self.arms.into_iter().zip(sources).zip(&mut pair.0) {
+            if !budget.permits(self.scenario) {
+                break;
+            }
+            let cost = arm.run(self.scenario, source, &self.credential, result);
+            budget.charge(self.scenario.harness, cost);
         }
+    }
+}
+
+const RETRO_BUDGET_USD: f64 = 3.0;
+
+struct Budget(f64);
+
+impl Budget {
+    fn limited(&self) -> bool {
+        self.0.is_finite()
+    }
+
+    fn permits(&mut self, scenario: &Scenario) -> bool {
+        if self.0 <= 0.0
+            || (scenario.harness == Harness::Claude
+                && scenario.budget > self.0 + f64::EPSILON * RETRO_BUDGET_USD)
+        {
+            self.0 = 0.0;
+            return false;
+        }
+        true
+    }
+
+    fn charge(&mut self, harness: Harness, cost: Option<f64>) {
+        if self.limited() && harness == Harness::Claude {
+            self.0 = cost.map_or(0.0, |cost| self.0 - cost);
+        }
+    }
+}
+
+struct Pair<'a>([Arm<'a>; 2]);
+
+impl<'a> Pair<'a> {
+    fn new(scenario: &'a Scenario) -> Self {
+        Self(std::array::from_fn(|_| Arm {
+            items: scenario
+                .items
+                .iter()
+                .map(|item| ItemReport {
+                    id: &item.id,
+                    role: item.role.name(),
+                    passed: 0,
+                    failed_checks: Vec::new(),
+                })
+                .collect(),
+            ..Arm::default()
+        }))
     }
 }
 
@@ -230,41 +325,70 @@ impl BuiltArm {
         Ok(Self { scratch, fixture })
     }
 
-    fn run<'a>(self, scenario: &'a Scenario, rules: &Path, credential: &Credential) -> Arm<'a> {
+    fn run<'a>(
+        self,
+        scenario: &'a Scenario,
+        source: &Source,
+        credential: &Credential,
+        report: &mut Arm<'a>,
+    ) -> Option<f64> {
         let home = self.scratch.0.join("home");
-        let result = crate::install::link_local(&home, rules)
+        let result = crate::install::link_local(&home, &source.rules, &source.skills)
             .and_then(|()| credential.copy_to(&home, scenario))
             .and_then(|()| {
                 runner::run(scenario, &self.scratch.0, &self.fixture, &home, credential)
             });
-        let (events, mut error, network_calls) = match result {
-            Ok(result) => result,
-            Err(error) => (stream::Events::default(), Some(error), Vec::new()),
+        let (events, error, network_calls) = match result {
+            Ok(run) => run,
+            Err(error) => {
+                report.errors.push(Some(error));
+                return None;
+            }
         };
-        let mut grade = Grade::new(&self.fixture, &events);
-        let items: Vec<_> = scenario
-            .items
-            .iter()
-            .map(|item| {
-                let passed = grade.all(&item.pass).unwrap_or_else(|problem| {
-                    error.get_or_insert_with(|| format!("item {} pass checks: {problem}", item.id));
-                    false
-                });
-                ItemReport {
-                    id: &item.id,
-                    role: item.role.name(),
-                    passed,
-                }
-            })
-            .collect();
-        Arm {
-            passed: error.is_none() && items.iter().all(|item| item.passed),
-            items,
-            tokens: events.tokens,
-            cost_usd: events.cost,
-            network_calls,
-            error,
+        if let Some(tokens) = events.tokens {
+            report
+                .tokens
+                .get_or_insert_with(Tokens::default)
+                .add(tokens);
         }
+        if let Some(cost) = events.cost {
+            *report.cost_usd.get_or_insert(0.0) += cost;
+        }
+        report.network_calls.extend(network_calls);
+        let error = error.or_else(|| self.grade(scenario, &events, report).err());
+        report.errors.push(error);
+        events.cost
+    }
+
+    fn grade(
+        &self,
+        scenario: &Scenario,
+        events: &stream::Events,
+        report: &mut Arm<'_>,
+    ) -> Result<(), String> {
+        let mut grade = Grade::new(&self.fixture, events);
+        let mut failed = Vec::with_capacity(scenario.items.len());
+        for item in &scenario.items {
+            let mut checks = Vec::new();
+            for check in &item.pass {
+                if !grade
+                    .check(check)
+                    .map_err(|error| format!("item {} pass checks: {error}", item.id))?
+                {
+                    checks.push(check.to_string());
+                }
+            }
+            failed.push(checks);
+        }
+        for (item, checks) in report.items.iter_mut().zip(failed) {
+            item.passed += usize::from(checks.is_empty());
+            for check in checks {
+                if !item.failed_checks.contains(&check) {
+                    item.failed_checks.push(check);
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -294,20 +418,49 @@ impl Report<'_> {
 }
 
 impl Arm<'_> {
+    fn invalid(&self) -> usize {
+        self.errors.iter().flatten().count()
+    }
+
+    fn passed(&self) -> bool {
+        self.invalid() == 0
+            && self
+                .items
+                .iter()
+                .all(|item| item.passed == self.errors.len())
+    }
+
     fn json(self) -> Value {
+        let passed = self.passed();
+        let invalid = self.invalid();
+        let valid = self.errors.len() - invalid;
         let items = self
             .items
             .into_iter()
-            .map(|item| json!({ "id": item.id, "role": item.role, "passed": item.passed }))
+            .map(|item| {
+                json!({
+                    "id": item.id, "role": item.role, "passed": item.passed, "valid": valid,
+                    "failed_checks": item.failed_checks,
+                })
+            })
             .collect::<Vec<_>>();
+        let mut errors = Vec::with_capacity(self.errors.len());
+        for error in self.errors {
+            errors.push(error.map_or(Value::Null, Value::String));
+        }
         json!({
-            "passed": self.passed, "items": items, "tokens": self.tokens,
-            "cost_usd": self.cost_usd, "network_calls": self.network_calls, "error": self.error,
+            "passed": passed, "items": items, "tokens": self.tokens, "invalid_runs": invalid,
+            "cost_usd": self.cost_usd, "network_calls": self.network_calls, "errors": Value::Array(errors),
         })
     }
 
     fn print(&self, name: &str) {
-        print!("  {name} {}", verdict(self.passed));
+        let invalid = self.invalid();
+        let valid = self.errors.len() - invalid;
+        print!(
+            "  {name} {} ({invalid} invalid runs)",
+            verdict(self.passed())
+        );
         if let Some(tokens) = self.tokens {
             print!(
                 " ({} input, {} cached input, {} output tokens)",
@@ -320,14 +473,30 @@ impl Arm<'_> {
             print!(" ${cost}");
         }
         println!();
-        if let Some(error) = &self.error {
-            println!("    {error}");
+        for (index, error) in self.errors.iter().enumerate() {
+            if let Some(error) = error {
+                println!("    run {}: {error}", index + 1);
+            }
         }
         for call in &self.network_calls {
             println!("    blocked network call ({call})");
         }
         for item in &self.items {
-            println!("    {} ({}) {}", item.id, item.role, verdict(item.passed));
+            println!(
+                "    {} ({}) {} {}/{}",
+                item.id,
+                item.role,
+                if valid == 0 {
+                    "UNSCORED"
+                } else {
+                    verdict(item.passed == valid)
+                },
+                item.passed,
+                valid
+            );
+            for check in &item.failed_checks {
+                println!("      {check}");
+            }
         }
     }
 }

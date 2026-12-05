@@ -20,7 +20,7 @@ const STORE: &str = ".local/share/kaizen/upstream";
 pub(crate) fn run(plan: bool) -> Result<(), String> {
     let home = home()?;
     let repo = env::current_dir().map_err(|error| format!("Cannot find checkout: {error}"))?;
-    let mut links = local_links(&home, &repo)
+    let mut links = local_links(&home, &repo.join(crate::check::RULES), &repo.join(SKILLS))
         .map_err(|error| format!("{error}. Run kaizen install from the checkout root."))?;
 
     let manifest = repo.join(MANIFEST);
@@ -100,23 +100,21 @@ pub(crate) fn run(plan: bool) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn link_local(home: &Path, repo: &Path) -> Result<(), String> {
-    for link in local_links(home, repo)? {
+pub(crate) fn link_local(home: &Path, rules: &Path, skills: &Path) -> Result<(), String> {
+    for link in local_links(home, rules, skills)? {
         link.create()?;
     }
     Ok(())
 }
 
-fn local_links(home: &Path, repo: &Path) -> Result<Vec<Link>, String> {
-    let rules = repo.join(crate::check::RULES);
-    require_file(&rules)?;
+fn local_links(home: &Path, rules: &Path, skills: &Path) -> Result<Vec<Link>, String> {
+    require_file(rules)?;
 
     let mut links = vec![
-        Link::new(&rules, home.join(".claude/CLAUDE.md")),
-        Link::new(&rules, home.join(".codex/AGENTS.md")),
+        Link::new(rules, home.join(".claude/CLAUDE.md")),
+        Link::new(rules, home.join(".codex/AGENTS.md")),
     ];
-    let skills = repo.join(SKILLS);
-    for name in local_skills(&skills)? {
+    for name in local_skills(skills)? {
         let source = skills.join(&name);
         for dir in SKILL_DIRS {
             links.push(Link::new(&source, home.join(dir).join(&name)));

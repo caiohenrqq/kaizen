@@ -48,12 +48,33 @@ else
   test "$(stat -c %a "$auth")" = 600
 fi
 case "$mode" in
+  temp-isolation)
+    # Simulate a harness leaving a fixed-name artifact in its temp directory.
+    mkdir "${TMPDIR:-$bin}/harness-state"
+    printf '%s\n' "${TMPDIR:-$bin}" >> "$bin/temp-locations"
+    ;;
+  invalid)
+    case "$(wc -l < "$bin/locations")" in
+      2)
+        echo 'earlier stderr' >&2
+        printf 'early failure token=%s\n\n  \n' 'inert-fixture-value' >&2
+        exit 1
+        ;;
+      10)
+        touch answer
+        cat "$bin/$name.jsonl"
+        printf 'late failure %0220d\n' 0 >&2
+        exit 1
+        ;;
+    esac
+    ;;
   cap)
     sed -n '5p' "$bin/codex.jsonl"
     sleep 30 &
     wait
     ;;
   timeout)
+    echo "waiting on child" >&2
     sleep 30 &
     wait
     ;;
@@ -66,4 +87,10 @@ if curl dummy || wget dummy; then
   exit 2
 fi
 cat "$HOME/.codex/AGENTS.md" "$HOME/.agents/skills/example/SKILL.md" > answer
+if [ "$mode" = flaky ]; then
+  # Each pair runs candidate first. Only the first candidate run fails.
+  if [ "$(wc -l < "$bin/locations")" = 2 ]; then
+    printf 'bad answer' > answer
+  fi
+fi
 cat "$bin/$name.jsonl"
