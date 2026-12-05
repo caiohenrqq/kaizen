@@ -1,2 +1,9 @@
 # One skill per line: GitHub owner/repo, full 40-character commit, path/to/skill-dir.
-# Leave empty until personal installs can replace the project-level copies.
+mattpocock/skills 6f7f7831a625f040a8e06a0e7954826b87ce775a skills/engineering/code-review
+mattpocock/skills 6f7f7831a625f040a8e06a0e7954826b87ce775a skills/engineering/domain-modeling
+mattpocock/skills 6f7f7831a625f040a8e06a0e7954826b87ce775a skills/productivity/grill-me
+mattpocock/skills 6f7f7831a625f040a8e06a0e7954826b87ce775a skills/engineering/grill-with-docs
+mattpocock/skills 6f7f7831a625f040a8e06a0e7954826b87ce775a skills/productivity/handoff
+mattpocock/skills 6f7f7831a625f040a8e06a0e7954826b87ce775a skills/engineering/setup-matt-pocock-skills
+mattpocock/skills 6f7f7831a625f040a8e06a0e7954826b87ce775a skills/engineering/to-spec
+mattpocock/skills 6f7f7831a625f040a8e06a0e7954826b87ce775a skills/engineering/to-tickets
