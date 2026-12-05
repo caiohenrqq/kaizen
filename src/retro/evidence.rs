@@ -210,8 +210,8 @@ impl Evidence {
         if owner {
             self.production.observe(event, timestamp, earliest);
         }
-        let candidate = days.contains(&day);
-        if (candidate || current_week)
+        let in_window = days.contains(&day);
+        if (in_window || current_week)
             && signal == "session_end"
             && event["delegated"] != true
             && let Some(id) = session.filter(|id| hook::valid_session_id(id))
@@ -221,7 +221,7 @@ impl Evidence {
         let friction = timestamp >= earliest
             && owner
             && (signal == "failure_loop" || (classifier && qualified));
-        let candidate = candidate && (!classifier || (qualified && owner && snippet.is_some()));
+        let candidate = in_window && matches!(signal, "failure_loop" | "compaction");
         if !candidate && !friction {
             return Ok(());
         }

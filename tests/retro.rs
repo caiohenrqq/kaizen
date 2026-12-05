@@ -224,8 +224,8 @@ impl Fixture {
     }
 
     fn evidence(&self) {
-        self.log_event(0, 1, "correction", "sample");
-        self.log_event(0, 2, "correction", "sample");
+        self.log_event(0, 1, "failure_loop", "sample");
+        self.log_event(0, 2, "compaction", "sample");
     }
 
     fn summary(&self) -> (PathBuf, String) {
@@ -338,7 +338,7 @@ fn next_minor() -> String {
 fn publishes_and_tags_the_exact_release_merge_without_rejudging() {
     let f = Fixture::new();
     f.evidence();
-    f.log_event(0, 3, "correction", "project-marker");
+    f.log_event(0, 3, "failure_loop", "project-marker");
     f.write(
         "skills/upstream.txt",
         &format!("example/demo {} demo\n", "1".repeat(40)),
@@ -420,7 +420,7 @@ fn publishes_and_tags_the_exact_release_merge_without_rejudging() {
     );
     f.assert_clean();
 
-    f.log_event(0, 4, "correction", "sample");
+    f.log_event(0, 4, "failure_loop", "sample");
     success(f.retro("happy", &[]));
     assert_eq!(
         fs::read_to_string(f.root.join("models")).unwrap(),
@@ -447,7 +447,7 @@ fn rejects_the_whole_batch_at_each_model_boundary() {
     ] {
         let f = Fixture::new();
         f.evidence();
-        f.log_event(0, 3, "correction", "project-marker");
+        f.log_event(0, 3, "failure_loop", "project-marker");
         failure(f.retro(case, &[]), expected);
         assert!(f.summary().1.contains(expected));
         assert!(!f.state.join("retro-local.tsv").exists());
@@ -474,6 +474,37 @@ fn rejects_reusing_the_id_of_a_deleted_rule() {
 }
 
 #[test]
+fn librarian_classifies_only_evidence_and_report_counts_noise() {
+    let f = Fixture::new();
+    for (offset, signal) in (1..).zip([
+        "session_start",
+        "session_end",
+        "correction",
+        "failure_loop",
+        "compaction",
+    ]) {
+        f.log_event(0, offset, signal, "sample");
+    }
+    success(f.retro("librarian-noise", &["--dry-run"]));
+
+    let signals = fs::read_to_string(f.root.join("librarian-signals")).unwrap();
+    let summary = f.summary().1;
+    assert_eq!(
+        (
+            signals.as_str(),
+            summary
+                .lines()
+                .filter(|line| line.starts_with("- noise."))
+                .count()
+        ),
+        ("compaction\nfailure_loop\n", 0)
+    );
+    assert!(summary.contains("Classified 2 events (1 noise, 1 new_lesson)."));
+    assert!(summary.contains("- new_lesson. Use the shared helper."));
+    f.assert_no_publish();
+}
+
+#[test]
 fn dry_run_prints_the_validated_diff_and_summary() {
     let f = Fixture::new();
     f.evidence();
@@ -491,7 +522,7 @@ fn daily_previews_without_touching_weekly_state_or_running_evals() {
         ("tagged", "CODE-003", "worse"),
         ("baseline-drop", "", "drop"),
     ]);
-    f.log_event(0, 3, "correction", "project-marker");
+    f.log_event(0, 3, "failure_loop", "project-marker");
     f.write(LEDGER, HEADER);
     f.write("retro/operations.tsv", OP_HEADER);
     f.commit("Seed retro ledgers", &days_ago(0));
@@ -587,6 +618,14 @@ fn handles_empty_weeks_and_renews_due_rules_by_default() {
     assert!(!f.root.join("models").exists());
     assert!(f.summary().1.contains("nothing to change"));
     f.assert_no_publish();
+
+    for (offset, signal) in (1..).zip(["session_start", "session_end", "correction"]) {
+        f.log_event(0, offset, signal, "sample");
+    }
+    let output = success(f.retro("empty", &["--dry-run"]));
+    assert!(output.contains("1 sessions."));
+    assert!(output.contains("nothing to change"));
+    assert!(!f.root.join("models").exists());
 
     let tomorrow = date_at(1);
     f.write(
@@ -848,6 +887,7 @@ fn retains_trials_with_insufficient_sessions() {
     f.commit("Start trial", &days_ago(15));
     f.log_event(16, 1, "session_start", "sample");
     f.log_event(14, 1, "session_start", "sample");
+    f.log_event(0, 1, "compaction", "sample");
     let output = success(f.retro("judge", &["--dry-run"]));
     assert!(output.contains("\tinconclusive\tCODE-002\t"));
     assert!(!output.contains("+- CODE-002"));
@@ -1491,6 +1531,7 @@ fn a_fresh_retro_supersedes_an_earlier_event_for_the_same_week() {
     run();
     f.log_event(0, 1, "session_start", "sample");
     f.log_event(0, 2, "correction", "sample");
+    f.log_event(0, 3, "compaction", "sample");
     run();
     run();
     let events = f.signal_quality_events();
@@ -1789,7 +1830,7 @@ fn grades_hotfix_and_manual_rule_signals_from_application() {
     .unwrap();
     f.write(OPERATIONS, &rows);
     f.commit("Record a later change", &days_ago(2));
-    f.log_event(6, 1, "correction", "sample");
+    f.log_event(6, 1, "failure_loop", "sample");
     let output = success(
         f.retro_command("issue-grade", &["--dry-run"])
             .env("XDG_CONFIG_HOME", "")
@@ -1860,7 +1901,7 @@ fn delivers_check_and_project_issues_only_after_the_retro_pr() {
 
     let f = Fixture::new();
     for offset in 1..=2 {
-        f.log_event(0, offset, "correction", "project-marker");
+        f.log_event(0, offset, "failure_loop", "project-marker");
     }
     success(f.retro("project", &[]));
     assert!(!f.root.join("issue-body.md").exists());
@@ -1958,13 +1999,13 @@ fn rejects_repeated_operations_until_they_cite_newer_evidence() {
         ),
     );
     f.commit("Remember a rejected check", &days_ago(1));
-    f.log_event(2, 1, "correction", "sample");
-    f.log_event(1, 2, "correction", "sample");
+    f.log_event(2, 1, "failure_loop", "sample");
+    f.log_event(1, 2, "failure_loop", "sample");
     failure(
         f.retro("check", &["--dry-run"]),
         "matches a rejected check operation",
     );
-    f.log_event(0, 3, "correction", "sample");
+    f.log_event(0, 3, "failure_loop", "sample");
     assert!(success(f.retro("check", &["--dry-run"])).contains("Would open check"));
 }
 
@@ -1995,7 +2036,7 @@ fn grades_operations_from_application_and_evidence_and_passes_grades_to_editor()
     .unwrap();
     f.write(OPERATIONS, &rows);
     f.commit("Apply a later operation", &days_ago(2));
-    f.log_event(6, 1, "correction", "sample");
+    f.log_event(6, 1, "failure_loop", "sample");
     let output = success(f.retro("operation-grade", &["--dry-run"]));
     assert!(output.contains("\tadd\tCODE-004\tnever seen\tmet"));
     assert!(output.contains("\tadd\tCODE-005\tCODE-002\tnot_met"));
@@ -2029,7 +2070,7 @@ fn grades_issues_on_closure_and_remembers_findings_from_open_weeks() {
         .unwrap();
     };
     write_issue_state("OPEN");
-    f.log_event(3, 1, "correction", "sample");
+    f.log_event(3, 1, "failure_loop", "sample");
     let output = success(f.retro("issue-grade", &["--dry-run"]));
     assert!(output.contains("check helper-check. not_yet_gradable."));
     assert!(output.contains("\tcheck\thelper-check\tCODE-002\topen_observed"));
@@ -2227,12 +2268,7 @@ fn scores_and_deduplicates_corrections_before_using_them_in_friction() {
     };
     retro(&["--dry-run"]);
     assert!(stats()["local"]["classifier_corrections"].is_null());
-    let failed = f
-        .retro_command("invalid-json", &[])
-        .env("CODEX_HOME", &codex_home)
-        .output()
-        .unwrap();
-    assert!(!failed.status.success());
+    retro(&[]);
     let week = stats();
     assert_eq!(week["friction_per_10_sessions"], 0.0);
     assert_eq!(week["local"]["classifier_corrections"], 1);
@@ -2244,7 +2280,8 @@ fn scores_and_deduplicates_corrections_before_using_them_in_friction() {
         10.0 / 4.0
     );
     let preview = retro(&["--dry-run"]);
-    assert_eq!(preview.matches("covered\tCODE-002").count(), 2);
+    assert!(!preview.contains("Classified "));
+    assert!(!f.root.join("librarian-signals").exists());
     retro(&[]);
     let all = fs::read_to_string(f.state.join("events.jsonl")).unwrap();
     let emitted: Vec<_> = all

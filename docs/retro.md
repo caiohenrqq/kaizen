@@ -16,6 +16,8 @@ The other persistent timer runs `kaizen retro` at 17:00 local time on Friday. `k
 
 The [retro program](../retro/program.md) guides Claude's proposals. Kaizen checks the evidence, judges trials, and renews omitted review dates by three calendar months. The gate tests proposals against scenarios tagged with their rule IDs and drops regressions. New and reworded rules can enter trial when they have no tagged scenario or when the $3 retro eval budget stops testing.
 
+In weekly and daily runs, the librarian classifies compactions and failure loops. Kaizen skips the librarian when it has no new events of either type. Session boundaries and hook corrections still contribute to stats. The report counts noise verdicts in the classification totals and keeps model notes for substantive findings and proposals.
+
 A published retro merges through required CI and cuts a minor release. The local summary at `$XDG_STATE_HOME/kaizen/retro-<week>.md` includes project-specific lessons, upstream changes, and Core rules due for the owner's review.
 
 The weekly retro sends one batch of distinct text prompts from tracked owner sessions to Sonnet. It selects prompts by their original UTC timestamps and uses native message IDs to recognize copied history and exact scrubbed text to recognize repeated submissions in the same week. The dry run previews the classifications. Publishing appends metadata-only `correction` events with `source: "classifier"` to the local event log. Repeating the retro reuses the recorded event identities.
