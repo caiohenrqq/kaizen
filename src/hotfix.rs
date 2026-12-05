@@ -1,14 +1,13 @@
 use crate::{check, git};
-use check::RULES;
+use check::{RULES, rule, rule_id, section};
 use std::ffi::OsString;
 use std::fs;
-use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
-const PR_TEMPLATE: &str = include_str!("../.github/pull_request_template.md");
+pub(crate) const PR_TEMPLATE: &str = include_str!("../.github/pull_request_template.md");
 const USAGE: &str = "Usage: kaizen hotfix --rule <ID> --evidence \"<redacted one-line summary>\"";
 
 pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), String> {
@@ -104,18 +103,7 @@ fn submit(id: &str, evidence: &str) -> Result<(), String> {
     ])?;
     let pr = create_pr(origin.trim_end(), default, &branch, &title, evidence)?;
     println!("Opened {pr}");
-    git::output(
-        git::gh().args([
-            "pr",
-            "merge",
-            &pr,
-            "--auto",
-            "--rebase",
-            "--match-head-commit",
-            &commit,
-        ]),
-        "gh pr merge",
-    )?;
+    enable_auto_merge(&pr, &commit)?;
     wait_for_merge(&pr)?;
     update_checkout(default, base, &head, &original)
         .map_err(|error| format!("Hotfix PR {pr} merged, but checkout update failed: {error}"))?;
@@ -144,8 +132,7 @@ fn update_checkout(default: &str, base: &str, head: &str, original: &str) -> Res
     } else {
         git::run(&["switch", "--no-overwrite-ignore", "--", default])?;
     }
-    git::run(&["pull", "--ff-only", "origin", default])?;
-    Ok(())
+    fast_forward(default)
 }
 
 fn ensure_edit_unchanged(head: &str, original: &str) -> Result<(), String> {
@@ -220,39 +207,6 @@ fn commit_hotfix(
         Ok::<_, String>(commit.trim().to_owned())
     })();
     result.map_err(|error| format!("{error}. Hotfix worktree: {}", worktree.display()))
-}
-
-struct Rule<'a> {
-    before: &'a str,
-    line: &'a str,
-    after: &'a str,
-}
-
-fn rule<'a>(contents: &'a str, id: &str) -> Option<Rule<'a>> {
-    let mut offset = 0;
-    for line in contents.split_inclusive('\n') {
-        let end = offset + line.len();
-        if rule_id(line) == Some(id) {
-            return Some(Rule {
-                before: &contents[..offset],
-                line,
-                after: &contents[end..],
-            });
-        }
-        offset = end;
-    }
-    None
-}
-
-fn rule_id(line: &str) -> Option<&str> {
-    check::rule_fields(line)?.next().map(str::trim)
-}
-
-fn section(before: &str) -> Option<&str> {
-    before
-        .lines()
-        .rfind(|line| line.starts_with("## "))
-        .map(str::trim_end)
 }
 
 fn reconcile(id: &str, previous: &str, original: &str, fresh: &str) -> Result<String, String> {
@@ -358,8 +312,18 @@ fn create_pr(
             &format!("Start a rule trial.\n\nEvidence\n\n    {evidence}"),
             1,
         );
-    let mut child = git::gh()
-        .args([
+    open_pr(origin, default, branch, title, &body)
+}
+
+pub(crate) fn open_pr(
+    origin: &str,
+    default: &str,
+    branch: &str,
+    title: &str,
+    body: &str,
+) -> Result<String, String> {
+    let output = git::input(
+        git::gh().args([
             "pr",
             "create",
             "--base",
@@ -372,23 +336,13 @@ fn create_pr(
             "-",
             "--repo",
             origin,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("gh pr create: {error}"))?;
-    let write = child
-        .stdin
-        .take()
-        .ok_or("gh pr create: missing stdin")?
-        .write_all(body.as_bytes());
-    let output = child
-        .wait_with_output()
-        .map_err(|error| format!("gh pr create: {error}"))?;
+        ]),
+        "gh pr create",
+        body.as_bytes(),
+    )?;
     if !output.status.success() {
         return Err(format!("gh pr create failed ({})", output.status));
     }
-    write.map_err(|error| format!("cannot write PR body: {error}"))?;
     let url =
         String::from_utf8(output.stdout).map_err(|error| format!("invalid PR URL: {error}"))?;
     let url = url.trim();
@@ -398,28 +352,69 @@ fn create_pr(
     Ok(url.to_owned())
 }
 
-fn wait_for_merge(pr: &str) -> Result<(), String> {
-    let status = "if .state != \"OPEN\" then .state elif .mergeStateStatus == \"DIRTY\" then \"CONFLICT\" elif any(.statusCheckRollup[]; .conclusion == \"FAILURE\" or .state == \"FAILURE\") then \"FAILED\" else \"OPEN\" end";
+pub(crate) fn enable_auto_merge(pr: &str, commit: &str) -> Result<(), String> {
+    git::output(
+        git::gh().args([
+            "pr",
+            "merge",
+            pr,
+            "--auto",
+            "--rebase",
+            "--match-head-commit",
+            commit,
+        ]),
+        "gh pr merge",
+    )?;
+    Ok(())
+}
+
+pub(crate) fn fast_forward(default: &str) -> Result<(), String> {
+    git::run(&["pull", "--ff-only", "origin", default])?;
+    Ok(())
+}
+
+pub(crate) fn wait_for_merge(pr: &str) -> Result<(), String> {
+    wait_for(
+        pr,
+        "state,mergeStateStatus,statusCheckRollup",
+        "if .state != \"OPEN\" then .state elif .mergeStateStatus == \"DIRTY\" then \"CONFLICT\" elif any(.statusCheckRollup[]?; .conclusion == \"FAILURE\" or .state == \"FAILURE\") then \"FAILED\" else \"OPEN\" end",
+        "MERGED",
+    )
+}
+
+pub(crate) fn wait_for_secrets(pr: &str, commit: &str) -> Result<(), String> {
+    let filter = format!(
+        r#"
+        if .headRefOid != "{commit}" then "HEAD_CHANGED"
+        elif .state != "OPEN" then .state
+        elif .mergeStateStatus == "DIRTY" then "CONFLICT"
+        elif any(.statusCheckRollup[]?; .conclusion == "FAILURE" or .state == "FAILURE") then "FAILED"
+        elif any(.statusCheckRollup[]?; .name == "secrets" and .conclusion == "SUCCESS") then "SCANNED"
+        elif any(.statusCheckRollup[]?; .name == "secrets" and .status == "COMPLETED") then "SCAN_FAILED"
+        else "OPEN" end
+    "#
+    );
+    wait_for(
+        pr,
+        "state,headRefOid,mergeStateStatus,statusCheckRollup",
+        &filter,
+        "SCANNED",
+    )
+}
+
+fn wait_for(pr: &str, fields: &str, filter: &str, desired: &str) -> Result<(), String> {
     for _ in 0..360 {
         let result = git::output(
-            git::gh().args([
-                "pr",
-                "view",
-                pr,
-                "--json",
-                "state,mergeStateStatus,statusCheckRollup",
-                "--jq",
-                status,
-            ]),
+            git::gh().args(["pr", "view", pr, "--json", fields, "--jq", filter]),
             "gh pr view",
         )?;
         match result.trim() {
-            "MERGED" => return Ok(()),
+            state if state == desired => return Ok(()),
             "OPEN" => thread::sleep(Duration::from_secs(5)),
-            state => return Err(format!("Hotfix PR {pr} could not merge ({state}).")),
+            state => return Err(format!("PR {pr} could not merge ({state}).")),
         }
     }
     Err(format!(
-        "Hotfix PR {pr} is still pending. Auto-merge is enabled."
+        "PR {pr} did not reach {desired} within 30 minutes."
     ))
 }

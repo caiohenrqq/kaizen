@@ -1,0 +1,72 @@
+#!/bin/sh
+set -eu
+[ "${KAIZEN_RETRO:-}" = 1 ]
+[ "${GH_PROMPT_DISABLED:-}" = 1 ]
+case "$1" in
+    api)
+        [ "$2 $3" = "--paginate --slurp" ]
+        case "$4" in
+            */compare/*...HEAD*) jq -nc --arg sha "$(printf '%040d' 42)" '[{commits: [{sha: $sha}]}]' ;;
+            */commits/*) echo '[{"files":[{"filename":"demo/new"},{"filename":"elsewhere","previous_filename":"src/example"}]}]' ;;
+            *) exit 2 ;;
+        esac
+        exit
+        ;;
+    pr) ;;
+    *) exit 2 ;;
+esac
+bare="$FIXTURE_ROOT/origin.git"
+case "$2" in
+    list)
+        if [ "$RETRO_CASE" = open-retro ]; then
+            echo '[{"headRefName":"retro/2099-W01","title":"chore(retro): weekly retro 2099-W01"}]'
+        else
+            echo '[]'
+        fi
+        ;;
+    create)
+        [ "$3 $4 $5 $7 ${9} ${10}" = "--base main --head --title --body-file -" ]
+        printf '%s\n' "$6" > "$FIXTURE_ROOT/pr-branch"
+        printf '%s\n' "$8" > "$FIXTURE_ROOT/pr-title"
+        case "$6" in
+            retro/*) pr=1 ;;
+            chore/release-*) pr=2 ;;
+            *) exit 3 ;;
+        esac
+        cat > "$FIXTURE_ROOT/pr-$pr.md"
+        echo "https://example.invalid/pull/$pr"
+        ;;
+    merge)
+        [ "$4 $5 $6" = "--auto --rebase --match-head-commit" ]
+        pr=${3##*/}
+        [ -f "$FIXTURE_ROOT/scanned-$pr" ]
+        branch=$(cat "$FIXTURE_ROOT/pr-branch")
+        original=$(git -C "$bare" rev-parse "refs/heads/$branch")
+        [ "$original" = "$7" ]
+        printf '%s\n' "$pr" >> "$FIXTURE_ROOT/auto-merges"
+        tree=$(git -C "$bare" rev-parse "$original^{tree}")
+        main=$(git -C "$bare" rev-parse refs/heads/main)
+        author="Fixture Rebase"
+        merged=$(GIT_COMMITTER_NAME="$author" git -C "$bare" commit-tree "$tree" -p "$main" -m "$(cat "$FIXTURE_ROOT/pr-title")")
+        git -C "$bare" update-ref refs/heads/main "$merged" "$main"
+        git -C "$bare" update-ref -d "refs/heads/$branch"
+        printf '%s\n' "$merged" > "$FIXTURE_ROOT/merged-$pr"
+        ;;
+    view)
+        pr=${3##*/}
+        case "$5" in
+            state,headRefOid,mergeStateStatus,statusCheckRollup)
+                if [ "$RETRO_CASE" = scan-failure ] || { [ "$pr" = 2 ] && [ "$RETRO_CASE" = release-failure ]; }; then
+                    echo FAILED
+                else
+                    : > "$FIXTURE_ROOT/scanned-$pr"
+                    echo SCANNED
+                fi
+                ;;
+            state,mergeStateStatus,statusCheckRollup) [ -f "$FIXTURE_ROOT/merged-$pr" ] && echo MERGED ;;
+            mergeCommit) cat "$FIXTURE_ROOT/merged-$pr" ;;
+            *) exit 2 ;;
+        esac
+        ;;
+    *) exit 2 ;;
+esac

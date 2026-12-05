@@ -5,7 +5,7 @@ use std::path::Path;
 
 pub(crate) const RULES: &str = "rules/AGENTS.md";
 const MAX_LINES: usize = 150;
-const SECTIONS: [&str; 3] = ["## Core", "## Profile", "## Rules"];
+pub(crate) const SECTIONS: [&str; 3] = ["## Core", "## Profile", "## Rules"];
 
 pub(crate) fn run(path: &OsStr) -> Result<(), String> {
     let path = Path::new(path);
@@ -89,7 +89,7 @@ fn validate(contents: &str, today: u64) -> Result<(), String> {
                 .map_err(at_line(line_number))?;
         } else {
             description_words = 0;
-            let id = check_rule(line, today).map_err(at_line(line_number))?;
+            let id = check_rule(line, today, false).map_err(at_line(line_number))?;
             if ids.contains(&id) {
                 return Err(format!("{line_number}: duplicate rule ID {id}"));
             }
@@ -109,7 +109,11 @@ fn at_line(line: usize) -> impl FnOnce(String) -> String {
     move |error| format!("{line}: {error}")
 }
 
-fn check_rule(line: &str, today: u64) -> Result<&str, String> {
+pub(crate) fn validate_probation(line: &str) -> Result<&str, String> {
+    check_rule(line, 0, true)
+}
+
+fn check_rule(line: &str, today: u64, probation: bool) -> Result<&str, String> {
     let mut fields = rule_fields(line)
         .map(|fields| fields.map(str::trim))
         .ok_or("expected a rule bullet (- ID | status | YYYY-MM-DD | instruction)")?;
@@ -118,6 +122,8 @@ fn check_rule(line: &str, today: u64) -> Result<&str, String> {
         .filter(|id| valid_id(id))
         .ok_or("missing or invalid rule ID (expected CATEGORY-000)")?;
     match fields.next() {
+        Some("probation") if probation => {}
+        _ if probation => return Err("expected probation status in rules/probation.md".into()),
         Some("active" | "trial") => {}
         Some("probation") => return Err("move probation rules to rules/probation.md".into()),
         _ => return Err("missing or unknown status (expected active or trial)".into()),
@@ -164,6 +170,39 @@ fn check_sentences(text: &str, words: &mut usize, limit: usize, kind: &str) -> R
         }
     }
     Ok(())
+}
+
+pub(crate) struct Rule<'a> {
+    pub before: &'a str,
+    pub line: &'a str,
+    pub after: &'a str,
+}
+
+pub(crate) fn rule<'a>(contents: &'a str, id: &str) -> Option<Rule<'a>> {
+    let mut offset = 0;
+    for line in contents.split_inclusive('\n') {
+        let end = offset + line.len();
+        if rule_id(line) == Some(id) {
+            return Some(Rule {
+                before: &contents[..offset],
+                line,
+                after: &contents[end..],
+            });
+        }
+        offset = end;
+    }
+    None
+}
+
+pub(crate) fn rule_id(line: &str) -> Option<&str> {
+    rule_fields(line)?.next().map(str::trim)
+}
+
+pub(crate) fn section(before: &str) -> Option<&str> {
+    before
+        .lines()
+        .rfind(|line| line.starts_with("## "))
+        .map(str::trim_end)
 }
 
 #[cfg(test)]

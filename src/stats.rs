@@ -1,6 +1,6 @@
 mod github;
 
-use crate::{check, date, hook::Harness, local};
+use crate::{check, date, hook::Harness, ledger, local};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -191,25 +191,44 @@ pub(crate) fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Options>
 }
 
 pub(crate) fn run(options: &Options) -> Result<(), String> {
-    let mut report = Report::new(date::today()?, options.weeks)?;
     let state = local::state_dir().ok_or("set XDG_STATE_HOME or HOME to locate the event log")?;
-    read_lines(&state.join(local::EVENT_LOG), true, |line| {
-        count_event(&mut report, line)
-    })?;
-    report.has_ledger = read_lines(Path::new("retro/ledger.tsv"), false, |line| {
-        count_rule(&mut report, line)
-    })?;
-    let config = local::config_dir()
-        .ok_or("set XDG_CONFIG_HOME or HOME to locate the stats config")?
-        .join("config.toml");
-    report.has_github = github::collect(&config, &mut report)?;
-    let output = report.json();
+    let output = report(
+        date::today()?,
+        options.weeks,
+        Path::new("."),
+        &state,
+        |_, _| Ok(()),
+    )?;
     if options.json {
         println!("{output}");
     } else {
         print_table(&output);
     }
     Ok(())
+}
+
+pub(crate) fn report(
+    today: u64,
+    weeks: usize,
+    checkout: &Path,
+    state: &Path,
+    mut observe: impl FnMut(&str, &Value) -> Result<(), String>,
+) -> Result<Value, String> {
+    let mut report = Report::new(today, weeks)?;
+    read_lines(&state.join(local::EVENT_LOG), true, |line| {
+        let event: Value = serde_json::from_str(line)
+            .map_err(|error| format!("invalid event JSON ({:?})", error.classify()))?;
+        count_event(&mut report, &event)?;
+        observe(line, &event)
+    })?;
+    report.has_ledger = read_lines(&checkout.join(ledger::PATH), false, |line| {
+        count_rule(&mut report, line)
+    })?;
+    let config = local::config_dir()
+        .ok_or("set XDG_CONFIG_HOME or HOME to locate the stats config")?
+        .join("config.toml");
+    report.has_github = github::collect(&config, &mut report)?;
+    Ok(report.json())
 }
 
 fn read_lines(
@@ -240,9 +259,7 @@ fn read_lines(
     Ok(true)
 }
 
-fn count_event(report: &mut Report, line: &str) -> Result<(), String> {
-    let event: Value = serde_json::from_str(line)
-        .map_err(|error| format!("invalid event JSON ({:?})", error.classify()))?;
+fn count_event(report: &mut Report, event: &Value) -> Result<(), String> {
     let signal = match event["signal"].as_str().ok_or("missing event signal")? {
         "session_start" => Some(Signal::SessionStart),
         "correction" => Some(Signal::Correction),
@@ -282,24 +299,12 @@ fn count_event(report: &mut Report, line: &str) -> Result<(), String> {
     Ok(())
 }
 
-const LEDGER_HEADER: &str = "date\thash\tverdict\trule_id\tsummary";
-
 fn count_rule(report: &mut Report, line: &str) -> Result<(), String> {
-    if line.is_empty() || line == LEDGER_HEADER {
-        return Ok(());
-    }
-    let fields: Vec<_> = line.split('\t').collect();
-    let [day, hash, verdict, rule, _summary] = fields.as_slice() else {
-        return Err("expected five ledger columns".into());
-    };
-    let day = date::parse_day(day).ok_or("invalid ledger date")?;
-    if hash.is_empty() || verdict.is_empty() || (!rule.is_empty() && !check::valid_id(rule)) {
-        return Err("invalid ledger hash, verdict, or rule ID".into());
-    }
-    if !rule.is_empty()
-        && let Some(week) = report.week_mut(day)
+    if let Some(row) = ledger::Row::parse(line)?
+        && row.is_tagged_event()
+        && let Some(week) = report.week_mut(row.day)
     {
-        *week.rule_counts.entry((*rule).into()).or_default() += 1;
+        *week.rule_counts.entry(row.rule.into()).or_default() += 1;
     }
     Ok(())
 }
