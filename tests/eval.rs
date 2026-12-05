@@ -476,3 +476,36 @@ fn invalid_runs_report_their_own_scrubbed_stderr_and_do_not_count() {
     assert!(text.contains("answer (planted) PASS 1/1"));
     fixture.verify_cleaned(6);
 }
+
+#[test]
+fn records_eval_usage_as_its_own_stats_group() {
+    let fixture = Fixture::new();
+    fixture.add_scenario("claude-case", SCENARIO, "normal");
+    let output = fixture.eval(&["claude-case", "--base", "control", "--json"]);
+    let report = &machine_report(&output)[0];
+    let arm_output = |arm: &str| report[arm]["tokens"]["output"].as_u64().unwrap();
+
+    let log = fs::read_to_string(fixture.root.join("state/kaizen/events.jsonl")).unwrap();
+    let usage: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|event: &Value| event["eval"] == true)
+        .collect();
+    assert_eq!(usage.len(), 2);
+    assert!(usage.iter().all(|event| event["delegated"] == true));
+
+    let stats = Command::new(env!("CARGO_BIN_EXE_kaizen"))
+        .args(["stats", "--json"])
+        .current_dir(&fixture.repo)
+        .env("XDG_STATE_HOME", fixture.root.join("state"))
+        .output()
+        .unwrap();
+    assert!(stats.status.success(), "{stats:?}");
+    let stats: Value = serde_json::from_slice(&stats.stdout).unwrap();
+    let week = stats["weeks"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        week["by_harness"]["claude-eval"]["tokens"]["output"],
+        arm_output("candidate") + arm_output("base")
+    );
+    assert!(week["by_harness"]["claude"].is_null());
+}
