@@ -20,9 +20,21 @@ case "$1" in
     *) exit 2 ;;
 esac
 bare="$FIXTURE_ROOT/origin.git"
+checkpoint() {
+    file=$(find "$FIXTURE_ROOT/state/kaizen" -name 'retro-publish-*.json')
+    [ -n "$file" ] && jq -e "$1" "$file" >/dev/null
+}
 case "$2" in
     list)
-        if [ "$RETRO_CASE" = open-retro ]; then
+        if [ "${5:-}" = --head ]; then
+            for pr in 1 2; do
+                if [ -f "$FIXTURE_ROOT/pr-$pr.md" ] && [ "$(cat "$FIXTURE_ROOT/branch-$pr")" = "$6" ]; then
+                    jq -nc --argjson number "$pr" --arg title "$(cat "$FIXTURE_ROOT/title-$pr")" '[{number:$number,title:$title}]'
+                    exit
+                fi
+            done
+            echo '[]'
+        elif [ "$RETRO_CASE" = open-retro ]; then
             echo '[{"headRefName":"retro/2099-W01","title":"chore(retro): weekly retro 2099-W01"}]'
         else
             echo '[]'
@@ -30,48 +42,66 @@ case "$2" in
         ;;
     create)
         [ "$3 $4 $5 $7 ${9} ${10}" = "--base main --head --title --body-file -" ]
-        printf '%s\n' "$6" > "$FIXTURE_ROOT/pr-branch"
-        printf '%s\n' "$8" > "$FIXTURE_ROOT/pr-title"
         case "$6" in
-            retro/*) pr=1 ;;
-            chore/release-*) pr=2 ;;
+            retro/*) pr=1; checkpoint '.retro.commit and (.retro.number == null)' ;;
+            chore/release-*) pr=2; checkpoint '.version and (.retro.number == 1) and .release.commit' ;;
             *) exit 3 ;;
         esac
+        [ ! -e "$FIXTURE_ROOT/pr-$pr.md" ]
+        printf '%s\n' "$6" > "$FIXTURE_ROOT/branch-$pr"
+        printf '%s\n' "$8" > "$FIXTURE_ROOT/title-$pr"
+        git -C "$bare" rev-parse "refs/heads/$6" > "$FIXTURE_ROOT/head-$pr"
         cat > "$FIXTURE_ROOT/pr-$pr.md"
+        [ "$RETRO_CASE:$pr" != "pr-created:1" ] || exit 1
         echo "https://example.invalid/pull/$pr"
         ;;
     merge)
         [ "$4 $5 $6" = "--auto --rebase --match-head-commit" ]
         pr=${3##*/}
+        case "$pr" in
+            1) checkpoint '.retro.number == 1' ;;
+            2) checkpoint '.release.number == 2 and .version and (.tag_pushed | not)' ;;
+        esac
         [ -f "$FIXTURE_ROOT/scanned-$pr" ]
-        branch=$(cat "$FIXTURE_ROOT/pr-branch")
+        branch=$(cat "$FIXTURE_ROOT/branch-$pr")
         original=$(git -C "$bare" rev-parse "refs/heads/$branch")
         [ "$original" = "$7" ]
         printf '%s\n' "$pr" >> "$FIXTURE_ROOT/auto-merges"
         tree=$(git -C "$bare" rev-parse "$original^{tree}")
         main=$(git -C "$bare" rev-parse refs/heads/main)
         author="Fixture Rebase"
-        merged=$(GIT_COMMITTER_NAME="$author" git -C "$bare" commit-tree "$tree" -p "$main" -m "$(cat "$FIXTURE_ROOT/pr-title")")
+        merged=$(GIT_COMMITTER_NAME="$author" git -C "$bare" commit-tree "$tree" -p "$main" -m "$(cat "$FIXTURE_ROOT/title-$pr")")
         git -C "$bare" update-ref refs/heads/main "$merged" "$main"
         git -C "$bare" update-ref -d "refs/heads/$branch"
         printf '%s\n' "$merged" > "$FIXTURE_ROOT/merged-$pr"
+        [ "$RETRO_CASE:$pr" != "retro-merged:1" ] || exit 1
+        [ "$RETRO_CASE:$pr" != "release-merged:2" ] || exit 1
         ;;
     view)
         pr=${3##*/}
         case "$5" in
+            url,state,title,baseRefName,headRefName,headRefOid,mergeCommit,autoMergeRequest)
+                merged=$(cat "$FIXTURE_ROOT/merged-$pr" 2>/dev/null || true)
+                jq -nc --arg url "https://example.invalid/pull/$pr" --arg merged "$merged" \
+                    --arg title "$(cat "$FIXTURE_ROOT/title-$pr")" --arg branch "$(cat "$FIXTURE_ROOT/branch-$pr")" \
+                    --arg head "$(cat "$FIXTURE_ROOT/head-$pr")" '
+                    {url:$url,title:$title,baseRefName:"main",headRefName:$branch,headRefOid:$head,
+                     state:(if $merged == "" then "OPEN" else "MERGED" end),
+                     mergeCommit:{oid:$merged},autoMergeRequest:null}'
+                ;;
             state,headRefOid,mergeStateStatus,statusCheckRollup)
                 if [ "$RETRO_CASE" = scan-failure ] || { [ "$pr" = 2 ] && [ "$RETRO_CASE" = release-failure ]; }; then
                     echo FAILED
                 else
                     : > "$FIXTURE_ROOT/scanned-$pr"
-                    if [ "$RETRO_CASE" = base-change ]; then
+                    if [ "$RETRO_CASE" = base-change ] && [ ! -e "$FIXTURE_ROOT/advanced" ]; then
                         main=$(git -C "$bare" rev-parse refs/heads/main)
                         tree=$(git -C "$bare" rev-parse "$main^{tree}")
                         advanced=$(git -C "$bare" commit-tree "$tree" -p "$main" -m "Concurrent main commit")
                         git -C "$bare" update-ref refs/heads/main "$advanced" "$main"
+                        : > "$FIXTURE_ROOT/advanced"
                     fi
-                    branch=$(cat "$FIXTURE_ROOT/pr-branch")
-                    head=$(git -C "$bare" rev-parse "refs/heads/$branch")
+                    head=$(cat "$FIXTURE_ROOT/head-$pr")
                     jq -nr --arg head "$head" '
                       {state:"OPEN",headRefOid:$head,statusCheckRollup:[
                         {name:"secrets",conclusion:"SUCCESS",status:"COMPLETED"},
@@ -80,7 +110,6 @@ case "$2" in
                 fi
                 ;;
             state,mergeStateStatus,statusCheckRollup) [ -f "$FIXTURE_ROOT/merged-$pr" ] && echo MERGED ;;
-            mergeCommit) cat "$FIXTURE_ROOT/merged-$pr" ;;
             *) exit 2 ;;
         esac
         ;;

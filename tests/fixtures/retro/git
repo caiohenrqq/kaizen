@@ -10,4 +10,7 @@ if [ "${RETRO_CASE:-}" = tag-failure ] && [ "$1" = push ]; then
         esac
     done
 fi
+if [ "${RETRO_CASE:-}" = pull-failure ] && [ "$1" = pull ]; then
+    exit 1
+fi
 exec "$FIXTURE_GIT" "$@"
