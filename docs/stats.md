@@ -16,8 +16,6 @@ The hook records session end even when usage is unavailable. It streams Claude t
 
 The Baseline row uses the last batch of `kind: "baseline"` rows in `evals.jsonl` in each UTC ISO week. It shows passed items divided by item attempts in valid runs, plus mean tokens and mean USD cost per scenario attempt. Total tokens add input and output and include cached input once. A batch stopped by the budget covers the scenarios it attempted. The pass rate is unavailable when every attempt was invalid. Weeks without a batch omit the text row. Compare and gate usage still appears in the eval harness groups. See [the weekly benchmark](evals.md#weekly-baseline).
 
-The Votes section shows up and down counts by rule for each week with owner votes. Each vote is a separate local event with `signal: "vote"`, a `rule_id`, and a `value` of `1` or `-1`. Votes have no snippets and count only toward vote totals.
-
 For GitHub counts, sign in with `gh` and set `repos = ["owner/name", ...]` in your local `$XDG_CONFIG_HOME/kaizen/config.toml` (default `~/.config/kaizen/config.toml`). Keep the config outside the checkout. Without the file, stats prints a hint to stderr and reports local friction. An empty array also disables GitHub counts.
 
 PR outcomes go in the week of merge or closure. The rework proxy counts Conventional `fix` commits (including scoped and breaking variants) and Git `fixup!` commits on each merged PR. For a PR with a Conventional `fix` title, subtract one for the original fix, with a minimum of zero. Commit subjects make the proxy cheap to compute alongside CI data, though it can miss follow-up changes with other subjects. CI counts a PR once if a PR commit or a head from its force-push history has a failed or errored status, a failed check or a timeout. A startup failure comes from workflow or Actions policy setup, so it does not count. This includes failed check runs GitHub retains after a rerun. Default-branch commits with Git's `Revert ` prefix or the Conventional Commit type `revert` count in their UTC committer week. One GraphQL query fetches both PR and default-branch data per repository when they fit on the first page.
@@ -30,11 +28,11 @@ From the kaizen checkout root, stats reads `retro/ledger.tsv` if present. Use UT
 date	hash	verdict	rule_id	summary
 ```
 
-Use the event's UTC date (`YYYY-MM-DD`), a stable hash of the event, its verdict, a shared rule ID or an empty field, and a deterministic one-line summary. Keep tabs and newlines out of fields. Stats counts one event per tagged evidence row in that event's week. Trial verdict and `eval_worse` rows use the retro's UTC date and do not contribute to friction. Retro joins covered rows to the local event log by hash to count failure loops and qualified classifier corrections. This keeps the original event timestamps available for the two 14-day windows on either side of the merge. The judge scales the baseline count to the number of sessions in the after window and reverts if the increase is at least two. A nonzero net owner vote in that window takes precedence. Kaizen keeps project-specific rows in the local state directory. Write each event once. If the public ledger is absent, stats omits the rule counts.
+Use the event's UTC date (`YYYY-MM-DD`), a stable hash of the event, its verdict, a shared rule ID or an empty field, and a deterministic one-line summary. Keep tabs and newlines out of fields. Stats counts one event per tagged evidence row in that event's week. Trial verdict and `eval_worse` rows use the retro's UTC date and do not contribute to friction. Retro joins covered rows to the local event log by hash to count failure loops and qualified classifier corrections. This keeps the original event timestamps available for the two 14-day windows on either side of the merge. The judge scales the baseline count to the number of sessions in the after window and reverts if the increase is at least two. Kaizen keeps project-specific rows in the local state directory. Write each event once. If the public ledger is absent, stats omits the rule counts.
 
-## JSON schema version 3
+## JSON schema version 4
 
-`--json` writes one object with integer `schema_version: 3` and an ordered `weeks` array. Version 3 adds token counts. A weekly object has these fields.
+`--json` writes one object with integer `schema_version: 4` and an ordered `weeks` array. A weekly object has these fields.
 
 | Field | Value |
 | --- | --- |
@@ -46,7 +44,6 @@ Use the event's UTC date (`YYYY-MM-DD`), a stable hash of the event, its verdict
 | `rule_counts` | Map from rule ID to integer count. Omitted when the ledger is absent |
 | `baseline` | Object with numeric `pass_rate`, `mean_tokens`, and `mean_cost_usd`. The pass rate is a fraction from 0 to 1 or null. Omitted when the week has no batch |
 | `signal_quality` | Integer `hook_corrections`, `mined_corrections`, `overlap`, and `memory_misses`, plus `hook_corrections_per_10`, `mined_corrections_per_10`, and `memory_misses_per_10`. Rates use direct session starts and are null with zero starts. Omitted until the weekly retro saves counts |
-| `votes` | Map from rule ID to an object with integer `up` and `down` counts. Empty when the week has no owner votes |
 | `friction_per_10_sessions` | Numeric rate or null when there are zero session starts. Uses the local components when GitHub counts are disabled |
 
 Each counts object has integer `sessions`, `corrections`, `failure_loops` and `compactions`. A counts object with classifier events also has `classifier_corrections`. Its `per_10_sessions` object has `corrections`, `failure_loops` and `compactions` as numbers, or null for each rate when the group has zero sessions. GitHub's rework rate is null when the week has zero merged PRs. JSON rates retain full precision, and the table rounds rates to one decimal place.

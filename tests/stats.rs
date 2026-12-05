@@ -132,7 +132,7 @@ fn reports_weekly_schema_with_missing_sources_and_zero_sessions() {
     assert_eq!(hint.lines().count(), 1);
     assert!(hint.contains("config.toml"));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["schema_version"], 3);
+    assert_eq!(report["schema_version"], 4);
     let weeks = report["weeks"].as_array().unwrap();
     assert_eq!(weeks.len(), 4);
     assert_eq!(
@@ -143,7 +143,7 @@ fn reports_weekly_schema_with_missing_sources_and_zero_sessions() {
                 "sessions": 0, "corrections": 0, "failure_loops": 0, "compactions": 0,
                 "per_10_sessions": {"corrections": null, "failure_loops": null, "compactions": null},
             },
-            "by_harness": {}, "by_repository": {}, "github": null, "votes": {},
+            "by_harness": {}, "by_repository": {}, "github": null,
             "friction_per_10_sessions": null,
         })
     );
@@ -213,58 +213,36 @@ fn reports_delegated_codex_separately_from_owner_totals() {
 }
 
 #[test]
-fn counts_owner_votes_per_rule_and_week_in_json_and_table() {
+fn ignores_legacy_vote_events_in_json_and_text() {
     let fixture = Fixture::new();
-    let mut events = fs::File::create(fixture.root.join("state/kaizen/events.jsonl")).unwrap();
-    for (weeks_ago, rule, value, delegated) in [
-        (0, "DOC-002", 1, false),
-        (0, "DOC-002", 1, false),
-        (0, "DOC-002", -1, false),
-        (0, "DOC-002", -1, true),
-        (0, "CODE-001", -1, false),
-        (1, "DOC-002", -1, false),
-        (3, "DOC-002", 1, false),
-    ] {
-        let event = json!({
-            "timestamp": (fixture.monday - weeks_ago * SECONDS_PER_WEEK) * 1000,
+    fixture.with_events();
+    let reports = |fixture: &Fixture| {
+        [["--json"].as_slice(), &[]].map(|args| {
+            let output = fixture.run(args);
+            assert!(output.status.success(), "{:?}", output.stderr);
+            output.stdout
+        })
+    };
+    let expected = reports(&fixture);
+    let mut events = fs::OpenOptions::new()
+        .append(true)
+        .open(fixture.root.join("state/kaizen/events.jsonl"))
+        .unwrap();
+    for event in [
+        json!({
+            "timestamp": fixture.monday * 1000,
             "harness": "codex",
             "repo": "sample-repo",
-            "delegated": delegated,
             "signal": "vote",
-            "rule_id": rule,
-            "value": value,
-        });
+            "rule_id": "DOC-002",
+            "value": 1,
+        }),
+        json!({"signal": "vote"}),
+    ] {
         writeln!(events, "{event}").unwrap();
     }
 
-    let output = fixture.run(&["--json", "--weeks", "2"]);
-    assert!(output.status.success());
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let weeks = report["weeks"].as_array().unwrap();
-    assert_eq!(weeks[0]["votes"], json!({"DOC-002": {"up": 0, "down": 1}}));
-    assert_eq!(
-        weeks[1]["votes"],
-        json!({"CODE-001": {"up": 0, "down": 1}, "DOC-002": {"up": 2, "down": 1}})
-    );
-    assert_eq!(weeks[1]["by_harness"], json!({}));
-    assert_eq!(weeks[1]["by_repository"], json!({}));
-
-    let output = fixture.run(&["--weeks", "1"]);
-    assert!(output.status.success());
-    let table = String::from_utf8(output.stdout).unwrap();
-    let rows: Vec<_> = table.lines().rev().take(3).collect();
-    assert_eq!(
-        rows[2].split_whitespace().collect::<Vec<_>>(),
-        ["Votes", "Up", "Down"]
-    );
-    assert_eq!(
-        rows[1].split_whitespace().collect::<Vec<_>>(),
-        ["CODE-001", "0", "1"]
-    );
-    assert_eq!(
-        rows[0].split_whitespace().collect::<Vec<_>>(),
-        ["DOC-002", "2", "1"]
-    );
+    assert_eq!(reports(&fixture), expected);
 }
 
 #[test]

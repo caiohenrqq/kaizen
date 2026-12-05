@@ -803,12 +803,6 @@ fn editor_input(
     operations: &Operations,
 ) -> Result<Value, String> {
     let evidence = input.evidence;
-    let votes: Vec<_> = evidence.trend["weeks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|week| json!({"week": week["week"], "votes": week["votes"]}))
-        .collect();
     let key = |entry: &model::Classification| {
         evidence
             .public_text(&entry.summary, 120)
@@ -846,7 +840,7 @@ fn editor_input(
     Ok(json!({
         "new_lessons": lessons, "mined": input.mined, "project_lessons": project_lessons,
         "verdicts": input.judges.iter().map(rules::Judgment::json).collect::<Vec<_>>(),
-        "due": input.due, "today": date::iso_date(input.today), "weekly_votes": votes, "skills": skills,
+        "due": input.due, "today": date::iso_date(input.today), "skills": skills,
         "operation_grades": operations.grades, "rejected_operations": operations.rejected()
     }))
 }

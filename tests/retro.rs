@@ -223,11 +223,6 @@ impl Fixture {
         format!("{day}\t{}\t{verdict}\t{rule}\t{verdict}\n", hash.trim())
     }
 
-    fn vote(&self, age: u64, offset: u64, rule: &str, value: i32) {
-        let timestamp = (unix_time_ms() / 86_400_000 - age) * 86_400_000 + offset;
-        self.log(&json!({"signal":"vote", "timestamp":timestamp, "rule_id":rule, "value":value}));
-    }
-
     fn evidence(&self) {
         self.log_event(0, 1, "correction", "sample");
         self.log_event(0, 2, "correction", "sample");
@@ -731,7 +726,7 @@ fn only_moves_or_deletes_rules_through_probation() {
 }
 
 #[test]
-fn judges_old_trials_using_fixed_windows_and_restores_previous_rules() {
+fn judges_trials_using_fixed_friction_windows_and_ignores_legacy_votes() {
     let f = Fixture::new();
     let before = format!("{INITIAL}- CODE-003 | active | 2099-01-01 | Keep the old check.\n");
     // Both trial changes must have a preceding version in the default branch history.
@@ -768,6 +763,13 @@ fn judges_old_trials_using_fixed_windows_and_restores_previous_rules() {
     }
     f.write(LEDGER, &ledger);
     f.commit("Record tagged friction", &days_ago(0));
+    f.log(&json!({
+        "signal": "vote",
+        "timestamp": (unix_time_ms() / 86_400_000 - 14) * 86_400_000,
+        "rule_id": "CODE-002",
+        "value": -1,
+    }));
+    f.log(&json!({"signal": "vote"}));
     let output = success(f.retro("judge", &["--dry-run"]));
     assert!(output.contains("+- CODE-002 | active | 2099-01-01 | Use the better helper."));
     assert!(output.contains("+- CODE-003 | active | 2099-01-01 | Keep the old check."));
@@ -780,36 +782,12 @@ fn judges_old_trials_using_fixed_windows_and_restores_previous_rules() {
 }
 
 #[test]
-fn owner_votes_override_friction_and_use_the_merge_timestamp() {
-    let f = Fixture::new();
-    f.write(
-        RULES,
-        &format!(
-            "{}- CODE-003 | trial | 2099-01-01 | Keep the extra check.\n",
-            INITIAL.replace("CODE-002 | active", "CODE-002 | trial")
-        ),
-    );
-    f.commit("Start trials at noon", &days_ago(15));
-    f.vote(15, 43_199_999, "CODE-002", 1);
-    f.vote(15, 43_200_000, "CODE-002", -1);
-    f.vote(15, 43_200_001, "CODE-003", 1);
-    let output = success(f.retro("judge", &["--dry-run"]));
-    assert!(output.contains("\treverted\tCODE-002\t"));
-    assert!(output.contains("\tkept\tCODE-003\t"));
-    assert!(!output.contains("not_enough_data"));
-    f.assert_no_publish();
-}
-
-#[test]
-fn sends_vote_counts_and_local_skill_metadata_to_the_editor() {
+fn sends_local_skill_metadata_to_the_editor() {
     let f = Fixture::new();
     f.write("skills/example/SKILL.md", EXAMPLE_SKILL);
     f.commit("Seed example skill", &days_ago(0));
     f.evidence();
-    f.vote(0, 3, "CODE-002", 1);
-    f.vote(0, 4, "CODE-002", -1);
-    f.vote(0, 5, "CODE-002", -1);
-    let output = success(f.retro("editor-votes", &["--dry-run"]));
+    let output = success(f.retro("editor-skills", &["--dry-run"]));
     assert!(output.contains("2 shared events"));
     assert_eq!(
         fs::read_to_string(f.root.join("models")).unwrap(),

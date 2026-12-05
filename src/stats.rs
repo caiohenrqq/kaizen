@@ -1,7 +1,7 @@
 mod github;
 
 use crate::{
-    check, corrections, date,
+    corrections, date,
     eval::{EvalRow, latest_baselines, qualified_corrections},
     ledger, local,
 };
@@ -150,45 +150,8 @@ struct Week {
     by_repository: BTreeMap<String, Counts>,
     github: github::Counts,
     rule_counts: BTreeMap<String, u32>,
-    votes: BTreeMap<String, VoteCounts>,
     baseline: Vec<EvalRow>,
     signal_quality: Option<SignalQuality>,
-}
-
-#[derive(Default)]
-struct VoteCounts {
-    up: u32,
-    down: u32,
-}
-
-impl Week {
-    fn count_vote(&mut self, event: &Value) -> Result<(), String> {
-        let Some((rule, value)) = owner_vote(event)? else {
-            return Ok(());
-        };
-        let counts = self.votes.entry(rule.into()).or_default();
-        if value > 0 {
-            counts.up += 1;
-        } else {
-            counts.down += 1;
-        }
-        Ok(())
-    }
-}
-
-pub(crate) fn owner_vote(event: &Value) -> Result<Option<(&str, i64)>, String> {
-    if event["delegated"] == true {
-        return Ok(None);
-    }
-    let rule = event["rule_id"]
-        .as_str()
-        .filter(|id| check::valid_id(id))
-        .ok_or("invalid vote rule ID")?;
-    let value = event["value"]
-        .as_i64()
-        .filter(|value| matches!(value, -1 | 1))
-        .ok_or("invalid vote value")?;
-    Ok(Some((rule, value)))
 }
 
 struct Report {
@@ -241,20 +204,12 @@ impl Report {
                         .map(|(name, counts)| (name.clone(), counts.json()))
                         .collect::<serde_json::Map<_, _>>()
                 };
-                let votes: serde_json::Map<_, _> = week
-                    .votes
-                    .iter()
-                    .map(|(rule, counts)| {
-                        (rule.clone(), json!({"up": counts.up, "down": counts.down}))
-                    })
-                    .collect();
                 let mut value = json!({
                     "week": week.name,
                     "local": week.local.json(),
                     "by_harness": grouped(&week.by_harness),
                     "by_repository": grouped(&week.by_repository),
                     "github": self.has_github.then(|| week.github.json()),
-                    "votes": votes,
                     "friction_per_10_sessions": ratio(10.0 * (
                         f64::from(week.local.failure_loops)
                         + f64::from(if self.qualified_corrections { week.local.classifier_corrections } else { 0 })
@@ -273,7 +228,7 @@ impl Report {
                 value
             })
             .collect();
-        json!({"schema_version": 3, "weeks": weeks})
+        json!({"schema_version": 4, "weeks": weeks})
     }
 }
 
@@ -386,11 +341,11 @@ pub(crate) fn repos() -> Result<BTreeSet<(String, String)>, String> {
 
 fn count_event(report: &mut Report, event: &Value) -> Result<(), String> {
     let signal = match event["signal"].as_str().ok_or("missing event signal")? {
-        "session_start" => Some(Signal::SessionStart),
-        "correction" if corrections::is_classifier(event) => Some(Signal::ClassifierCorrection),
-        "correction" => Some(Signal::Correction),
-        "failure_loop" => Some(Signal::FailureLoop),
-        "compaction" => Some(Signal::Compaction),
+        "session_start" => Signal::SessionStart,
+        "correction" if corrections::is_classifier(event) => Signal::ClassifierCorrection,
+        "correction" => Signal::Correction,
+        "failure_loop" => Signal::FailureLoop,
+        "compaction" => Signal::Compaction,
         "session_end" | "session_usage" => {
             let Ok(tokens) = local::Tokens::deserialize(&event["tokens"]) else {
                 return Ok(());
@@ -403,18 +358,14 @@ fn count_event(report: &mut Report, event: &Value) -> Result<(), String> {
                     .advance(tokens),
                 _ => tokens,
             };
-            Some(Signal::Usage(tokens))
+            Signal::Usage(tokens)
         }
-        "vote" => None,
         _ => return Ok(()),
     };
     let timestamp = event["timestamp"]
         .as_u64()
         .ok_or("invalid event timestamp")?;
     if let Some(week) = report.week_mut(date::day_from_millis(timestamp)) {
-        let Some(signal) = signal else {
-            return week.count_vote(event);
-        };
         let harness = event["harness"].as_str().ok_or("invalid event harness")?;
         let repository = match &event["repo"] {
             Value::Null => "",
@@ -548,16 +499,6 @@ fn print_table(report: &Value) {
         if let Some(counts) = week["rule_counts"].as_object() {
             for (rule, count) in counts {
                 println!("  {rule}  {count}");
-            }
-        }
-        if let Some(votes) = week["votes"].as_object().filter(|votes| !votes.is_empty()) {
-            println!("  {:<12} {:>4} {:>4}", "Votes", "Up", "Down");
-            for (rule, counts) in votes {
-                println!(
-                    "  {rule:<12} {:>4} {:>4}",
-                    display_count(&counts["up"]),
-                    display_count(&counts["down"])
-                );
             }
         }
     }

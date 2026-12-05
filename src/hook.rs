@@ -1,4 +1,4 @@
-use crate::{check, local, scrub, transcript};
+use crate::{local, scrub, transcript};
 use serde_json::{Value, json};
 use std::fs::{self, File, OpenOptions};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -45,7 +45,6 @@ impl Harness {
 
 enum Signal<'a> {
     Correction(String),
-    Vote { rule_id: &'a str, value: i8 },
     Failure(&'a str),
     Reset,
     Compaction,
@@ -91,63 +90,49 @@ fn capture(selector: &str, stdin: impl Read) -> Option<()> {
             }
             Harness::Codex => std::env::var_os("CLAUDECODE").is_some(),
         };
-    let mut signals = if event == "UserPromptSubmit" && !delegated {
-        prompt_signals(data["prompt"].as_str().unwrap_or_default())
+    let signal = if event == "UserPromptSubmit" && !delegated {
+        prompt_signal(data["prompt"].as_str().unwrap_or_default())
     } else {
-        Vec::new()
+        event_signal(event, &data)
     };
-    let signal = event_signal(event, &data);
     let dir = local::state_dir()?;
     // Avoid creating local state on a normal prompt.
-    if signal.is_some() || !signals.is_empty() {
+    if signal.is_some() {
         local::create_state(&dir).ok()?;
     }
     let now = SystemTime::now();
-    signals.extend(update_streak(&dir, now, harness, session, signal).ok()?);
-    if signals.is_empty() {
-        return None;
-    }
+    let signal = update_streak(&dir, now, harness, session, signal).ok()??;
     let tokens = (event == "SessionEnd")
         .then(|| session_tokens(harness, &data, session, now))
         .flatten();
 
-    let common = event_fields(now, harness, event, session, cwd)?;
-    let log = local::lock_event_log(&dir).ok()?;
-    let mut line = Vec::new();
-    for signal in signals {
-        let mut record = common.clone();
-        let name = match signal {
-            Signal::Correction(snippet) => {
-                record["snippet"] = json!(snippet);
-                record["source"] = json!("hook");
-                "correction"
-            }
-            Signal::Vote { rule_id, value } => {
-                record["rule_id"] = json!(rule_id);
-                record["value"] = json!(value);
-                "vote"
-            }
-            Signal::Failure(_) => "failure_loop",
-            Signal::Compaction => "compaction",
-            Signal::Start => "session_start",
-            Signal::End => {
-                if !delegated {
-                    record["cwd"] = json!(cwd);
-                }
-                if let Some(tokens) = tokens {
-                    record["tokens"] = json!(tokens);
-                }
-                "session_end"
-            }
-            Signal::Reset => continue,
-        };
-        record["signal"] = json!(name);
-        if delegated {
-            record["delegated"] = json!(true);
+    let mut record = event_fields(now, harness, event, session, cwd)?;
+    let name = match signal {
+        Signal::Correction(snippet) => {
+            record["snippet"] = json!(snippet);
+            record["source"] = json!("hook");
+            "correction"
         }
-        local::append_event(&log, &record, &mut line).ok()?;
+        Signal::Failure(_) => "failure_loop",
+        Signal::Compaction => "compaction",
+        Signal::Start => "session_start",
+        Signal::End => {
+            if !delegated {
+                record["cwd"] = json!(cwd);
+            }
+            if let Some(tokens) = tokens {
+                record["tokens"] = json!(tokens);
+            }
+            "session_end"
+        }
+        Signal::Reset => return None,
+    };
+    record["signal"] = json!(name);
+    if delegated {
+        record["delegated"] = json!(true);
     }
-    Some(())
+    let log = local::lock_event_log(&dir).ok()?;
+    local::append_event(&log, &record, &mut Vec::new()).ok()
 }
 
 fn nested_claude(procfs: &Path, mut pid: u32) -> bool {
@@ -281,26 +266,13 @@ fn bounded_read(input: impl Read) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn prompt_signals(prompt: &str) -> Vec<Signal<'_>> {
-    let mut signals: Vec<_> = prompt.split_whitespace().filter_map(vote).collect();
-    if is_correction(prompt)
-        && let Some(snippet) = scrub::scrub(prompt)
-    {
-        signals.push(Signal::Correction(snippet.chars().take(200).collect()));
+fn prompt_signal(prompt: &str) -> Option<Signal<'_>> {
+    if !is_correction(prompt) {
+        return None;
     }
-    signals
-}
-
-fn vote(token: &str) -> Option<Signal<'_>> {
-    let value = match token.as_bytes().first()? {
-        b'+' => 1,
-        b'-' => -1,
-        _ => return None,
-    };
-    let rule_id = token[1..]
-        .split(|ch: char| !ch.is_alphanumeric() && ch != '-' && ch != '_')
-        .next()?;
-    check::valid_id(rule_id).then_some(Signal::Vote { rule_id, value })
+    Some(Signal::Correction(
+        scrub::scrub(prompt)?.chars().take(200).collect(),
+    ))
 }
 
 fn event_signal<'a>(event: &str, data: &'a Value) -> Option<Signal<'a>> {
