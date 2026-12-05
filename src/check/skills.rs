@@ -1,5 +1,5 @@
 use crate::install::{MANIFEST, SKILLS, local_skills, manifest_pins, pin_name};
-use std::{fs, path::Path};
+use std::{fs, path::Path, str::Lines};
 
 pub(crate) fn run() -> Result<(), String> {
     let manifest = Path::new(MANIFEST);
@@ -19,11 +19,23 @@ pub(crate) fn run() -> Result<(), String> {
     Ok(())
 }
 
-fn read(path: &Path) -> Result<String, String> {
+pub(crate) fn read(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 fn validate(contents: &str, directory: &str, pins: &[&str]) -> Result<(), String> {
+    let (name, description, body) = frontmatter(contents)?;
+    if name != directory {
+        return Err(format!("name must match skill directory {directory}"));
+    }
+    if pins.contains(&name) {
+        return Err(format!("name {name} is also pinned in {MANIFEST}"));
+    }
+    limit("description", description.split_whitespace().count(), 40)?;
+    limit("body", body.flat_map(str::split_whitespace).count(), 400)
+}
+
+pub(crate) fn frontmatter(contents: &str) -> Result<(&str, &str, Lines<'_>), String> {
     let mut lines = contents.lines();
     if lines.next() != Some("---") {
         return Err("missing opening frontmatter delimiter".into());
@@ -52,15 +64,8 @@ fn validate(contents: &str, directory: &str, pins: &[&str]) -> Result<(), String
         }
     }
     let name = name.ok_or("missing name")?;
-    if name != directory {
-        return Err(format!("name must match skill directory {directory}"));
-    }
-    if pins.contains(&name) {
-        return Err(format!("name {name} is also pinned in {MANIFEST}"));
-    }
     let description = description.ok_or("missing description")?;
-    limit("description", description.split_whitespace().count(), 40)?;
-    limit("body", lines.flat_map(str::split_whitespace).count(), 400)
+    Ok((name, description, lines))
 }
 
 fn scalar(value: &str) -> Option<&str> {

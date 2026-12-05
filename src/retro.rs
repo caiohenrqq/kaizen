@@ -6,7 +6,7 @@ mod publish;
 mod rules;
 mod upstream;
 
-use crate::{check::RULES, date, git, ledger, local};
+use crate::{check, check::RULES, date, git, install, ledger, local};
 use evidence::Evidence;
 use publish::{Checkout, git_at};
 use rules::{Edit, PROBATION, Rules};
@@ -287,7 +287,7 @@ fn plan(
         &rules,
         &judges,
         classified.is_empty() && mined.is_empty() && due.is_empty(),
-        &editor_input(&due, &judges, &lessons, &mined, today, &evidence),
+        || editor_input(cwd, &due, &judges, &lessons, &mined, today, &evidence),
     )?;
     let lesson_hashes = lessons
         .iter()
@@ -409,7 +409,7 @@ fn propose(
     rules: &Rules,
     judges: &[rules::Judgment],
     no_new_work: bool,
-    input: &Value,
+    input: impl FnOnce() -> Result<Value, String>,
 ) -> Result<Vec<model::Proposal>, String> {
     if no_new_work
         && judges
@@ -422,18 +422,19 @@ fn propose(
         cwd,
         editor,
         &format!("{}\n## Probation\n{}", rules.shared, rules.probation),
-        input,
+        &input()?,
     )
 }
 
 fn editor_input(
+    cwd: &Path,
     due: &[String],
     judges: &[rules::Judgment],
     lessons: &[&model::Classification],
     mined: &[mining::Combined],
     today: u64,
     evidence: &Evidence,
-) -> Value {
+) -> Result<Value, String> {
     let votes: Vec<_> = evidence.trend["weeks"]
         .as_array()
         .into_iter()
@@ -444,11 +445,22 @@ fn editor_input(
         let event = &evidence.events[&entry.hash];
         json!({"hash": entry.hash, "rule_id": entry.rule_id, "signal": event.signal, "snippet": event.snippet})
     }).collect();
-    json!({
+    let dir = cwd.join(install::SKILLS);
+    let mut names = install::local_skills(&dir)?;
+    names.sort();
+    let mut skills = Vec::with_capacity(names.len());
+    for directory in names {
+        let path = dir.join(directory).join("SKILL.md");
+        let contents = check::skills::read(&path)?;
+        let (name, description, _) = check::skills::frontmatter(&contents)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        skills.push(json!({"name": name, "description": description}));
+    }
+    Ok(json!({
         "new_lessons": lessons, "mined": mined,
         "verdicts": judges.iter().map(rules::Judgment::json).collect::<Vec<_>>(),
-        "due": due, "today": date::iso_date(today), "weekly_votes": votes
-    })
+        "due": due, "today": date::iso_date(today), "weekly_votes": votes, "skills": skills
+    }))
 }
 
 fn classify(

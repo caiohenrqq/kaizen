@@ -8,7 +8,7 @@ case "$(readlink "$rules")" in
     */.kaizen-*/base.md) arm=base ;;
     *) exit 2 ;;
 esac
-test "$(cat "$HOME/.agents/skills/example/SKILL.md")" = "current skill"
+cmp "$HOME/.agents/skills/example/SKILL.md" "$bin/../checkout/skills/example/SKILL.md"
 if grep -q 'CODE-003' "$bin/../checkout/rules/AGENTS.md"; then exit 2; fi
 if find "$bin/../state/kaizen" -path '*/worktree-*/rules/AGENTS.md' -exec grep -l 'CODE-003' {} + | grep -q .; then
     exit 2
