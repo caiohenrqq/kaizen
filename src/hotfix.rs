@@ -83,7 +83,12 @@ fn submit(id: &str, evidence: &str) -> Result<(), String> {
     ensure_edit_unchanged(&head, &original)?;
     let timestamp = crate::date::since_epoch()?.as_millis();
     let branch = format!("fix/hotfix-{}-{timestamp:x}", id.to_ascii_lowercase());
-    let title = format!("fix(rules): update {id}");
+    let action = match (rule(&fresh, id), rule(&updated, id)) {
+        (None, _) => "add",
+        (_, None) => "remove",
+        _ => "update",
+    };
+    let title = format!("fix(rules): {action} {id}");
     if title.len() > 72 {
         return Err(format!("{id} is too long for a hotfix commit title"));
     }
@@ -210,8 +215,26 @@ fn commit_hotfix(
 }
 
 fn reconcile(id: &str, previous: &str, original: &str, fresh: &str) -> Result<String, String> {
-    let edit = rule(original, id).ok_or_else(|| format!("no added or changed rule {id}"))?;
     let old = rule(previous, id);
+    let current = rule(fresh, id);
+    let conflict =
+        || format!("{id} changed on the default branch. Reapply the edit to the latest rules.");
+    let only_rule = || format!("edit only the rule {id} before running hotfix");
+    let Some(edit) = rule(original, id) else {
+        let old = old.ok_or_else(|| format!("no added, changed or removed rule {id}"))?;
+        if original != format!("{}{}", old.before, old.after) {
+            return Err(only_rule());
+        }
+        return match current {
+            None => Ok(fresh.to_owned()),
+            Some(current)
+                if old.line == current.line && section(old.before) == section(current.before) =>
+            {
+                Ok(format!("{}{}", current.before, current.after))
+            }
+            _ => Err(conflict()),
+        };
+    };
     let only_rule_changed = match &old {
         Some(old) => old.before == edit.before && old.after == edit.after && old.line != edit.line,
         None if edit.after.is_empty() => {
@@ -222,7 +245,7 @@ fn reconcile(id: &str, previous: &str, original: &str, fresh: &str) -> Result<St
         None => previous == format!("{}{}", edit.before, edit.after),
     };
     if !only_rule_changed {
-        return Err(format!("edit only the rule {id} before running hotfix"));
+        return Err(only_rule());
     }
 
     let (prefix, rest) = edit.line.split_once(" | ").ok_or("missing rule status")?;
@@ -238,7 +261,7 @@ fn reconcile(id: &str, previous: &str, original: &str, fresh: &str) -> Result<St
     if previous == fresh {
         return Ok(format!("{}{line}{}", edit.before, edit.after));
     }
-    match (old, rule(fresh, id)) {
+    match (old, current) {
         (_, Some(current)) if current.line == line => Ok(fresh.to_owned()),
         (Some(old), Some(current))
             if old.line == current.line && section(old.before) == section(current.before) =>
@@ -246,9 +269,7 @@ fn reconcile(id: &str, previous: &str, original: &str, fresh: &str) -> Result<St
             Ok(format!("{}{line}{}", current.before, current.after))
         }
         (None, None) => insert_rule(fresh, edit.before, line),
-        _ => Err(format!(
-            "{id} changed on the default branch. Reapply the edit to the latest rules."
-        )),
+        _ => Err(conflict()),
     }
 }
 
@@ -309,7 +330,7 @@ fn create_pr(
         .replace("Describe any breaking changes or write `None`.", "None.")
         .replacen(
             "Closes #",
-            &format!("Start a rule trial.\n\nEvidence\n\n    {evidence}"),
+            &format!("Apply a rule hotfix.\n\nEvidence\n\n    {evidence}"),
             1,
         );
     open_pr(origin, default, branch, title, &body)
