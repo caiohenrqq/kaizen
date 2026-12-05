@@ -429,6 +429,30 @@ fn handles_empty_weeks_and_renews_due_rules_by_default() {
 }
 
 #[test]
+fn renews_due_rules_at_the_editors_validated_date() {
+    let f = Fixture::new();
+    let due = date_at(14);
+    f.write(
+        RULES,
+        &INITIAL.replace("2099-01-01 | Use", &format!("{due} | Use")),
+    );
+    f.commit("Schedule a review", &days_ago(0));
+    f.evidence();
+    let output = success(f.retro("renew", &["--dry-run"]));
+    assert!(output.contains("+- CODE-002 | active | 2099-04-01"));
+    assert!(output.contains("Renewed 0 rules by default."));
+    f.assert_no_publish();
+}
+
+#[test]
+fn rejects_private_repo_names_with_dots_in_public_summaries() {
+    let f = Fixture::new();
+    f.log_event(0, 1, "correction", "project.example");
+    failure(f.retro("private-name", &[]), "unredacted summary");
+    f.assert_no_publish();
+}
+
+#[test]
 fn only_moves_or_deletes_rules_through_probation() {
     let f = Fixture::new();
     f.evidence();

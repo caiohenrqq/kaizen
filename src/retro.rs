@@ -198,6 +198,9 @@ fn execute(
         };
     }
     let cwd = &checkout.path;
+    if !git_at(cwd, &["status", "--porcelain", "--untracked-files=all"])?.is_empty() {
+        return Err("the retro worktree has unexpected local changes".into());
+    }
     let plan = plan(cwd, &checkout.base, state, today, week, summary)?;
     summary.upstream = upstream::changes(cwd)?;
     let changes = plan.changes();
@@ -317,7 +320,8 @@ fn plan(
         &mut private_ledger
     };
     append_judgments(judge_ledger, &judges, today)?;
-    rules.validate(cwd, &before.shared)?;
+    let base_rules = git_at(cwd, &["show", &format!("{base}:{RULES}")])?;
+    rules.validate(cwd, &base_rules)?;
     Ok(Plan {
         before,
         rules,
