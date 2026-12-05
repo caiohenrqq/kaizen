@@ -60,9 +60,16 @@ impl Skeleton {
     }
 
     pub(crate) fn render(&self) -> String {
+        self.render_range([1, usize::MAX])
+    }
+
+    pub(crate) fn render_range(&self, [first, last]: [usize; 2]) -> String {
         use std::fmt::Write;
         let mut output = String::new();
-        for line in self.lines() {
+        for line in self
+            .lines()
+            .filter(|line| (first..=last).contains(&line.number))
+        {
             let _ = write!(output, "{} ", line.number);
             match &line.content {
                 Content::Text(text) | Content::Tool(text) => output.push_str(text),

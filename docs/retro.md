@@ -24,6 +24,30 @@ Run `kaizen eval --corrections --runs 2` from the checkout to score the classifi
 
 The weekly summary reports signal quality counts. A weekly run that gathers new evidence appends a `signal_quality` event with the ISO week and counts to `$XDG_STATE_HOME/kaizen/events.jsonl`. Dry runs and daily previews show the counts in their terminal output only.
 
+## Trial verdicts
+
+A trial begins when its rule text first reaches the default branch with trial status. Weekly retros report progress and review one due checkpoint at days 14, 28, and 42. A delayed retro uses the latest due checkpoint and its original cutoff. A completed checkpoint is recorded once. A complete tagged eval showing a hard failure can revert a trial at the next retro without waiting for a checkpoint.
+
+- **Kept** promotes the current wording to active. A tagged eval win with no significant production regression is sufficient. A significant production improvement can also keep the trial.
+- **Reverted** restores the previous rule or removes a newly added trial. A significant production regression overrides an eval win.
+- **Inconclusive** means the available evidence did not support keeping or reverting the trial. At day 42 Kaizen records expiry separately and ends the trial by restoring its previous wording or removing the addition. Expiry carries no finding about effect.
+
+Efficacy asks whether the rule changes the targeted behavior in a controlled A/B eval. A tagged planted check that passes every candidate run and fails every base run, with at least three valid runs per arm and no item regressions, is sufficient evidence for an operational keep of a cheap, reversible rule. A 3/3 versus 0/3 result has a two-sided Fisher p-value of 0.10. It does not establish the effect conclusively. The reverse sweep qualifies as a hard failure. The eval must isolate the tagged rule change, use the same observed model and surrounding configuration on both arms, and match the trial wording and its previous wording.
+
+Effectiveness asks whether the rule helps in production. At each checkpoint Kaizen sends one Sonnet batch per trial with eligible events from both windows and the current rule text. The baseline is the 14 days before the trial started. The after window runs from the start through the checkpoint cutoff. Existing weekly tags remain available for other reports. The denominator counts all matched sessions, including sessions where the rule might never apply. Kaizen also reports the share of matched sessions with any covered friction in each window.
+
+Kaizen compares rates with an exact two-sided Poisson rate-ratio test at alpha 0.05/3 for each of the three looks. Given the total event count, the test uses a binomial distribution for the after count with probability equal to the after share of session exposure. It assumes independent events at a constant rate per unit of exposure within each window. Events can cluster within sessions, so this can make the calculated p-value too optimistic. The session share is descriptive. If there are no comparable sessions, the rate test is unavailable. A qualifying eval can still support a keep if no significant production regression was observed.
+
+## Session and eval evidence
+
+Session hooks locally stamp the harness and version, repository, shared rules commit, and config fingerprint. The fingerprint covers the shared rules, discoverable local skill paths and their `SKILL.md` content, the sampled project instruction files, and memory indexes. When Claude records invoked skill contents in the transcript, the end hook also fingerprints those paths and contents. Claude Code and Codex expose different instruction and memory paths. The hooks sample the files visible at their boundaries. The fingerprint cannot reconstruct server-delivered instructions, plugin context missing from disk, or files loaded on demand outside the sampled paths. [Claude Code instructions and memory](https://code.claude.com/docs/en/memory) · [Codex instructions](https://learn.chatgpt.com/docs/agent-configuration/agents-md) · [Codex skills](https://learn.chatgpt.com/docs/build-skills)
+
+The end hook records the distinct models in the transcript. A config change marks the session mixed. Kaizen excludes mixed sessions, missing stamps, resumed sessions, and sessions that cross a window cutoff. It matches completed sessions on repository, harness and version, model set, observed skill fingerprint when available, and the context fingerprint with the shared rules factored out. Each side must carry the expected shared rules version. When a group has more sessions on one side, Kaizen takes the earliest sessions in that group up to the number available on the other side. It selects sessions without using their friction.
+
+Eval rows record the observed model and configuration fingerprint for each arm. An eval-backed keep becomes stale when the most recently observed model set for its harness changes, when the rule wording changes, or when the evaluated skill files change. A scenario can use optional `skills = ["skill-name"]` tags to scope skill freshness. Kaizen tracks the whole local skill set if no tags are supplied. Stale rules are surfaced in the editor input for reconsideration.
+
+Kaizen keeps the scrubbed lines cited by validated miner findings and their session repository commit in the local `cited-evidence` directory under `$XDG_STATE_HOME/kaizen`. For older unstamped sessions it records the checkout HEAD observed at mining time when available. These files survive the 35-day cleanup of full skeletons. Qualified correction events keep their scrubbed snippets separately under local state so checkpoints can revisit the same evidence.
+
 ## Change ledger
 
 `retro/operations.tsv` tracks retro proposals, hotfixes, and manual PRs. Hotfixes record the rule ID as both the target and the signal in the same commit as the rule edit. To record a manual change, run this from the checkout root and include the ledger edit in a topic branch PR.

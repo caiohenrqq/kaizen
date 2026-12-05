@@ -725,11 +725,20 @@ fn only_moves_or_deletes_rules_through_probation() {
     f.assert_no_publish();
 }
 
+fn rule_stamp(text: &str) -> String {
+    let hash = text
+        .bytes()
+        .chain([255])
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+        });
+    format!("{hash:016x}")
+}
+
 #[test]
-fn judges_trials_using_fixed_friction_windows_and_ignores_legacy_votes() {
+fn checkpoints_retag_both_windows_against_each_current_rule() {
     let f = Fixture::new();
     let before = format!("{INITIAL}- CODE-003 | active | 2099-01-01 | Keep the old check.\n");
-    // Both trial changes must have a preceding version in the default branch history.
     f.write(RULES, &before);
     f.commit("Record the baseline", &days_ago(32));
     let trial = before
@@ -737,47 +746,80 @@ fn judges_trials_using_fixed_friction_windows_and_ignores_legacy_votes() {
         .replace("original helper", "better helper")
         .replace("CODE-003 | active", "CODE-003 | trial")
         .replace("old check", "worse check");
-    f.write(
-        RULES,
-        &format!("{trial}- CODE-004 | trial | 2099-01-01 | Apply the extra check.\n"),
-    );
+    let trial = format!("{trial}- CODE-004 | trial | 2099-01-01 | Apply the extra check.\n");
+    f.write(RULES, &trial);
     f.commit("Start three trials", &days_ago(15));
-    for index in 0..5 {
-        f.log_event(16, index, "session_start", "sample");
-        f.log_event(14, index, "session_start", "sample");
+    let day = 86_400_000;
+    let base = unix_time_ms() / day * day;
+    for (age, rules, tag) in [(16, &before, "before"), (14, &trial, "after")] {
+        for index in 0..12 {
+            let timestamp = base - age * day + index * 100;
+            let id = format!("checkpoint-{age}-{index}");
+            let mut stamp = json!({
+                "session_id": id, "signal": "session_start", "harness": "claude",
+                "timestamp": timestamp, "harness_version": "1.0", "config_hash": "config",
+                "rules_commit": "rules-commit", "rules_hash": rule_stamp(rules), "context_hash": "same",
+                "repo_key": "sample", "repo": "sample"
+            });
+            f.log(&stamp);
+            f.log(&json!({
+                "session_id": id, "signal": "failure_loop", "harness": "claude",
+                "timestamp": timestamp + 1, "repo": "sample", "snippet": tag
+            }));
+            stamp["signal"] = json!("session_end");
+            stamp["start_timestamp"] = json!(timestamp);
+            stamp["timestamp"] = json!(timestamp + 2);
+            stamp["mixed"] = json!(false);
+            stamp["models"] = json!(["example"]);
+            f.log(&stamp);
+        }
     }
-    let mut ledger = HEADER.to_owned();
-    for (age, offset, signal, verdict, rule) in [
-        (16, 0, "failure_loop", "covered", "CODE-002"),
-        (14, 0, "failure_loop", "noise", "CODE-002"),
-        (14, 1, "compaction", "covered", "CODE-002"),
-        (14, 2, "failure_loop", "covered", "CODE-002"),
-        (14, 3, "failure_loop", "covered", "CODE-002"),
-        (15, 0, "failure_loop", "covered", "CODE-002"),
-        (15, 43_200_000, "failure_loop", "covered", "CODE-003"),
-        (14, 4, "failure_loop", "covered", "CODE-003"),
-        (14, 5, "failure_loop", "covered", "CODE-004"),
-        (14, 6, "failure_loop", "covered", "CODE-004"),
-    ] {
-        ledger.push_str(&f.tagged(age, offset, signal, verdict, rule));
-    }
-    f.write(LEDGER, &ledger);
-    f.commit("Record tagged friction", &days_ago(0));
-    f.log(&json!({
-        "signal": "vote",
-        "timestamp": (unix_time_ms() / 86_400_000 - 14) * 86_400_000,
-        "rule_id": "CODE-002",
-        "value": -1,
-    }));
-    f.log(&json!({"signal": "vote"}));
+    let tagged = f.tagged(16, 9000, "failure_loop", "covered", "CODE-004");
+    f.write(LEDGER, &format!("{HEADER}{tagged}"));
+    f.commit("Record earlier weekly tag", &days_ago(0));
     let output = success(f.retro("judge", &["--dry-run"]));
     assert!(output.contains("+- CODE-002 | active | 2099-01-01 | Use the better helper."));
     assert!(output.contains("+- CODE-003 | active | 2099-01-01 | Keep the old check."));
-    assert!(output.contains("-- CODE-004 | trial"));
     assert!(output.contains("\tkept\tCODE-002\t"));
     assert!(output.contains("\treverted\tCODE-003\t"));
-    assert!(output.contains("\treword\tCODE-003\tCODE-003\treverted"));
-    assert!(output.contains("\tadd\tCODE-004\tCODE-004\treverted"));
+    assert!(output.contains("\tinconclusive\tCODE-004\t"));
+    assert!(output.contains("Share with friction 12/12 (100.0%)"));
+    assert_eq!(
+        fs::read_to_string(f.root.join("checkpoint-batches")).unwrap(),
+        "24\n24\n24\n"
+    );
+    f.assert_no_publish();
+}
+
+#[test]
+fn expires_an_inconclusive_trial_and_restores_the_previous_rule() {
+    let f = Fixture::new();
+    f.write(
+        RULES,
+        &INITIAL
+            .replace("CODE-002 | active", "CODE-002 | trial")
+            .replace("original helper", "trial helper"),
+    );
+    f.commit("Start trial", &days_ago(43));
+    let output = success(f.retro("judge", &["--dry-run"]));
+    assert!(output.contains("\tinconclusive\tCODE-002\tDay 42."));
+    assert!(output.contains("\texpired\tCODE-002\t"));
+    assert!(output.contains("+- CODE-002 | active | 2099-01-01 | Use the original helper."));
+    f.assert_no_publish();
+}
+
+#[test]
+fn surfaces_a_stale_eval_keep_to_the_editor_without_changing_the_rule() {
+    let f = Fixture::new();
+    let ledger = format!(
+        "{HEADER}{}\tjudge:revision:CODE-002:14\tkept\tCODE-002\tDay 14. Eval evidence sample-receipt.\n",
+        days_ago(7)
+    );
+    f.write(LEDGER, &ledger);
+    f.commit("Record eval-based keep", &days_ago(0));
+    let output = success(f.retro("stale-rule", &["--dry-run"]));
+    assert!(!output.contains("+- CODE-002"));
+    assert_eq!(fs::read_to_string(f.root.join("models")).unwrap(), "opus\n");
     f.assert_no_publish();
 }
 
@@ -807,7 +849,7 @@ fn retains_trials_with_insufficient_sessions() {
     f.log_event(16, 1, "session_start", "sample");
     f.log_event(14, 1, "session_start", "sample");
     let output = success(f.retro("judge", &["--dry-run"]));
-    assert!(output.contains("\tnot_enough_data\tCODE-002\t"));
+    assert!(output.contains("\tinconclusive\tCODE-002\t"));
     assert!(!output.contains("+- CODE-002"));
     f.assert_no_publish();
 }
@@ -823,7 +865,7 @@ fn records_an_insufficient_trial_locally_in_an_otherwise_empty_week() {
     let ledger = f.state.join("retro-local.tsv");
     success(f.retro("empty", &[]));
     let judged = fs::read_to_string(&ledger).unwrap();
-    assert!(judged.contains("\tnot_enough_data\tCODE-002\t"));
+    assert!(judged.contains("\tinconclusive\tCODE-002\t"));
     success(f.retro("empty", &[]));
     assert_eq!(fs::read_to_string(ledger).unwrap(), judged);
     assert!(!f.root.join("models").exists());
@@ -1482,6 +1524,32 @@ fn a_fresh_retro_supersedes_an_earlier_event_for_the_same_week() {
     assert_eq!(current["friction_per_10_sessions"], 0.0);
 }
 
+fn assert_skeleton_tokens(skeleton: &str) {
+    assert!(skeleton.contains("tokens: 14\n"));
+    assert!(skeleton.contains("tokens: 5\n"));
+}
+
+fn assert_retained_citation(f: &Fixture, claude: &str, secret: &str, rerun: impl FnOnce()) {
+    let evidence_path = f
+        .state
+        .join(format!("cited-evidence/claude-{claude}-1-8.json"));
+    let citation: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&evidence_path).unwrap()).unwrap();
+    assert_eq!(
+        citation["head_at_mining"],
+        f.git(&["rev-parse", "HEAD"]).trim()
+    );
+    let slice = citation["slice"].as_str().unwrap();
+    assert_eq!(slice.lines().count(), 8);
+    assert!(!slice.contains(secret));
+    File::open(&evidence_path)
+        .unwrap()
+        .set_modified(SystemTime::now() - std::time::Duration::from_hours(36 * 24))
+        .unwrap();
+    rerun();
+    assert!(evidence_path.is_file());
+}
+
 #[test]
 fn mines_direct_transcripts_and_publishes_only_validated_findings() {
     let f = Fixture::new();
@@ -1528,12 +1596,14 @@ fn mines_direct_transcripts_and_publishes_only_validated_findings() {
     let skeleton = fs::read_to_string(skeleton_path).unwrap();
     assert_eq!(skeleton.matches(" owner: ").count(), 2);
     assert_eq!(skeleton.matches(" tool: ").count(), 2);
-    assert!(skeleton.contains("tokens: 14\n"));
-    assert!(skeleton.contains("tokens: 5\n"));
+    assert_skeleton_tokens(&skeleton);
     assert!(skeleton.contains("error: output-marker"));
     assert!(skeleton.contains("compact: context compacted"));
     assert!(skeleton.contains("Survived the oversized record."));
     assert!(skeleton.contains("[pasted]"));
+    assert_retained_citation(&f, claude, &secret, || {
+        retro(&["--dry-run"]);
+    });
     let miner_input = fs::read_to_string(f.root.join("miner-input.json")).unwrap();
     for marker in [
         &secret,

@@ -39,7 +39,7 @@ impl<'a> Row<'a> {
             && !self.verdict.starts_with("mined_")
             && !matches!(
                 self.verdict,
-                "kept" | "reverted" | "not_enough_data" | EVAL_WORSE
+                "kept" | "reverted" | "not_enough_data" | "inconclusive" | "expired" | EVAL_WORSE
             )
     }
 

@@ -60,6 +60,10 @@ pub(crate) fn run(selector: &str) {
     let _ = capture(selector, io::stdin().lock());
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the hook validates and records one signal under a single log lock"
+)]
 fn capture(selector: &str, stdin: impl Read) -> Option<()> {
     let input = bounded_read(stdin).ok()?;
     let data: Value = serde_json::from_slice(&input).ok()?;
@@ -139,7 +143,12 @@ fn capture(selector: &str, stdin: impl Read) -> Option<()> {
             record["source"] = json!("hook");
             "correction"
         }
-        Signal::Failure(_) => "failure_loop",
+        Signal::Failure(command) => {
+            if let Some(snippet) = scrub::scrub(command) {
+                record["snippet"] = json!(snippet.chars().take(200).collect::<String>());
+            }
+            "failure_loop"
+        }
         Signal::Compaction => "compaction",
         Signal::Start => "session_start",
         Signal::End => {

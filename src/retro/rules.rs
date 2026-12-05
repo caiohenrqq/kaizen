@@ -1,19 +1,22 @@
 use super::{
     REVIEW_WINDOW, command,
-    evidence::Evidence,
     model::{Kind, Proposal},
+    trial::{self, Counts},
 };
 use crate::{
     check::{self, RULES, SECTIONS, rule, rule_fields, rule_id, section},
-    date, git, ledger,
+    date,
+    eval::{self, TrialHistory},
+    git,
+    hook::config::digest,
+    ledger,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub(super) const PROBATION: &str = "rules/probation.md";
-const WINDOW: u64 = 14 * date::MILLIS_PER_DAY;
-const MIN_SESSIONS: usize = 5;
+const WINDOW: u64 = trial::LOOKS[0] * date::MILLIS_PER_DAY;
 
 #[derive(Clone)]
 pub(super) struct Rules {
@@ -141,9 +144,9 @@ impl Rules {
                 return Err(format!("{id} has unexpected or missing operation fields"));
             }
             if proposal.op != Kind::Renew
-                && judges
-                    .iter()
-                    .any(|judge| judge.id == *id && judge.verdict != Verdict::NotEnoughData)
+                && judges.iter().any(|judge| {
+                    judge.id == *id && (judge.verdict != Verdict::Inconclusive || judge.expired)
+                })
             {
                 return Err(format!("{id} already received a trial verdict this retro"));
             }
@@ -309,6 +312,8 @@ pub(super) struct Trial {
     changed: u64,
     previous: Option<String>,
     revision: String,
+    before_hash: String,
+    after_hash: String,
 }
 
 pub(super) fn trials(cwd: &Path, base: &str, rules: &str) -> Result<Vec<Trial>, String> {
@@ -353,6 +358,10 @@ pub(super) fn trials(cwd: &Path, base: &str, rules: &str) -> Result<Vec<Trial>, 
             .map_err(|_| "invalid rule change timestamp")?
             .checked_mul(1000)
             .ok_or("rule change timestamp overflow")?;
+        let after = git::output(
+            command("git", cwd).args(["show", &format!("{commit}:{RULES}")]),
+            "git show trial rules",
+        )?;
         pending.retain(|&id, text| {
             let old = rule(&previous, id);
             if old
@@ -366,6 +375,8 @@ pub(super) fn trials(cwd: &Path, base: &str, rules: &str) -> Result<Vec<Trial>, 
                 id: id.into(),
                 changed,
                 revision: commit.into(),
+                before_hash: digest(&previous),
+                after_hash: digest(&after),
                 previous: old.map(|entry| entry.line.trim_end_matches(['\r', '\n']).into()),
             });
             false
@@ -392,7 +403,7 @@ pub(super) fn earliest(trials: &[Trial], now: u64) -> u64 {
 pub(super) enum Verdict {
     Kept,
     Reverted,
-    NotEnoughData,
+    Inconclusive,
 }
 
 impl Verdict {
@@ -400,22 +411,26 @@ impl Verdict {
         match self {
             Self::Kept => "kept",
             Self::Reverted => "reverted",
-            Self::NotEnoughData => "not_enough_data",
+            Self::Inconclusive => "inconclusive",
         }
     }
 }
 
-fn verdict(before: (usize, usize), after: (usize, usize)) -> Verdict {
-    if before.1 < MIN_SESSIONS || after.1 < MIN_SESSIONS {
-        return Verdict::NotEnoughData;
-    }
-    // Scale the baseline count to the number of sessions in the after window.
-    if after.0.saturating_sub(2) as u128 * before.1 as u128 >= before.0 as u128 * after.1 as u128
-        && after.0 >= 2
-    {
+fn verdict(
+    [before, after]: [Counts; 2],
+    p: Option<f64>,
+    eval_win: bool,
+    hard_failure: bool,
+) -> Verdict {
+    let significant = p.is_some_and(|p| p <= trial::ALPHA);
+    let direction = (after.events as u128 * before.sessions as u128)
+        .cmp(&(before.events as u128 * after.sessions as u128));
+    if hard_failure || (significant && direction.is_gt()) {
         Verdict::Reverted
-    } else {
+    } else if eval_win || (significant && direction.is_lt()) {
         Verdict::Kept
+    } else {
+        Verdict::Inconclusive
     }
 }
 
@@ -424,96 +439,237 @@ pub(super) struct Judgment {
     pub id: String,
     pub hash: String,
     pub verdict: Verdict,
+    pub expired: bool,
     pub summary: String,
 }
 
 impl Judgment {
     pub fn json(&self) -> Value {
-        json!({"rule_id": self.id, "verdict": self.verdict.label(), "summary": self.summary})
+        json!({"rule_id": self.id, "verdict": self.verdict.label(), "expired": self.expired, "summary": self.summary})
     }
 }
 
+impl Trial {
+    fn checkpoint(&self, now: u64) -> Option<u64> {
+        trial::LOOKS
+            .into_iter()
+            .rev()
+            .find(|day| self.changed.saturating_add(day * date::MILLIS_PER_DAY) <= now)
+    }
+
+    fn key(&self, look: &str) -> String {
+        format!("judge:{}:{}:{look}", self.revision, self.id)
+    }
+
+    fn kind(&self) -> Kind {
+        if self.previous.is_some() {
+            Kind::Reword
+        } else {
+            Kind::Add
+        }
+    }
+
+    fn pending(&self, now: u64) -> String {
+        let day = now.saturating_sub(self.changed) / date::MILLIS_PER_DAY;
+        format!(
+            "- {} trial day {day}. Next checkpoint day {}.",
+            self.id,
+            trial::LOOKS[0]
+        )
+    }
+}
+
+const EVAL_RECEIPT: &str = " Eval evidence ";
+
+pub(super) fn stale(rules: &Rules, evals: &TrialHistory, rows: &[ledger::Row<'_>]) -> Vec<String> {
+    let mut stale = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    for row in rows
+        .iter()
+        .rev()
+        .filter(|row| row.hash.starts_with("judge:") && row.verdict == "kept")
+    {
+        if !seen.insert(row.rule) {
+            continue;
+        }
+        let Some((_, receipt)) = row.summary.rsplit_once(EVAL_RECEIPT) else {
+            continue;
+        };
+        let Some(entry) = rule(&rules.shared, row.rule) else {
+            continue;
+        };
+        if fields(entry.line).is_ok_and(|entry| entry.status == "active")
+            && !receipt.strip_suffix('.').is_some_and(|receipt| {
+                evals.supports(receipt, eval::rule_hash(entry.line).as_deref())
+            })
+        {
+            stale.insert(row.rule.to_owned());
+        }
+    }
+    stale.into_iter().collect()
+}
+
 pub(super) fn judge(
+    cwd: &Path,
     trials: Vec<Trial>,
     rules: &mut Rules,
     now: u64,
-    week: &str,
-    evidence: &Evidence,
+    production: &trial::Production,
+    evals: &TrialHistory,
     rows: &[ledger::Row<'_>],
-) -> Result<Vec<Judgment>, String> {
+) -> Result<(Vec<Judgment>, Vec<String>), String> {
     let mut judgments = Vec::new();
-    for trial in trials
-        .into_iter()
-        .filter(|trial| trial.changed + WINDOW <= now)
-    {
+    let mut progress = Vec::new();
+    for trial in trials {
         let id = &trial.id;
-        let metrics = |from, to| {
-            let window = from..to;
-            let events = rows
-                .iter()
-                .filter(|row| {
-                    row.rule == id
-                        && row.verdict == "covered"
-                        && evidence
-                            .friction
-                            .get(row.hash)
-                            .is_some_and(|stamp| window.contains(stamp))
-                })
-                .count();
-            let sessions: BTreeSet<_> = evidence
-                .sessions
-                .iter()
-                .filter(|(timestamp, _)| window.contains(timestamp))
-                .map(|(_, session)| session)
-                .collect();
-            (events, sessions.len())
+        let entry = rule(&rules.shared, id).ok_or("missing trial rule")?;
+        let current = fields(entry.line)?;
+        let text = eval::rule_hash(entry.line);
+        let previous = trial.previous.as_deref().and_then(eval::rule_hash);
+        let usable = |pair: &&crate::eval::ResultPair| {
+            pair.rule == *id
+                && pair.text == text
+                && pair.previous == previous
+                && evals.current(pair)
         };
-        let before = metrics(trial.changed.saturating_sub(WINDOW), trial.changed);
-        let after = metrics(trial.changed, trial.changed + WINDOW);
-        let outcome = verdict(before, after);
-        let hash = format!("judge:{week}:{}:{id}", trial.revision);
+        let hard = evals.pairs.iter().filter(usable).any(|pair| !pair.win);
+        let look = trial.checkpoint(now);
+        if !hard && look.is_none() {
+            progress.push(trial.pending(now));
+            continue;
+        }
+        let (hash, counts, p, win, expired, message) = if hard {
+            (
+                trial.key("hard"),
+                [Counts::default(); 2],
+                None,
+                None,
+                false,
+                "A complete tagged eval showed a hard failure.".into(),
+            )
+        } else {
+            let look = look.ok_or("missing due checkpoint")?;
+            let hash = trial.key(&look.to_string());
+            if let Some(recorded) = rows.iter().find(|row| row.hash == hash) {
+                let next = trial::LOOKS
+                    .into_iter()
+                    .find(|day| *day > look)
+                    .map_or_else(String::new, |day| format!(" Next checkpoint day {day}."));
+                progress.push(format!(
+                    "- {id} checkpoint day {look} recorded {}.{next}",
+                    recorded.verdict
+                ));
+                continue;
+            }
+            let end = trial.changed + look * date::MILLIS_PER_DAY;
+            let windows = [
+                trial.changed.saturating_sub(WINDOW)..trial.changed,
+                trial.changed..end,
+            ];
+            let counts = production.measure(
+                cwd,
+                current.text,
+                &windows,
+                [&trial.before_hash, &trial.after_hash],
+            )?;
+            let p = trial::poisson(counts);
+            let win = evals
+                .pairs
+                .iter()
+                .filter(usable)
+                .filter(|pair| pair.win && pair.timestamp <= end)
+                .max_by_key(|pair| pair.timestamp);
+            let message = format!(
+                "Day {look}. Before {} After {} Exact p {}.",
+                counts[0].describe(),
+                counts[1].describe(),
+                p.map_or_else(|| "unavailable".into(), |p| format!("{p:.4}"))
+            );
+            (hash, counts, p, win, look == trial::LOOKS[2], message)
+        };
         if rows.iter().any(|row| row.hash == hash) {
             continue;
         }
-        match outcome {
-            Verdict::Kept => {
-                let entry = rule(&rules.shared, id).ok_or("missing trial rule")?;
-                let current = fields(entry.line)?;
-                let active = line(id, "active", current.review, current.text);
-                replace(&mut rules.shared, id, Some(&active))?;
+        let outcome = verdict(counts, p, win.is_some(), hard);
+        let expired = expired && outcome == Verdict::Inconclusive;
+        let mut summary = message;
+        if outcome == Verdict::Kept {
+            let active = line(id, "active", current.review, current.text);
+            replace(&mut rules.shared, id, Some(&active))?;
+            if verdict(counts, p, false, false) != Verdict::Kept
+                && let Some(win) = win
+            {
+                summary.push_str(EVAL_RECEIPT);
+                summary.push_str(&win.receipt);
+                summary.push('.');
             }
-            Verdict::Reverted => replace(&mut rules.shared, id, trial.previous.as_deref())?,
-            Verdict::NotEnoughData => {}
+        } else if outcome == Verdict::Reverted || expired {
+            replace(&mut rules.shared, id, trial.previous.as_deref())?;
         }
         judgments.push(Judgment {
-            kind: if trial.previous.is_some() {
-                Kind::Reword
-            } else {
-                Kind::Add
-            },
+            kind: trial.kind(),
             id: trial.id,
             hash,
             verdict: outcome,
-            summary: format!(
-                "{} covered friction events in {} sessions before. {} in {} sessions after.",
-                before.0, before.1, after.0, after.1
-            ),
+            expired,
+            summary,
         });
     }
-    Ok(judgments)
+    Ok((judgments, progress))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Verdict, verdict};
+    use super::{Counts, Trial, Verdict, date, trial, verdict};
 
     #[test]
-    fn judges_normalized_friction_and_requires_five_sessions_per_window() {
-        assert_eq!(verdict((4, 5), (2, 5)), Verdict::Kept);
-        assert_eq!(verdict((4, 10), (2, 5)), Verdict::Kept);
-        assert_eq!(verdict((2, 10), (2, 5)), Verdict::Kept);
-        assert_eq!(verdict((2, 10), (3, 5)), Verdict::Reverted);
-        assert_eq!(verdict((4, 4), (0, 5)), Verdict::NotEnoughData);
-        assert_eq!(verdict((0, 5), (4, 4)), Verdict::NotEnoughData);
+    fn verdict_prioritizes_regression_and_requires_positive_evidence_to_keep() {
+        let low = Counts {
+            sessions: 10,
+            ..Counts::default()
+        };
+        let high = Counts { events: 7, ..low };
+        assert_eq!(
+            verdict([low, low], Some(1.0), false, false),
+            Verdict::Inconclusive
+        );
+        assert_eq!(verdict([low, low], Some(1.0), true, false), Verdict::Kept);
+        assert_eq!(
+            verdict([low, high], trial::poisson([low, high]), true, false),
+            Verdict::Reverted
+        );
+        assert_eq!(
+            verdict([high, low], trial::poisson([high, low]), false, false),
+            Verdict::Kept
+        );
+        assert_eq!(
+            verdict([low, high], Some(0.03), false, false),
+            Verdict::Inconclusive
+        );
+        assert_eq!(verdict([low, low], None, true, true), Verdict::Reverted);
+    }
+
+    #[test]
+    fn only_three_fixed_looks_can_become_due() {
+        let trial = Trial {
+            id: "CODE-002".into(),
+            changed: 0,
+            previous: None,
+            revision: "revision".into(),
+            before_hash: "before".into(),
+            after_hash: "after".into(),
+        };
+        for (day, checkpoint) in [
+            (0, None),
+            (13, None),
+            (14, Some(14)),
+            (27, Some(14)),
+            (28, Some(28)),
+            (41, Some(28)),
+            (42, Some(42)),
+            (90, Some(42)),
+        ] {
+            assert_eq!(trial.checkpoint(day * date::MILLIS_PER_DAY), checkpoint);
+        }
     }
 }

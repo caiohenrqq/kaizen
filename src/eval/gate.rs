@@ -122,7 +122,8 @@ impl<'a> Gate<'a> {
             }
             Ok::<_, String>(true)
         })();
-        self.history.append_pair(name, None, &pair)?;
+        self.history
+            .append_pair(name, None, scenario, &self.sources, &pair)?;
         Ok((pair, execution?))
     }
 }

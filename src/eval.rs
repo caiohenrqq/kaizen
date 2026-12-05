@@ -8,12 +8,14 @@ mod history;
 mod runner;
 mod scenario;
 mod stream;
+mod trial;
 
 pub(crate) use baseline::{baseline_names, run_baseline};
 pub(crate) use corrections::qualified_corrections;
 pub(crate) use gate::Gate;
 pub(crate) use history::{EvalRow, latest_baselines};
 use history::{History, Kind};
+pub(crate) use trial::{ResultPair, TrialHistory, rule_hash};
 
 use crate::{
     hook::Harness,
@@ -21,7 +23,7 @@ use crate::{
 };
 use checks::{Grade, validate_causes};
 use credentials::Credential;
-use scenario::Scenario;
+use scenario::{Role, Scenario};
 use serde_json::{Value, json};
 use std::env;
 use std::ffi::OsString;
@@ -55,6 +57,7 @@ struct Report<'a> {
 struct Arm<'a> {
     models: std::collections::BTreeSet<String>,
     configs: std::collections::BTreeSet<String>,
+    contexts: std::collections::BTreeSet<String>,
     harness: Option<Harness>,
     items: Vec<ItemReport<'a>>,
     tokens: Option<Tokens>,
@@ -192,7 +195,7 @@ fn run(options: &Options) -> Result<bool, String> {
             next.run(&sources, &checkout, &mut budget, &mut pair.0);
             Ok::<(), String>(())
         });
-        history.append_pair(name, Some(reference), &pair)?;
+        history.append_pair(name, Some(reference), scenario, &sources, &pair)?;
         execution?;
         let [candidate, base] = pair.0;
         let report = Report {
@@ -415,6 +418,7 @@ impl BuiltArm {
                 )
                 .map_err(|error| at(&self.fixture, &error))?;
                 report.configs.insert(snapshot.hash);
+                report.contexts.insert(snapshot.context);
                 runner::run(
                     scenario,
                     &self.scratch.0,

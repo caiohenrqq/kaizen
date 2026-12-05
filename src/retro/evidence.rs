@@ -1,4 +1,4 @@
-use super::{Mode, command, model};
+use super::{Mode, command, model, trial};
 use crate::{
     corrections, date, git, hook, ledger, local, scrub,
     stats::{self, SignalQuality},
@@ -21,6 +21,7 @@ pub(super) struct Session {
     pub ended: SystemTime,
     pub timestamp: u64,
     pub cwd: Option<PathBuf>,
+    pub repo_commit: Option<String>,
 }
 
 pub(super) struct Evidence {
@@ -28,11 +29,10 @@ pub(super) struct Evidence {
     pub repos: BTreeSet<(String, String)>,
     pub events: BTreeMap<String, Event>,
     pub trend: Value,
-    pub sessions: Vec<(u64, String)>,
+    pub production: trial::Production,
     pub transcripts: BTreeMap<String, Session>,
     pub correction_sessions: BTreeSet<String>,
     pub week_start: u64,
-    pub friction: BTreeMap<String, u64>,
     private: BTreeSet<String>,
     configured_repos: BTreeSet<String>,
     phrases: BTreeSet<String>,
@@ -69,6 +69,7 @@ impl Evidence {
             })
             .collect();
         let window = since..=today;
+        let correction_evidence = state.join("correction-evidence");
         evidence.trend = stats::report(
             today,
             4,
@@ -80,13 +81,25 @@ impl Evidence {
                 let snippet = event["prompt_id"]
                     .as_str()
                     .and_then(|id| snippets.get(id).copied());
+                let stored = if qualified && snippet.is_none() {
+                    event["prompt_id"]
+                        .as_str()
+                        .filter(|id| valid_hash(id))
+                        .map(|id| super::optional(&correction_evidence.join(id)))
+                        .transpose()?
+                } else {
+                    None
+                };
                 evidence.observe(
                     cwd,
                     &window,
                     earliest,
                     seen,
                     (line, event),
-                    (snippet, qualified),
+                    (
+                        snippet.or(stored.as_deref().filter(|text| !text.is_empty())),
+                        qualified,
+                    ),
                 )
             },
         )?;
@@ -100,11 +113,10 @@ impl Evidence {
             timestamps: BTreeMap::new(),
             repos: BTreeSet::new(),
             trend: Value::Null,
-            sessions: Vec::new(),
+            production: trial::Production::default(),
             transcripts: BTreeMap::new(),
             correction_sessions: BTreeSet::new(),
             week_start: 0,
-            friction: BTreeMap::new(),
             private: BTreeSet::new(),
             configured_repos: repos.iter().map(|(_, name)| name.clone()).collect(),
             phrases: BTreeSet::new(),
@@ -166,6 +178,9 @@ impl Evidence {
         (snippet, qualified): (Option<&str>, bool),
     ) -> Result<(), String> {
         self.protect_event(event);
+        if let Some(snippet) = snippet {
+            self.protect_text(snippet);
+        }
         let signal = event["signal"].as_str().ok_or("missing event signal")?;
         if !matches!(
             signal,
@@ -191,11 +206,9 @@ impl Evidence {
         {
             self.correction_sessions.insert(format!("{harness}-{id}"));
         }
-        if signal == "session_start" && timestamp >= earliest && event["delegated"] != true {
-            let harness = event["harness"].as_str().ok_or("missing session harness")?;
-            // Older stats inputs may have a session start without an ID.
-            self.sessions
-                .push((timestamp, format!("{harness}:{}", session.unwrap_or(line))));
+        let owner = event["delegated"] != true && event["retro"] != true && event["eval"] != true;
+        if owner {
+            self.production.observe(event, timestamp, earliest);
         }
         let candidate = days.contains(&day);
         if (candidate || current_week)
@@ -205,7 +218,6 @@ impl Evidence {
         {
             self.observe_session(event, id, timestamp);
         }
-        let owner = event["delegated"] != true && event["retro"] != true && event["eval"] != true;
         let friction = timestamp >= earliest
             && owner
             && (signal == "failure_loop" || (classifier && qualified));
@@ -215,18 +227,26 @@ impl Evidence {
         }
         let hash = hash(cwd, line)?;
         self.timestamps.insert(hash.clone(), timestamp);
-        if friction {
-            self.friction.insert(hash.clone(), timestamp);
+        let evidence = || Event {
+            day,
+            signal: signal.into(),
+            project: project.map(str::to_owned),
+            snippet: snippet
+                .or_else(|| event["snippet"].as_str())
+                .and_then(scrub::scrub),
+        };
+        if friction && let Some(session) = trial::session_key(event) {
+            self.production.events.insert(
+                hash.clone(),
+                trial::Friction {
+                    timestamp,
+                    session,
+                    event: evidence(),
+                },
+            );
         }
         if candidate && !seen.contains(hash.as_str()) {
-            self.events.entry(hash).or_insert_with(|| Event {
-                day,
-                signal: signal.into(),
-                project: project.map(str::to_owned),
-                snippet: snippet
-                    .or_else(|| event["snippet"].as_str())
-                    .and_then(scrub::scrub),
-            });
+            self.events.entry(hash).or_insert_with(evidence);
         }
         Ok(())
     }
@@ -246,10 +266,18 @@ impl Evidence {
             .as_str()
             .map(Path::new)
             .filter(|path| path.is_absolute());
+        let repo_commit = event["repo_commit"]
+            .as_str()
+            .filter(|commit| {
+                matches!(commit.len(), 40 | 64)
+                    && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+            .map(str::to_owned);
         if let Some(previous) = self.transcripts.get_mut(&key) {
             if previous.ended <= ended {
                 previous.ended = ended;
                 previous.timestamp = timestamp;
+                previous.repo_commit = repo_commit;
                 if let Some(cwd) = cwd {
                     previous.cwd = Some(cwd.into());
                 }
@@ -262,6 +290,7 @@ impl Evidence {
                     id: id.into(),
                     ended,
                     timestamp,
+                    repo_commit,
                     cwd: cwd.map(Path::to_owned),
                 },
             );

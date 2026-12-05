@@ -45,6 +45,7 @@ pub(super) struct Scenario {
     pub baseline: bool,
     pub task: String,
     pub rules: Vec<String>,
+    pub skills: Vec<String>,
     pub budget: f64,
     pub max_tokens: u64,
     pub timeout: Duration,
@@ -71,6 +72,7 @@ impl Scenario {
                 "baseline",
                 "task",
                 "rules",
+                "skills",
                 "max_budget_usd",
                 "max_tokens",
                 "timeout_secs",
@@ -91,6 +93,19 @@ impl Scenario {
                 .filter(|id| crate::check::valid_id(id) && seen.insert(*id))
                 .ok_or("rules must contain unique rule IDs")?;
             rules.push(id.to_owned());
+        }
+        let mut skills = Vec::new();
+        if table.contains_key("skills") {
+            for skill in array(table, "skills")? {
+                let name = skill
+                    .as_str()
+                    .filter(|name| super::valid_name(name))
+                    .ok_or("skills must contain local skill directory names")?;
+                if skills.iter().any(|existing| existing == name) {
+                    return Err(format!("duplicate skill tag {name}"));
+                }
+                skills.push(name.to_owned());
+            }
         }
         let budget = table
             .get("max_budget_usd")
@@ -126,6 +141,7 @@ impl Scenario {
             })?,
             task,
             rules,
+            skills,
             budget,
             max_tokens: positive_integer(table, "max_tokens")?,
             timeout: Duration::from_secs(positive_integer(table, "timeout_secs")?),
