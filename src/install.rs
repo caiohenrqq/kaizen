@@ -64,7 +64,7 @@ pub(crate) fn run(plan: bool) -> Result<(), String> {
         }
     }
     let hooks = hooks::Hooks::prepare(&home)?;
-    let timer = timer::Timer::prepare(&repo)?;
+    let timers = timer::Timers::prepare(&repo)?;
     let links_or_skills = !pending.is_empty() || !checkouts.is_empty();
     for checkout in checkouts {
         println!(
@@ -93,7 +93,7 @@ pub(crate) fn run(plan: bool) -> Result<(), String> {
         }
     }
     let hooks_changed = hooks.run(plan)?;
-    let timer_changed = timer.run(plan)?;
+    let timer_changed = timers.install(plan)?;
     if !(hooks_changed || timer_changed || links_or_skills) {
         println!("Already installed. No changes.");
     }

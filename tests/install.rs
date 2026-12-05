@@ -32,7 +32,7 @@ impl Fixture {
         fs::create_dir(&home).unwrap();
         let bin = root.join("bin");
         fs::create_dir(&bin).unwrap();
-        for program in ["git", "env"] {
+        for program in ["git", "env", "rm"] {
             let source = std::env::split_paths(&std::env::var_os("PATH").unwrap())
                 .map(|dir| dir.join(program))
                 .find(|path| path.is_file())
@@ -48,8 +48,23 @@ set -eu
 printf '%s\n' "$*" >> "$HOME/systemctl.log"
 case "$2" in
     daemon-reload) ;;
-    enable) [ "$3 $4" = "--now kaizen-retro.timer" ] && : > "$HOME/timer-enabled" ;;
-    is-active|is-enabled) [ -f "$HOME/timer-enabled" ] ;;
+    enable|disable)
+        [ "$3" = --now ]
+        action=$2
+        shift 3
+        for unit do
+            case "$unit" in
+                kaizen-retro.timer|kaizen-retro-daily.timer) ;;
+                *) exit 2 ;;
+            esac
+            if [ "$action" = enable ]; then
+                : > "$HOME/$unit-enabled"
+            else
+                rm -f "$HOME/$unit-enabled"
+            fi
+        done
+        ;;
+    is-active|is-enabled) [ -f "$HOME/$4-enabled" ] ;;
     *) exit 2 ;;
 esac
 "#,
@@ -65,7 +80,7 @@ esac
         let mut command = Command::new(program);
         command
             .env("HOME", &self.home)
-            .env_remove("XDG_CONFIG_HOME")
+            .env("XDG_CONFIG_HOME", "")
             .env("XDG_DATA_HOME", self.home.join(".local/share"))
             .env("TMPDIR", &self.root)
             .env("CODEX_HOME", self.root.join("account"))
@@ -499,14 +514,18 @@ fn refuses_to_replace_malformed_settings() {
 }
 
 #[test]
-fn plans_installs_and_preserves_foreign_timer_units() {
+fn plans_and_installs_both_retro_timers() {
     let fixture = Fixture::new();
     let units = fixture.home.join(".config/systemd/user");
     let service = units.join("kaizen-retro.service");
     let timer = units.join("kaizen-retro.timer");
+    let daily_service = units.join("kaizen-retro-daily.service");
+    let daily_timer = units.join("kaizen-retro-daily.timer");
     let plan = success(fixture.install(&["--plan"]));
     assert!(plan.contains("kaizen-retro.service"));
     assert!(plan.contains("kaizen-retro.timer (Fri *-*-* 17:00:00, persistent)"));
+    assert!(plan.contains("kaizen-retro-daily.service"));
+    assert!(plan.contains("kaizen-retro-daily.timer (*-*-* 18:00:00, persistent)"));
     assert!(!units.exists());
     assert!(!fixture.home.join("systemctl.log").exists());
 
@@ -518,20 +537,30 @@ fn plans_installs_and_preserves_foreign_timer_units() {
     fs::remove_file(&timer).unwrap();
 
     success(fixture.install(&[]));
-    let unit = fs::read_to_string(service).unwrap();
+    let unit = fs::read_to_string(&service).unwrap();
     assert!(unit.contains(&format!("WorkingDirectory={}\n", fixture.repo.display())));
     assert!(unit.contains("ExecStart=%h/.local/bin/kaizen retro\n"));
     assert!(
-        fs::read_to_string(timer)
+        fs::read_to_string(&timer)
             .unwrap()
             .contains("OnCalendar=Fri *-*-* 17:00:00\nPersistent=true\n")
+    );
+    assert!(
+        fs::read_to_string(&daily_service)
+            .unwrap()
+            .contains("ExecStart=%h/.local/bin/kaizen retro --daily\n")
+    );
+    assert!(
+        fs::read_to_string(&daily_timer)
+            .unwrap()
+            .contains("OnCalendar=*-*-* 18:00:00\nPersistent=true\n")
     );
     assert!(success(fixture.install(&[])).contains("No changes"));
     let calls = fs::read_to_string(fixture.home.join("systemctl.log")).unwrap();
     assert_eq!(calls.matches("--user daemon-reload").count(), 1);
     assert_eq!(
         calls
-            .matches("--user enable --now kaizen-retro.timer")
+            .matches("--user enable --now kaizen-retro.timer kaizen-retro-daily.timer")
             .count(),
         1
     );
@@ -551,11 +580,14 @@ fn installs_timer_in_the_xdg_config_home() {
                 .unwrap(),
         );
         assert!(output.contains(units.to_str().unwrap()));
-        assert_eq!(
-            units.join("kaizen-retro.service").is_file(),
-            args.is_empty()
-        );
-        assert_eq!(units.join("kaizen-retro.timer").is_file(), args.is_empty());
+        for unit in [
+            "kaizen-retro.service",
+            "kaizen-retro.timer",
+            "kaizen-retro-daily.service",
+            "kaizen-retro-daily.timer",
+        ] {
+            assert_eq!(units.join(unit).is_file(), args.is_empty());
+        }
     }
     assert!(!fixture.home.join(".config/systemd/user").exists());
 }

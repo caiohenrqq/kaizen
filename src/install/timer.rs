@@ -5,14 +5,30 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const TIMER: &str = "kaizen-retro.timer";
-const CALENDAR: &str = "Fri *-*-* 17:00:00";
-
-pub(super) struct Timer {
-    units: [(PathBuf, String); 2],
+struct Schedule {
+    name: &'static str,
+    description: &'static str,
+    calendar: &'static str,
+    args: &'static str,
 }
 
-impl Timer {
+const FRIDAY: Schedule = Schedule {
+    name: "kaizen-retro.timer",
+    description: "Kaizen Friday retro",
+    calendar: "Fri *-*-* 17:00:00",
+    args: "",
+};
+
+const DAILY: Schedule = Schedule {
+    name: "kaizen-retro-daily.timer",
+    description: "Kaizen daily retro",
+    calendar: "*-*-* 18:00:00",
+    args: " --daily",
+};
+
+pub(super) struct Timers([Timer; 2]);
+
+impl Timers {
     pub(super) fn prepare(checkout: &Path) -> Result<Self, String> {
         let dir = crate::local::config_home()
             .ok_or("cannot locate the systemd user configuration")?
@@ -22,23 +38,66 @@ impl Timer {
             .filter(|path| !path.chars().any(char::is_control) && path.trim_end() == *path)
             .ok_or("checkout path cannot be represented in a systemd unit")?
             .replace('%', "%%");
+        Ok(Self([
+            Timer::prepare(&dir, &checkout, &FRIDAY)?,
+            Timer::prepare(&dir, &checkout, &DAILY)?,
+        ]))
+    }
+
+    pub(super) fn install(&self, plan: bool) -> Result<bool, String> {
+        let mut enable = vec!["--now"];
+        for timer in &self.0 {
+            let changed = timer.write_units(plan)?;
+            let Schedule { name, calendar, .. } = *timer.schedule;
+            // A plan needs no user bus. A real install also repairs an interrupted enable.
+            if changed
+                || (!plan
+                    && (!systemctl_state("is-enabled", name)?
+                        || !systemctl_state("is-active", name)?))
+            {
+                println!("Enable {name} ({calendar}, persistent)");
+                enable.push(name);
+            }
+        }
+        let changed = enable.len() > 1;
+        if !plan && changed {
+            systemctl("daemon-reload", &[])?;
+            systemctl("enable", &enable)?;
+        }
+        Ok(changed)
+    }
+}
+
+struct Timer {
+    schedule: &'static Schedule,
+    units: [(PathBuf, String); 2],
+}
+
+impl Timer {
+    fn prepare(dir: &Path, checkout: &str, schedule: &'static Schedule) -> Result<Self, String> {
+        let Schedule {
+            name,
+            description,
+            calendar,
+            args,
+        } = *schedule;
         let service = format!(
-            "[Unit]\nDescription=Kaizen Friday retro\n\n[Service]\nType=oneshot\nWorkingDirectory={checkout}\nExecStart=%h/.local/bin/kaizen retro\n"
+            "[Unit]\nDescription={description}\n\n[Service]\nType=oneshot\nWorkingDirectory={checkout}\nExecStart=%h/.local/bin/kaizen retro{args}\n"
         );
         let timer = format!(
-            "[Unit]\nDescription=Run the Kaizen Friday retro\n\n[Timer]\nOnCalendar={CALENDAR}\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
+            "[Unit]\nDescription=Run the {description}\n\n[Timer]\nOnCalendar={calendar}\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
         );
         let units = [
-            (dir.join("kaizen-retro.service"), service),
-            (dir.join(TIMER), timer),
+            (dir.join(name).with_extension("service"), service),
+            (dir.join(name), timer),
         ];
         for (path, contents) in &units {
             missing(path, contents)?;
         }
-        Ok(Self { units })
+        Ok(Self { schedule, units })
     }
 
-    pub(super) fn run(&self, plan: bool) -> Result<bool, String> {
+    fn write_units(&self, plan: bool) -> Result<bool, String> {
         let mut changed = false;
         for (path, contents) in &self.units {
             if missing(path, contents)? {
@@ -55,22 +114,18 @@ impl Timer {
                 }
             }
         }
-        // A plan can run without a user bus. A real install also repairs an interrupted enable.
-        if changed || (!plan && (!systemctl_state("is-enabled")? || !systemctl_state("is-active")?))
-        {
-            println!("Enable {TIMER} ({CALENDAR}, persistent)");
-            if !plan {
-                for args in [&["daemon-reload"][..], &["enable", "--now", TIMER]] {
-                    git::output(
-                        Command::new("systemctl").arg("--user").args(args),
-                        &format!("systemctl --user {}", args[0]),
-                    )?;
-                }
-            }
-            return Ok(true);
-        }
-        Ok(false)
+        Ok(changed)
     }
+}
+
+fn systemctl(action: &str, args: &[&str]) -> Result<(), String> {
+    git::output(
+        Command::new("systemctl")
+            .args(["--user", action])
+            .args(args),
+        &format!("systemctl --user {action}"),
+    )?;
+    Ok(())
 }
 
 fn missing(path: &Path, contents: &str) -> Result<bool, String> {
@@ -92,9 +147,9 @@ fn missing(path: &Path, contents: &str) -> Result<bool, String> {
     }
 }
 
-fn systemctl_state(action: &str) -> Result<bool, String> {
+fn systemctl_state(action: &str, timer: &str) -> Result<bool, String> {
     let result = Command::new("systemctl")
-        .args(["--user", action, "--quiet", TIMER])
+        .args(["--user", action, "--quiet", timer])
         .output()
         .map_err(|error| format!("systemctl --user {action}: {error}"))?;
     Ok(result.status.success())
