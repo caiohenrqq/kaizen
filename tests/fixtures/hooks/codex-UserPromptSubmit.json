@@ -1,0 +1,10 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": null,
+  "cwd": "/example/checkout",
+  "hook_event_name": "UserPromptSubmit",
+  "prompt": "No, use tabs.",
+  "permission_mode": "default",
+  "model": "example-model",
+  "turn_id": "00000000-0000-4000-8000-000000000002"
+}

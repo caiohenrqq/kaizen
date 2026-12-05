@@ -1,0 +1,15 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "/example/session.jsonl",
+  "cwd": "/example/checkout",
+  "hook_event_name": "PostToolUseFailure",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "cargo test",
+    "description": "Run tests"
+  },
+  "tool_use_id": "toolu_example",
+  "permission_mode": "default",
+  "error": "Exit code 1\nExample test failed",
+  "is_interrupt": false
+}

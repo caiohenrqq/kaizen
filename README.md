@@ -22,6 +22,7 @@ Usage: kaizen [OPTIONS] [COMMAND]
 Commands:
   check <FILE>                             Validate a shared rules file
   check --core-unchanged <BASE>            Validate rules and compare Core with BASE
+  hook <EVENT>                             Capture a local hook signal from stdin
   hotfix --rule <ID> --evidence <SUMMARY>  Submit a rule trial from this checkout
   install [--plan]                         Set up shared rules and skills from the current checkout
 

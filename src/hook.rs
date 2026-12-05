@@ -1,0 +1,312 @@
+use crate::scrub;
+use serde_json::{Value, json};
+use std::env;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const MAX_INPUT: u64 = 4 * 1024 * 1024;
+const STREAK_TTL: Duration = Duration::from_hours(24);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Harness {
+    Claude,
+    Codex,
+}
+
+impl Harness {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+
+    pub(crate) fn bindings(self) -> impl Iterator<Item = (&'static str, Option<&'static str>)> {
+        let common = [
+            ("UserPromptSubmit", None),
+            ("PreCompact", None),
+            ("SessionStart", None),
+            ("SessionEnd", None),
+        ];
+        let bash = [
+            ("PostToolUseFailure", Some("Bash")),
+            ("PostToolUse", Some("Bash")),
+        ];
+        common
+            .into_iter()
+            .chain(bash.into_iter().filter(move |_| self == Self::Claude))
+    }
+}
+
+enum Signal<'a> {
+    Correction(String),
+    Failure(&'a str),
+    Reset,
+    Compaction,
+    Start,
+    End,
+}
+
+pub(crate) fn run(selector: &str) {
+    // Hook errors are local and must never alter the agent's session.
+    let _ = capture(selector, io::stdin().lock());
+}
+
+fn capture(selector: &str, stdin: impl Read) -> Option<()> {
+    let mut input = Vec::new();
+    stdin.take(MAX_INPUT + 1).read_to_end(&mut input).ok()?;
+    if input.len() as u64 > MAX_INPUT {
+        return None;
+    }
+    let data: Value = serde_json::from_slice(&input).ok()?;
+    let actual_event = data["hook_event_name"].as_str()?;
+    let (harness, event) = match selector.split_once(':') {
+        Some(("claude", event)) => (Harness::Claude, event),
+        Some(("codex", event)) => (Harness::Codex, event),
+        Some(_) => return None,
+        // Installed hooks identify their harness explicitly. Bare events are accepted for Claude.
+        None => (Harness::Claude, selector),
+    };
+    if event != actual_event || !harness.bindings().any(|(name, _)| name == event) {
+        return None;
+    }
+    let session = data["session_id"].as_str()?;
+    if session.is_empty()
+        || session.len() > 128
+        || !session
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+    {
+        return None;
+    }
+    let cwd = Path::new(data["cwd"].as_str()?);
+    if !cwd.is_absolute() {
+        return None;
+    }
+
+    let signal = signal(event, &data);
+    let dir = state_dir()?;
+    // Avoid creating local state on a normal prompt.
+    if signal.is_some() {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .ok()?;
+    }
+    let now = SystemTime::now();
+    let signal = update_streak(&dir, now, harness, session, signal).ok()??;
+
+    let mut record = json!({
+        "timestamp": now.duration_since(UNIX_EPOCH).ok()?.as_millis(),
+        "harness": harness.name(),
+        "event": event,
+        "signal": match signal {
+            Signal::Correction(_) => "correction",
+            Signal::Failure(_) => "failure_loop",
+            Signal::Compaction => "compaction",
+            Signal::Start => "session_start",
+            Signal::End => "session_end",
+            Signal::Reset => return None,
+        },
+        "session_id": session,
+        "repo": repo_name(cwd),
+    });
+    if let Signal::Correction(snippet) = signal {
+        record["snippet"] = json!(snippet);
+    }
+    let mut line = serde_json::to_vec(&record).ok()?;
+    line.push(b'\n');
+    let log = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(dir.join("events.jsonl"))
+        .ok()?;
+    // Serialize writes including a possible short write on the append descriptor.
+    log.lock().ok()?;
+    (&log).write_all(&line).ok()
+}
+
+fn signal<'a>(event: &str, data: &'a Value) -> Option<Signal<'a>> {
+    match event {
+        "UserPromptSubmit" => {
+            let prompt = data["prompt"].as_str()?;
+            if !is_correction(prompt) {
+                return None;
+            }
+            Some(Signal::Correction(
+                scrub::scrub(prompt)?.chars().take(200).collect(),
+            ))
+        }
+        "PostToolUse" | "PostToolUseFailure" if data["tool_name"] == "Bash" => {
+            let command = data["tool_input"]["command"].as_str()?;
+            if event == "PostToolUse" || data["is_interrupt"] == true {
+                Some(Signal::Reset)
+            } else if command.trim().is_empty() {
+                None
+            } else {
+                Some(Signal::Failure(command))
+            }
+        }
+        "PreCompact" => Some(Signal::Compaction),
+        "SessionStart" if data["source"] != "compact" => Some(Signal::Start),
+        "SessionEnd" => Some(Signal::End),
+        _ => None,
+    }
+}
+
+fn is_correction(prompt: &str) -> bool {
+    let mut previous = "";
+    let lower = prompt.to_lowercase();
+    let words = lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty());
+    for word in words {
+        if matches!(word, "no" | "wrong" | "again" | "não" | "errado" | "errada")
+            || matches!((previous, word), ("i", "said") | ("de", "novo"))
+        {
+            return true;
+        }
+        previous = word;
+    }
+    false
+}
+
+fn state_dir() -> Option<PathBuf> {
+    env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            let home = PathBuf::from(env::var_os("HOME")?);
+            home.is_absolute().then(|| home.join(".local/state"))
+        })
+        .map(|path| path.join("kaizen"))
+}
+
+fn repo_name(cwd: &Path) -> Option<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(["rev-parse", "--show-toplevel"])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = output.stdout.strip_suffix(b"\n")?;
+    Path::new(std::ffi::OsStr::from_bytes(path))
+        .file_name()?
+        .to_str()
+        .map(str::to_owned)
+}
+
+fn update_streak<'a>(
+    dir: &Path,
+    now: SystemTime,
+    harness: Harness,
+    session: &str,
+    signal: Option<Signal<'a>>,
+) -> io::Result<Option<Signal<'a>>> {
+    let state = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(dir.join(".failures.lock"))?;
+    state.lock()?;
+    let path = dir.join(format!("failure-{}-{session}.state", harness.name()));
+    for entry in fs::read_dir(dir)?.flatten() {
+        let name = entry.file_name();
+        if name.as_encoded_bytes().starts_with(b"failure-")
+            && name.as_encoded_bytes().ends_with(b".state")
+            && entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|modified| {
+                    now.duration_since(modified)
+                        .is_ok_and(|age| age >= STREAK_TTL)
+                })
+        {
+            remove_streak(&entry.path())?;
+        }
+    }
+    match signal {
+        Some(Signal::Failure(command)) => {
+            let mut hasher = DefaultHasher::new();
+            command.hash(&mut hasher);
+            let id = hasher.finish();
+            let previous = match fs::read_to_string(&path) {
+                Ok(text) => text.split_once(' ').and_then(|(hash, count)| {
+                    if hash.parse::<u64>().ok()? != id {
+                        return None;
+                    }
+                    count.parse::<u8>().ok()
+                }),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            let count = previous.unwrap_or(0).saturating_add(1);
+            let temporary = dir.join(".failure.next");
+            // The lock gives this staging file a single writer, even after a crash.
+            remove_streak(&temporary)?;
+            let mut file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&temporary)?;
+            write!(file, "{id} {count}")?;
+            fs::rename(temporary, path)?;
+            Ok(signal.filter(|_| count == 3))
+        }
+        Some(Signal::Reset | Signal::End | Signal::Start) => {
+            remove_streak(&path)?;
+            Ok(signal.filter(|value| !matches!(value, Signal::Reset)))
+        }
+        _ => Ok(signal),
+    }
+}
+
+fn remove_streak(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_correction;
+
+    #[test]
+    fn matches_corrections_as_words_in_english_and_portuguese() {
+        for prompt in [
+            "No, use tabs",
+            "That's WRONG.",
+            "I said tabs.",
+            "Try again",
+            "NÃO, use abas",
+            "Isso está errado",
+            "Faça de novo",
+        ] {
+            assert!(is_correction(prompt), "{prompt}");
+        }
+        for prompt in [
+            "Use node with a longer timeout",
+            "Try againish",
+            "O aldeão escreveu um texto",
+        ] {
+            assert!(!is_correction(prompt), "{prompt}");
+        }
+    }
+}
