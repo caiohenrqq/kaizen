@@ -11,10 +11,10 @@ const HELP: &str = concat!(
     "\n\nUsage: kaizen [OPTIONS] [COMMAND]
 
 Commands:
-  check <FILE>      Validate a shared rules file
-  check --core-unchanged <BASE>  Validate rules and compare Core with BASE
+  check <FILE>                             Validate a shared rules file
+  check --core-unchanged <BASE>            Validate rules and compare Core with BASE
   hotfix --rule <ID> --evidence <SUMMARY>  Submit a rule trial from this checkout
-  install [--plan]  Set up shared rules and skills from the current checkout
+  install [--plan]                         Set up shared rules and skills from the current checkout
 
 Options:
   -h, --help     Print help
