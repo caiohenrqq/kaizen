@@ -74,6 +74,7 @@ impl Fixture {
             .env("HOME", &self.root)
             .env_remove("XDG_STATE_HOME")
             .env_remove("CLAUDECODE")
+            .env("CODEX_HOME", self.root.join("codex"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -359,4 +360,119 @@ fn typical_correction_hook_stays_under_50_ms() {
     // A median rejects sustained regressions while tolerating scheduler outliers.
     assert!(durations[3] < Duration::from_millis(50), "{durations:?}");
     assert_eq!(fixture.log().len(), 7);
+}
+
+#[test]
+fn captures_claude_usage_once_per_message_including_subagents() {
+    let fixture = Fixture::new();
+    let event = "claude:SessionEnd";
+    let mut payload = fixture.payload(event);
+    let path = fixture.root.join("transcript.jsonl");
+    fs::write(
+        &path,
+        include_str!("fixtures/hooks/claude-transcript.jsonl"),
+    )
+    .unwrap();
+    let subagents = fixture.root.join("transcript/subagents");
+    fs::create_dir_all(&subagents).unwrap();
+    fs::write(
+        subagents.join("agent-example.jsonl"),
+        include_str!("fixtures/hooks/claude-subagent.jsonl"),
+    )
+    .unwrap();
+    payload["transcript_path"] = path.to_str().unwrap().into();
+    fixture.hook(event, &payload);
+    let log = fixture.log();
+    assert_eq!(log[0]["signal"], "session_end");
+    assert_eq!(
+        log[0]["tokens"],
+        serde_json::json!({
+            "input": 122, "cached_input": 80, "cache_creation_input": 27,
+            "output": 18, "reasoning_output": 0
+        })
+    );
+    assert!(!log[0].to_string().contains("example private"));
+}
+
+#[test]
+fn reads_large_claude_transcripts_and_skips_oversized_lines() {
+    let fixture = Fixture::new();
+    let event = "claude:SessionEnd";
+    let mut payload = fixture.payload(event);
+    let path = fixture.root.join("transcript.jsonl");
+    let subagents = fixture.root.join("transcript/subagents");
+    fs::create_dir_all(&subagents).unwrap();
+    let padding = " ".repeat(4 * 1024 * 1024);
+    let first = r#"{"type":"assistant","message":{"id":"before","usage":{"input_tokens":6,"output_tokens":1}}}"#;
+    let oversized = r#"{"type":"assistant","message":{"id":"ignored","usage":{"input_tokens":1000,"output_tokens":1000}}}"#;
+    for (path, transcript) in [
+        (
+            path.clone(),
+            include_str!("fixtures/hooks/claude-transcript.jsonl"),
+        ),
+        (
+            subagents.join("agent-example.jsonl"),
+            include_str!("fixtures/hooks/claude-subagent.jsonl"),
+        ),
+    ] {
+        let mut file = fs::File::create(path).unwrap();
+        writeln!(file, "{first}").unwrap();
+        writeln!(file, "{oversized}{padding}").unwrap();
+        file.write_all(transcript.trim_end().as_bytes()).unwrap();
+    }
+    payload["transcript_path"] = path.to_str().unwrap().into();
+    fixture.hook(event, &payload);
+    assert_eq!(
+        fixture.log()[0]["tokens"],
+        serde_json::json!({
+            "input": 128, "cached_input": 80, "cache_creation_input": 27,
+            "output": 19, "reasoning_output": 0
+        })
+    );
+}
+
+#[test]
+fn finds_codex_rollout_by_creation_date_and_reads_latest_total() {
+    let fixture = Fixture::new();
+    let event = "codex:SessionEnd";
+    let mut payload = fixture.payload(event);
+    let session = "0176bb3e-7000-7000-8000-000000000001";
+    payload["session_id"] = session.into();
+    let dir = fixture.root.join("codex/sessions/2021/01/01");
+    fs::create_dir_all(&dir).unwrap();
+    let mut rollout =
+        fs::File::create(dir.join(format!("rollout-2021-01-01T00-00-00-{session}.jsonl"))).unwrap();
+    writeln!(rollout, "{}", " ".repeat(4 * 1024 * 1024)).unwrap();
+    rollout
+        .write_all(include_bytes!("fixtures/hooks/codex-rollout.jsonl"))
+        .unwrap();
+
+    fixture.hook(event, &payload);
+    let log = fixture.log();
+    assert_eq!(
+        log[0]["tokens"],
+        serde_json::json!({
+            "input": 100, "cached_input": 70, "cache_creation_input": 0,
+            "output": 15, "reasoning_output": 6
+        })
+    );
+    assert!(!log[0].to_string().contains("example private"));
+}
+
+#[test]
+fn keeps_session_end_without_usage_when_transcript_is_unavailable() {
+    let fixture = Fixture::new();
+    let event = "claude:SessionEnd";
+    let mut payload = fixture.payload(event);
+    let path = fixture.root.join("transcript.jsonl");
+    payload["transcript_path"] = path.to_str().unwrap().into();
+    fixture.hook(event, &payload);
+    fs::write(&path, "{malformed").unwrap();
+    fixture.hook(event, &payload);
+    let log = fixture.log();
+    assert_eq!(log.len(), 2);
+    assert!(
+        log.iter()
+            .all(|event| event["signal"] == "session_end" && event.get("tokens").is_none())
+    );
 }

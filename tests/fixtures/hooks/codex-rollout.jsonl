@@ -1,0 +1,4 @@
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":50,"cached_input_tokens":30,"output_tokens":10,"reasoning_output_tokens":4}}}}
+{"type":"event_msg","payload":{"type":"agent_message","message":"example private reply"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":70,"output_tokens":15,"reasoning_output_tokens":6}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":null}}

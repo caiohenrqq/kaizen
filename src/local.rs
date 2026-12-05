@@ -1,5 +1,10 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::env;
-use std::path::PathBuf;
+use std::fs::{DirBuilder, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 
 pub(crate) const EVENT_LOG: &str = "events.jsonl";
 
@@ -7,8 +12,74 @@ pub(crate) fn state_dir() -> Option<PathBuf> {
     local_dir("XDG_STATE_HOME", ".local/state").map(|path| path.join("kaizen"))
 }
 
+pub(crate) fn create_state(dir: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)
+}
+
+pub(crate) fn lock_event_log(dir: &Path) -> io::Result<File> {
+    let log = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(dir.join(EVENT_LOG))?;
+    // Serialize writes including a possible short write on the append descriptor.
+    log.lock()?;
+    Ok(log)
+}
+
+pub(crate) fn append_event(mut log: &File, record: &Value, line: &mut Vec<u8>) -> io::Result<()> {
+    line.clear();
+    serde_json::to_writer(&mut *line, record)?;
+    line.push(b'\n');
+    log.write_all(line)
+}
+
 pub(crate) fn config_dir() -> Option<PathBuf> {
     config_home().map(|path| path.join("kaizen"))
+}
+
+pub(crate) fn codex_home() -> Option<PathBuf> {
+    local_dir("CODEX_HOME", ".codex")
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+pub(crate) struct Tokens {
+    pub input: u64,
+    pub cached_input: u64,
+    pub cache_creation_input: u64,
+    pub output: u64,
+    pub reasoning_output: u64,
+}
+
+impl Tokens {
+    pub(crate) fn from_claude(usage: &Value) -> Option<Self> {
+        let optional_count = |field| match usage.get(field) {
+            None | Some(Value::Null) => Some(0),
+            Some(value) => value.as_u64(),
+        };
+        let cached_input = optional_count("cache_read_input_tokens")?;
+        let cache_creation_input = optional_count("cache_creation_input_tokens")?;
+        Some(Self {
+            input: usage["input_tokens"]
+                .as_u64()?
+                .checked_add(cached_input)?
+                .checked_add(cache_creation_input)?,
+            cached_input,
+            cache_creation_input,
+            output: usage["output_tokens"].as_u64()?,
+            reasoning_output: 0,
+        })
+    }
+
+    pub(crate) fn add(&mut self, other: Self) {
+        self.input = self.input.saturating_add(other.input);
+        self.cached_input = self.cached_input.saturating_add(other.cached_input);
+        self.cache_creation_input = self
+            .cache_creation_input
+            .saturating_add(other.cache_creation_input);
+        self.output = self.output.saturating_add(other.output);
+        self.reasoning_output = self.reasoning_output.saturating_add(other.reasoning_output);
+    }
 }
 
 pub(crate) fn config_home() -> Option<PathBuf> {
