@@ -84,7 +84,10 @@ fn capture(selector: &str, stdin: impl Read) -> Option<()> {
     }
 
     // Claude hooks inherit CLAUDECODE from their own top-level session.
-    let delegated = harness == Harness::Codex && std::env::var_os("CLAUDECODE").is_some();
+    let delegated = match harness {
+        Harness::Claude => std::env::var_os("CODEX_THREAD_ID").is_some_and(|id| !id.is_empty()),
+        Harness::Codex => std::env::var_os("CLAUDECODE").is_some(),
+    };
     let mut signals = if event == "UserPromptSubmit" && !delegated {
         prompt_signals(data["prompt"].as_str().unwrap_or_default())
     } else {
