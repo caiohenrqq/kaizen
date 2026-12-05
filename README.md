@@ -118,7 +118,7 @@ See the [stats reference](docs/stats.md) for setup, counting rules, and output f
 ### Friday retro
 
 `kaizen install` enables a systemd user timer for Friday at 17:00 local time. Sign in to Claude Code and GitHub CLI, and configure Git push access before running the retro.
-Run `kaizen retro --dry-run` from the checkout root to preview the diff and summary. The [retro program](retro/program.md) guides Claude's proposals. Kaizen checks the evidence, judges trials, and renews omitted review dates by three calendar months.
+Run `kaizen retro --dry-run` from the checkout root to preview the diff and summary. The [retro program](retro/program.md) guides Claude's proposals. Kaizen checks the evidence, judges trials, and renews omitted review dates by three calendar months. Before publishing, it tests proposals against scenarios tagged with their rule IDs and drops regressions. The dry run shows the pass counts and decisions. New and reworded rules can enter trial when they have no tagged scenario or when the $3 retro eval budget stops testing.
 A published retro merges through required CI and cuts a minor release. The local summary at `$XDG_STATE_HOME/kaizen/retro-<week>.md` includes project-specific lessons, upstream changes, and Core rules due for the owner's review.
 
 ## FAQ

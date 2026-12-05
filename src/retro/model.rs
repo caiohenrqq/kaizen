@@ -184,13 +184,9 @@ fn claude<T: DeserializeOwned>(
     }
     if !output.status.success() {
         // The error stays local, but scrub it and keep one short line in case it echoes the prompt.
-        let detail = String::from_utf8_lossy(&output.stderr);
-        let detail = detail
-            .lines()
-            .rfind(|line| !line.trim().is_empty())
-            .and_then(scrub::scrub)
-            .map_or_default(|line| format!(": {}", line.chars().take(200).collect::<String>()));
-        return Err(format!("{label} failed ({}){detail}", output.status));
+        let mut error = format!("{label} failed ({})", output.status);
+        scrub::append_stderr(&mut error, &output.stderr);
+        return Err(error);
     }
     // Claude's error and result strings may include prompt excerpts.
     let mut envelope = envelope.map_err(|_| format!("{label} returned invalid JSON"))?;

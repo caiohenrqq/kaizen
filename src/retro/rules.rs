@@ -15,6 +15,7 @@ pub(super) const PROBATION: &str = "rules/probation.md";
 const WINDOW: u64 = 14 * date::MILLIS_PER_DAY;
 const MIN_SESSIONS: usize = 5;
 
+#[derive(Clone)]
 pub(super) struct Rules {
     pub shared: String,
     pub probation: String,
@@ -125,27 +126,20 @@ impl Rules {
         Ok(())
     }
 
-    pub fn edit(
-        &mut self,
-        proposals: &[Proposal],
+    pub fn validate_proposals<'a>(
+        &self,
+        proposals: &'a [Proposal],
         lessons: &BTreeSet<&str>,
         evidence: &Evidence,
-        due: &[String],
         judges: &[Judgment],
-        today: u64,
-    ) -> Result<(usize, Vec<String>), String> {
+        edit: &Edit<'_>,
+    ) -> Result<Vec<(&'a Proposal, String)>, String> {
+        let mut previews = Vec::with_capacity(proposals.len());
         let changes = proposals.iter().filter(|op| op.op != Kind::Renew).count();
         if changes > 5 {
             return Err("editor proposed more than 5 rule changes".into());
         }
         let mut edited = BTreeSet::new();
-        let categories: BTreeSet<_> = self
-            .ids()
-            .filter_map(|id| id.split_once('-'))
-            .map(|(category, _)| category.to_owned())
-            .collect();
-        let count = proposals.len();
-        let renewal = date::after_months(today, 3);
         for proposal in proposals {
             let id = &proposal.id;
             if !check::valid_id(id) || !edited.insert(id) {
@@ -179,26 +173,32 @@ impl Rules {
             {
                 return Err(format!("{id} already received a trial verdict this retro"));
             }
-            self.apply(proposal, &categories, due, today, renewal)?;
+            let mut preview = self.clone();
+            preview.apply(proposal, edit)?;
+            previews.push((proposal, preview.shared));
         }
-        let (omitted, _) = self.due(today)?;
+        Ok(previews)
+    }
+
+    pub fn edit(
+        &mut self,
+        proposals: &[&Proposal],
+        edit: &Edit<'_>,
+    ) -> Result<Vec<String>, String> {
+        for proposal in proposals {
+            self.apply(proposal, edit)?;
+        }
+        let (omitted, _) = self.due(edit.today)?;
         for id in &omitted {
             let entry = rule(&self.shared, id).ok_or("due rule disappeared")?;
             let current = fields(entry.line)?;
-            let updated = line(id, current.status, renewal, current.text);
+            let updated = line(id, current.status, edit.renewal, current.text);
             replace(&mut self.shared, id, Some(&updated))?;
         }
-        Ok((count, omitted))
+        Ok(omitted)
     }
 
-    fn apply(
-        &mut self,
-        proposal: &Proposal,
-        categories: &BTreeSet<String>,
-        due: &[String],
-        today: u64,
-        default_review: u64,
-    ) -> Result<(), String> {
+    fn apply(&mut self, proposal: &Proposal, edit: &Edit<'_>) -> Result<(), String> {
         let id = &proposal.id;
         let existing = rule(&self.shared, id);
         let probation = rule(&self.probation, id).is_some();
@@ -208,11 +208,11 @@ impl Rules {
         match proposal.op {
             Kind::Add => {
                 let category = id.split_once('-').ok_or("missing rule category")?.0;
-                if existing.is_some() || probation || !categories.contains(category) {
+                if existing.is_some() || probation || !edit.categories.contains(category) {
                     return Err(format!("{id} needs a unique ID in an existing category"));
                 }
                 let text = proposal.text.as_deref().ok_or("missing new rule text")?;
-                push(&mut self.shared, &line(id, "trial", default_review, text));
+                push(&mut self.shared, &line(id, "trial", edit.renewal, text));
             }
             Kind::DeleteFromProbation => {
                 if !probation {
@@ -246,8 +246,8 @@ impl Rules {
                             .review_by
                             .as_deref()
                             .and_then(date::parse_day)
-                            .filter(|&day| day > today + REVIEW_WINDOW && day > current.review)
-                            .filter(|_| due.iter().any(|due_id| due_id == id))
+                            .filter(|&day| day > edit.today + REVIEW_WINDOW && day > current.review)
+                            .filter(|_| edit.due.iter().any(|due_id| due_id == id))
                             .ok_or_else(|| {
                                 format!(
                                     "{id} needs a due rule and a later review date beyond 14 days"
@@ -261,6 +261,29 @@ impl Rules {
             }
         }
         Ok(())
+    }
+}
+
+pub(super) struct Edit<'a> {
+    categories: BTreeSet<String>,
+    due: &'a [String],
+    today: u64,
+    renewal: u64,
+}
+
+impl<'a> Edit<'a> {
+    pub fn new(rules: &Rules, due: &'a [String], today: u64) -> Self {
+        let categories = rules
+            .ids()
+            .filter_map(|id| id.split_once('-'))
+            .map(|(category, _)| category.to_owned())
+            .collect();
+        Self {
+            categories,
+            due,
+            today,
+            renewal: date::after_months(today, 3),
+        }
     }
 }
 

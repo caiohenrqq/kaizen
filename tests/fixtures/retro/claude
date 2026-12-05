@@ -1,6 +1,9 @@
 #!/bin/sh
 set -eu
 [ "${KAIZEN_RETRO:-}" = 1 ]
+if [ "$1" = --output-format ]; then
+    exec "${0%/*}/eval-agent" "$@"
+fi
 [ "$1 $2 $3" = "-p --safe-mode --tools" ]
 [ -z "$4" ]
 [ "$5 $6 $8 $9" = "--no-session-persistence --model --output-format json" ]
@@ -47,6 +50,7 @@ case "$model" in
                  evidence:$hashes, reason:"The same friction occurred twice."} as $add |
                 {operations: (
                     if $mode == "happy" or $mode == "scan-failure" or $mode == "release-failure" or $mode == "historical-id" or $mode == "base-change" or $mode == "tag-failure" or $mode == "release-merged" or $mode == "retro-merged" or $mode == "pr-created" or $mode == "pull-failure" or $mode == "behind" or $mode == "tag-ack-lost" then [$add]
+                    elif $mode == "eval-budget" then [$add, ($add | .id = "CODE-004")]
                     elif ($mode | startswith("text:")) then [$add | .text=($mode | ltrimstr("text:"))]
                     elif $mode == "copied-rule" then [$add | .text="Avoid USED only, as synthetic evidence in rules."]
                     elif $mode == "configured-repo" then [$add | .text="Use private-project.hidden-tools for shared checks."]
