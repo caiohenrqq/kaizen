@@ -6,6 +6,7 @@
         "nodes": [
           {
             "id": "merged",
+            "title": "feat: add sample",
             "updatedAt": "@CURRENT@",
             "mergedAt": "@TWO_WEEKS_AGO@",
             "closedAt": "@TWO_WEEKS_AGO@",
