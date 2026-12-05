@@ -1,15 +1,17 @@
-use crate::{check, local, scrub};
+use crate::{check, date, local, scrub};
 use serde_json::{Value, json};
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::Path;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAX_INPUT: u64 = 4 * 1024 * 1024;
+const MAX_SUBAGENTS: usize = 256;
 const STREAK_TTL: Duration = Duration::from_hours(24);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,11 +61,7 @@ pub(crate) fn run(selector: &str) {
 }
 
 fn capture(selector: &str, stdin: impl Read) -> Option<()> {
-    let mut input = Vec::new();
-    stdin.take(MAX_INPUT + 1).read_to_end(&mut input).ok()?;
-    if input.len() as u64 > MAX_INPUT {
-        return None;
-    }
+    let input = bounded_read(stdin).ok()?;
     let data: Value = serde_json::from_slice(&input).ok()?;
     let actual_event = data["hook_event_name"].as_str()?;
     let (harness, event) = match selector.split_once(':') {
@@ -77,12 +75,7 @@ fn capture(selector: &str, stdin: impl Read) -> Option<()> {
         return None;
     }
     let session = data["session_id"].as_str()?;
-    if session.is_empty()
-        || session.len() > 128
-        || !session
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
-    {
+    if !valid_session_id(session) {
         return None;
     }
     let cwd = Path::new(data["cwd"].as_str()?);
@@ -101,33 +94,19 @@ fn capture(selector: &str, stdin: impl Read) -> Option<()> {
     let dir = local::state_dir()?;
     // Avoid creating local state on a normal prompt.
     if signal.is_some() || !signals.is_empty() {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .ok()?;
+        local::create_state(&dir).ok()?;
     }
     let now = SystemTime::now();
     signals.extend(update_streak(&dir, now, harness, session, signal).ok()?);
     if signals.is_empty() {
         return None;
     }
+    let tokens = (event == "SessionEnd")
+        .then(|| session_tokens(harness, &data, session, now))
+        .flatten();
 
-    let common = json!({
-        "timestamp": now.duration_since(UNIX_EPOCH).ok()?.as_millis(),
-        "harness": harness.name(),
-        "event": event,
-        "session_id": session,
-        "repo": repo_name(cwd),
-    });
-    let log = OpenOptions::new()
-        .append(true)
-        .create(true)
-        .mode(0o600)
-        .open(dir.join(local::EVENT_LOG))
-        .ok()?;
-    // Serialize writes including a possible short write on the append descriptor.
-    log.lock().ok()?;
+    let common = event_fields(now, harness, event, session, cwd)?;
+    let log = local::lock_event_log(&dir).ok()?;
     let mut line = Vec::new();
     for signal in signals {
         let mut record = common.clone();
@@ -144,19 +123,214 @@ fn capture(selector: &str, stdin: impl Read) -> Option<()> {
             Signal::Failure(_) => "failure_loop",
             Signal::Compaction => "compaction",
             Signal::Start => "session_start",
-            Signal::End => "session_end",
+            Signal::End => {
+                if let Some(tokens) = tokens {
+                    record["tokens"] = json!(tokens);
+                }
+                "session_end"
+            }
             Signal::Reset => continue,
         };
         record["signal"] = json!(name);
         if delegated {
             record["delegated"] = json!(true);
         }
-        line.clear();
-        serde_json::to_writer(&mut line, &record).ok()?;
-        line.push(b'\n');
-        (&log).write_all(&line).ok()?;
+        local::append_event(&log, &record, &mut line).ok()?;
     }
     Some(())
+}
+
+fn valid_session_id(session: &str) -> bool {
+    !session.is_empty()
+        && session.len() <= 128
+        && session
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+}
+
+fn event_fields(
+    now: SystemTime,
+    harness: Harness,
+    event: &str,
+    session: &str,
+    cwd: &Path,
+) -> Option<Value> {
+    Some(json!({
+        "timestamp": now.duration_since(UNIX_EPOCH).ok()?.as_millis(),
+        "harness": harness.name(),
+        "event": event,
+        "session_id": session,
+        "repo": repo_name(cwd),
+    }))
+}
+
+fn session_tokens(
+    harness: Harness,
+    data: &Value,
+    session: &str,
+    now: SystemTime,
+) -> Option<local::Tokens> {
+    let path = data["transcript_path"]
+        .as_str()
+        .map(Path::new)
+        .filter(|path| path.is_absolute());
+    match harness {
+        Harness::Claude => claude_tokens(path?),
+        Harness::Codex => {
+            let path =
+                path.map_or_else(|| codex_rollout(session, now), |path| Some(path.into()))?;
+            codex_tokens(&path)
+        }
+    }
+}
+
+fn claude_tokens(path: &Path) -> Option<local::Tokens> {
+    let mut messages = HashMap::new();
+    read_claude_usage(path, &mut messages)?;
+    let subagents = path.with_extension("").join("subagents");
+    match fs::read_dir(subagents) {
+        Ok(entries) => {
+            for (index, entry) in entries.enumerate() {
+                if index == MAX_SUBAGENTS {
+                    return None;
+                }
+                let path = entry.ok()?.path();
+                if path.extension().is_some_and(|ext| ext == "jsonl")
+                    && path.file_name()?.as_encoded_bytes().starts_with(b"agent-")
+                {
+                    read_claude_usage(&path, &mut messages)?;
+                }
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(_) => return None,
+    }
+    (!messages.is_empty()).then(|| {
+        messages
+            .into_values()
+            .fold(local::Tokens::default(), |mut total, tokens| {
+                total.add(tokens);
+                total
+            })
+    })
+}
+
+fn read_claude_usage(path: &Path, messages: &mut HashMap<String, local::Tokens>) -> Option<()> {
+    const ASSISTANT: &[u8] = br#""type":"assistant""#;
+    let mut transcript = BufReader::new(open_regular(path)?);
+    let mut buffer = Vec::new();
+    loop {
+        buffer.clear();
+        if (&mut transcript)
+            .take(MAX_INPUT + 1)
+            .read_until(b'\n', &mut buffer)
+            .ok()?
+            == 0
+        {
+            break;
+        }
+        let line = buffer.strip_suffix(b"\n").unwrap_or(&buffer);
+        if line.len() as u64 > MAX_INPUT {
+            // The bounded read stopped inside this line. Discard its tail without allocating.
+            transcript.skip_until(b'\n').ok()?;
+            continue;
+        }
+        if !line
+            .windows(ASSISTANT.len())
+            .any(|bytes| bytes == ASSISTANT)
+        {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        if entry["type"] != "assistant" {
+            continue;
+        }
+        let message = &entry["message"];
+        if let Some(id) = message["id"].as_str().filter(|id| !id.is_empty())
+            && let Some(tokens) = local::Tokens::from_claude(&message["usage"])
+        {
+            // The final block can carry a newer usage count for the same message.
+            messages.insert(id.to_owned(), tokens);
+        }
+    }
+    Some(())
+}
+
+fn open_regular(path: &Path) -> Option<File> {
+    path.metadata().ok()?.is_file().then_some(())?;
+    File::open(path).ok()
+}
+
+fn bounded_read(input: impl Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    input.take(MAX_INPUT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_INPUT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "input exceeds read limit",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn codex_rollout(session: &str, now: SystemTime) -> Option<PathBuf> {
+    let sessions = local::codex_home()?.join("sessions");
+    let today = date::day_from_millis(
+        u64::try_from(now.duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()?,
+    );
+    // UUIDv7 IDs carry the creation date, including for sessions resumed much later.
+    let created = (session.as_bytes().get(14) == Some(&b'7'))
+        .then(|| {
+            let high = u64::from_str_radix(session.get(..8)?, 16).ok()?;
+            let low = u16::from_str_radix(session.get(9..13)?, 16).ok()?;
+            Some(date::day_from_millis((high << 16) | u64::from(low)))
+        })
+        .flatten();
+    let mut days = vec![today, today - 1, today + 1];
+    if let Some(day) = created {
+        // Rollout filenames may use the local date while the ID uses UTC.
+        days.extend([day, day - 1, day + 1]);
+    }
+    days.sort_unstable();
+    days.dedup();
+    let suffix = format!("-{session}.jsonl");
+    days.into_iter().find_map(|day| {
+        let directory = sessions.join(date::iso_date(day).replace('-', "/"));
+        fs::read_dir(directory).ok()?.flatten().find_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            (name.starts_with("rollout-") && name.ends_with(&suffix)).then(|| entry.path())
+        })
+    })
+}
+
+fn codex_tokens(path: &Path) -> Option<local::Tokens> {
+    let mut file = open_regular(path)?;
+    let start = file.metadata().ok()?.len().saturating_sub(MAX_INPUT);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_INPUT).read_to_end(&mut bytes).ok()?;
+    let mut lines = bytes.split(|&byte| byte == b'\n');
+    if start > 0 {
+        lines.next();
+    }
+    lines.rev().find_map(|line| {
+        let entry: Value = serde_json::from_slice(line).ok()?;
+        let payload = &entry["payload"];
+        if entry["type"] != "event_msg" || payload["type"] != "token_count" {
+            return None;
+        }
+        let usage = &payload["info"]["total_token_usage"];
+        Some(local::Tokens {
+            input: usage["input_tokens"].as_u64()?,
+            cached_input: usage["cached_input_tokens"].as_u64()?,
+            cache_creation_input: 0,
+            output: usage["output_tokens"].as_u64()?,
+            reasoning_output: usage["reasoning_output_tokens"].as_u64()?,
+        })
+    })
 }
 
 fn prompt_signals(prompt: &str) -> Vec<Signal<'_>> {
@@ -287,8 +461,9 @@ fn update_streak<'a>(
             let mut hasher = DefaultHasher::new();
             command.hash(&mut hasher);
             let id = hasher.finish();
-            let previous = match fs::read_to_string(&path) {
-                Ok(text) => text.split_once(' ').and_then(|(hash, count)| {
+            let previous = match File::open(&path).and_then(bounded_read) {
+                Ok(bytes) => std::str::from_utf8(&bytes).ok().and_then(|text| {
+                    let (hash, count) = text.split_once(' ')?;
                     if hash.parse::<u64>().ok()? != id {
                         return None;
                     }
