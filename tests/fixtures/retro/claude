@@ -41,7 +41,7 @@ case "$model" in
                 [.new_lessons[].hash] as $hashes |
                 {op:"add", id:"CODE-003", text:"Reuse the common helper.",
                  evidence:$hashes, reason:"The same friction occurred twice."} as $add |
-                {operations:
+                {operations: (
                     if $mode == "happy" or $mode == "scan-failure" or $mode == "release-failure" or $mode == "historical-id" or $mode == "base-change" or $mode == "tag-failure" or $mode == "release-merged" or $mode == "retro-merged" or $mode == "pr-created" or $mode == "pull-failure" or $mode == "behind" or $mode == "tag-ack-lost" then [$add]
                     elif ($mode | startswith("text:")) then [$add | .text=($mode | ltrimstr("text:"))]
                     elif $mode == "copied-rule" then [$add | .text="Avoid USED only, as synthetic evidence in rules."]
@@ -57,7 +57,7 @@ case "$model" in
                     elif $mode == "probation" then [$add | del(.text) | .op="to_probation" | .id="CODE-002"]
                     elif $mode == "delete-probation" then [$add | del(.text) | .op="delete_from_probation" | .id="CODE-004"]
                     else [] end
-                } | {is_error: false, subtype: "success", structured_output: .}
+                )} | {is_error: false, subtype: "success", structured_output: .}
             '
         ;;
     *) exit 2 ;;
