@@ -1,3 +1,4 @@
+mod eval_gate;
 mod evidence;
 mod model;
 mod publish;
@@ -7,7 +8,7 @@ mod upstream;
 use crate::{check::RULES, date, git, ledger, local};
 use evidence::Evidence;
 use publish::{Checkout, git_at};
-use rules::{PROBATION, Rules};
+use rules::{Edit, PROBATION, Rules};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, DirBuilder, OpenOptions, TryLockError};
@@ -241,18 +242,12 @@ fn plan(
     before: Rules,
     summary: &mut Summary,
 ) -> Result<Plan, String> {
-    let mut rules = Rules {
-        shared: before.shared.clone(),
-        probation: before.probation.clone(),
-    };
+    let mut rules = before.clone();
     let public_before = optional(&cwd.join(ledger::PATH))?;
     let private_before = optional(&state.join(PRIVATE_LEDGER))?;
     let mut rows = evidence::rows(&public_before)?;
     rows.extend(evidence::rows(&private_before)?);
-    let mut seen = BTreeSet::new();
-    if rows.iter().any(|row| !seen.insert(row.hash)) {
-        return Err("duplicate evidence hash in the retro ledgers".into());
-    }
+    let seen = seen_hashes(&rows)?;
     let now =
         u64::try_from(date::since_epoch()?.as_millis()).map_err(|_| "retro timestamp overflow")?;
     let trials = rules::trials(cwd, base, &before.shared)?;
@@ -311,10 +306,20 @@ fn plan(
         &editor_input(&due, &judges, &lessons, today, &evidence),
     )?;
     let lesson_hashes = lessons.iter().map(|entry| entry.hash.as_str()).collect();
-    let (edited, renewed) =
-        rules.edit(&proposals, &lesson_hashes, &evidence, &due, &judges, today)?;
+    let edit = Edit::new(&rules, &due, today);
+    let previews =
+        rules.validate_proposals(&proposals, &lesson_hashes, &evidence, &judges, &edit)?;
     rules::reject_reused_ids(cwd, base, &proposals)?;
-    summary.rules(edited, &renewed, &judges);
+    let proposals = eval_gate::filter(
+        cwd,
+        &rules.shared,
+        previews,
+        today,
+        &mut public_ledger,
+        summary,
+    )?;
+    let renewed = rules.edit(&proposals, &edit)?;
+    summary.rules(proposals.len(), &renewed, &judges);
     summary.proposals(&proposals);
     let has_other_work = public_ledger != public_before
         || rules.shared != before.shared
@@ -335,6 +340,14 @@ fn plan(
         private_before,
         private_ledger,
     })
+}
+
+fn seen_hashes<'a>(rows: &[ledger::Row<'a>]) -> Result<BTreeSet<&'a str>, String> {
+    let mut seen = BTreeSet::new();
+    if rows.iter().any(|row| !seen.insert(row.hash)) {
+        return Err("duplicate evidence hash in the retro ledgers".into());
+    }
+    Ok(seen)
 }
 
 fn append_judgments(
@@ -496,7 +509,7 @@ impl Summary {
             .push(format!("- {}. {}", entry.verdict.label(), entry.summary));
     }
 
-    fn proposals(&mut self, proposals: &[model::Proposal]) {
+    fn proposals(&mut self, proposals: &[&model::Proposal]) {
         for proposal in proposals {
             self.public
                 .push(format!("- {} {}.", proposal.op.label(), proposal.id));

@@ -2,6 +2,7 @@ use crate::{check, date};
 use std::fmt::Write;
 
 pub(crate) const PATH: &str = "retro/ledger.tsv";
+pub(crate) const EVAL_WORSE: &str = "eval_worse";
 const HEADER: &str = "date\thash\tverdict\trule_id\tsummary";
 
 pub(crate) struct Row<'a> {
@@ -34,7 +35,11 @@ impl<'a> Row<'a> {
     }
 
     pub fn is_tagged_event(&self) -> bool {
-        !self.rule.is_empty() && !matches!(self.verdict, "kept" | "reverted" | "not_enough_data")
+        !self.rule.is_empty()
+            && !matches!(
+                self.verdict,
+                "kept" | "reverted" | "not_enough_data" | EVAL_WORSE
+            )
     }
 
     pub fn append(&self, contents: &mut String) -> Result<(), String> {

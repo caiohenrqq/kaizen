@@ -1,0 +1,46 @@
+#!/bin/sh
+set -eu
+
+bin=${0%/*}
+rules="$HOME/.claude/CLAUDE.md"
+case "$(readlink "$rules")" in
+    */.kaizen-*/candidate.md) arm=candidate ;;
+    */.kaizen-*/base.md) arm=base ;;
+    *) exit 2 ;;
+esac
+test "$(cat "$HOME/.agents/skills/example/SKILL.md")" = "current skill"
+if grep -q 'CODE-003' "$bin/../checkout/rules/AGENTS.md"; then exit 2; fi
+if find "$bin/../state/kaizen" -path '*/worktree-*/rules/AGENTS.md' -exec grep -l 'CODE-003' {} + | grep -q .; then
+    exit 2
+fi
+mode=$(cat mode)
+printf '%s %s\n' "$mode" "$arm" >> "$bin/eval-runs"
+count=$(grep -cx "$mode $arm" "$bin/eval-runs")
+case "$arm:$mode:$count" in
+    candidate:*)
+        grep -q 'CODE-003 | trial' "$rules"
+        if grep -q 'CODE-004' "$rules"; then exit 2; fi
+        ;;
+    base:*)
+        if grep -q 'CODE-003\|CODE-004' "$rules"; then exit 2; fi
+        ;;
+esac
+case "$arm:$mode:$count" in
+    candidate:worse:*|candidate:budget:*|candidate:recover:1|base:recover:3|candidate:invalid:1) ;;
+    *) touch answer ;;
+esac
+cost=0.02
+if [ "$mode" = budget ]; then cost=0.65; fi
+case "$arm:$mode:$count" in
+    candidate:no-cost:1)
+        printf 'private harness stderr\n' >&2
+        exit 1
+        ;;
+esac
+printf '{"type":"result","subtype":"success","total_cost_usd":%s,"usage":{"input_tokens":2,"output_tokens":3},"result":"private eval output"}\n' "$cost"
+case "$arm:$mode:$count" in
+    candidate:invalid:3|candidate:first-invalid:1)
+        printf 'private harness stderr\n' >&2
+        exit 1
+        ;;
+esac

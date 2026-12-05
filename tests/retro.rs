@@ -161,6 +161,7 @@ impl Fixture {
         let mut cmd = self.cmd(env!("CARGO_BIN_EXE_kaizen"));
         cmd.current_dir(&self.repo)
             .env("RETRO_CASE", case)
+            .env("CLAUDE_CODE_OAUTH_TOKEN", "inert fixture token")
             .arg("retro")
             .args(args);
         cmd
@@ -456,6 +457,7 @@ fn dry_run_prints_the_validated_diff_and_summary() {
     f.evidence();
     let output = success(f.retro("happy", &["--dry-run"]));
     assert!(output.contains("+- CODE-003 | trial"));
+    assert!(output.contains("Eval CODE-003. not evaluated (no tagged scenario)"));
     assert!(output.contains("diff --git") && output.contains("Dry run."));
     assert!(output.contains("Friction per 10 sessions"));
     f.assert_no_publish();
@@ -965,5 +967,146 @@ fn captures_retro_model_usage_with_hooks_disabled() {
         assert_eq!(event["retro"], true);
         assert_eq!(event["tokens"]["input"], input);
         assert_eq!(event["tokens"]["output"], output);
+    }
+}
+
+fn eval_fixture(scenarios: &[(&str, &str, &str)]) -> Fixture {
+    let f = Fixture::new();
+    f.evidence();
+    let path = f.root.join("bin/eval-agent");
+    fs::write(&path, include_str!("fixtures/retro/eval-agent")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    f.write("skills/example/SKILL.md", "current skill");
+    for &(name, rule, mode) in scenarios {
+        f.write(&format!("evals/{name}/fixture/mode"), mode);
+        f.write(
+            &format!("evals/{name}/scenario.toml"),
+            &format!(
+                r#"harness = "claude"
+task = "Complete the fixture."
+rules = ["{rule}"]
+max_budget_usd = 1
+max_tokens = 40
+timeout_secs = 10
+
+[[item]]
+id = "answer"
+role = "planted"
+cause = [{{ type = "path_exists", path = "mode" }}]
+pass = [{{ type = "path_exists", path = "answer" }}]
+"#
+            ),
+        );
+    }
+    f.commit("Seed tagged scenarios", &days_ago(0));
+    f
+}
+
+#[test]
+fn retro_evaluates_only_tags_and_retests_disagreement_before_deciding() {
+    let f = eval_fixture(&[
+        ("a-agree", "CODE-003", "agree"),
+        ("b-recover", "CODE-003", "recover"),
+        ("c-unrelated", "CODE-005", "worse"),
+    ]);
+    let output = success(f.retro("happy", &["--dry-run"]));
+    assert!(output.contains("a-agree/\"answer\" candidate 1/1 base 1/1."));
+    assert!(output.contains("b-recover/\"answer\" candidate 2/3 base 2/3. accepted"));
+    assert!(output.contains("+- CODE-003 | trial"));
+    let calls = fs::read_to_string(f.root.join("bin/eval-runs")).unwrap();
+    assert_eq!(
+        calls,
+        "agree candidate\nagree base\n".to_owned() + &"recover candidate\nrecover base\n".repeat(3)
+    );
+    f.assert_no_publish();
+}
+
+#[test]
+fn retro_drops_a_regression_and_publishes_only_a_redacted_ledger_reason() {
+    let f = eval_fixture(&[("tagged", "CODE-003", "worse")]);
+    let output = success(f.retro("happy", &["--dry-run"]));
+    assert!(output.contains("tagged/\"answer\" candidate 0/3 base 3/3. dropped (eval worse)"));
+    assert!(!output.contains("+- CODE-003 | trial"));
+    assert!(output.contains("\teval_worse\tCODE-003\tScenario tagged, item \"answer\" regressed."));
+    assert!(!output.contains("private eval output"));
+    f.assert_no_publish();
+
+    success(f.retro("happy", &[]));
+    assert!(
+        !f.remote(&["show", &format!("main:{RULES}")])
+            .contains("CODE-003")
+    );
+    let ledger = f.remote(&["show", &format!("main:{LEDGER}")]);
+    assert!(ledger.contains("\teval_worse\tCODE-003\tScenario tagged, item \"answer\" regressed."));
+    assert!(!ledger.contains("private eval output"));
+    f.assert_clean();
+}
+
+#[test]
+fn retro_stops_before_the_next_unaffordable_run_and_records_eval_usage() {
+    let f = eval_fixture(&[
+        ("a-early", "CODE-003", "budget"),
+        ("b-later", "CODE-004", "agree"),
+    ]);
+    let output = success(f.retro("eval-budget", &["--dry-run"]));
+    for id in ["CODE-003", "CODE-004"] {
+        assert!(output.contains(&format!("Eval {id}.")));
+        assert!(output.contains(&format!("+- {id} | trial")));
+    }
+    assert!(output.contains("a-early/\"answer\" candidate 0/2 base 2/2. not evaluated (eval budget stopped), ships as a trial"));
+    assert!(
+        output.contains("Eval CODE-004. not evaluated (eval budget stopped), ships as a trial")
+    );
+    assert!(!output.contains("\teval_worse\t"));
+    let calls = fs::read_to_string(f.root.join("bin/eval-runs")).unwrap();
+    assert_eq!(calls, "budget candidate\nbudget base\n".repeat(2));
+
+    let log = fs::read_to_string(f.state.join("events.jsonl")).unwrap();
+    assert!(!log.contains("private eval output"));
+    let usage: Vec<_> = log
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|event| event["eval"] == true)
+        .collect();
+    assert_eq!(usage.len(), 4);
+    assert!(usage.iter().all(|event| event["signal"] == "session_usage"
+        && event["delegated"] == true
+        && event["tokens"]["output"] == 3));
+    let output = success(
+        f.cmd(env!("CARGO_BIN_EXE_kaizen"))
+            .current_dir(&f.repo)
+            .args(["stats", "--json"])
+            .output()
+            .unwrap(),
+    );
+    let stats: serde_json::Value = serde_json::from_str(&output).unwrap();
+    let week = stats["weeks"].as_array().unwrap().last().unwrap();
+    assert_eq!(week["by_harness"]["claude-eval"]["tokens"]["input"], 8);
+    assert_eq!(week["by_harness"]["claude-eval"]["tokens"]["output"], 12);
+    f.assert_no_publish();
+}
+
+#[test]
+fn incomplete_valid_comparisons_ship_as_trials() {
+    for (mode, counts, calls) in [
+        ("invalid", "candidate 1/2 base 3/3.", 6),
+        ("first-invalid", "candidate 2/2 base 3/3.", 6),
+        ("no-cost", "invalid runs candidate 1 base 0.", 1),
+    ] {
+        let f = eval_fixture(&[("tagged", "CODE-003", mode)]);
+        let output = success(f.retro("happy", &["--dry-run"]));
+        assert!(output.contains(counts), "{output}");
+        assert!(output.contains("inconclusive (too few valid eval runs), ships as a trial"));
+        assert!(output.contains("+- CODE-003 | trial"));
+        assert!(!output.contains("\teval_worse\t"));
+        assert!(!output.contains("private harness stderr"));
+        assert_eq!(
+            fs::read_to_string(f.root.join("bin/eval-runs"))
+                .unwrap()
+                .lines()
+                .count(),
+            calls,
+        );
+        f.assert_no_publish();
     }
 }

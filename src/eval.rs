@@ -1,9 +1,12 @@
 mod checks;
 mod credentials;
 mod fixture;
+mod gate;
 mod runner;
 mod scenario;
 mod stream;
+
+pub(crate) use gate::Gate;
 
 use crate::{
     hook::Harness,
