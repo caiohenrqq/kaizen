@@ -247,6 +247,11 @@ fn opens_an_auto_rebase_pr_and_updates_default_after_merge() {
     );
     assert_eq!(fixture.git(&fixture.repo, &["status", "--porcelain"]), "");
     assert_eq!(fixture.git(&fixture.remote, &["tag"]), "");
+    assert!(
+        fs::read_to_string(fixture.repo.join("retro/operations.tsv"))
+            .unwrap()
+            .contains("\tchange\tCODE-001\tCODE-001\topen\thotfix\t\t\n")
+    );
 }
 
 #[test]

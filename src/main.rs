@@ -28,6 +28,7 @@ Commands:
   hook <EVENT>                             Capture a local hook signal from stdin
   hotfix --rule <ID> --evidence <SUMMARY>  Submit a rule trial from this checkout
   install [--plan]                         Set up shared rules, skills, hooks, and retro timers
+  record --pr <n> --signal <key>            Record a manual change for the retro to grade
   retro [--dry-run | --daily]               Review evidence and release weekly rule changes
   stats [--weeks N] [--json]               Count weekly friction from local events and GitHub
 
@@ -53,6 +54,7 @@ fn main() -> ExitCode {
     let result = match option.to_str() {
         Some("eval") => return eval::command(args),
         Some("hotfix") => hotfix::run(args),
+        Some("record") => retro::record(args),
         Some("stats") => {
             let Some(options) = stats::parse(args) else {
                 return unexpected_arguments();

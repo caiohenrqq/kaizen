@@ -1,4 +1,4 @@
-use crate::{check, git};
+use crate::{check, git, retro};
 use check::{RULES, rule, rule_id, section};
 use std::ffi::OsString;
 use std::fs;
@@ -93,7 +93,7 @@ fn submit(id: &str, evidence: &str) -> Result<(), String> {
         return Err(format!("{id} is too long for a hotfix commit title"));
     }
     let origin = git::run(&["remote", "get-url", "origin"])?;
-    let commit = commit_hotfix(&branch, base, &updated, &title, evidence)?;
+    let commit = commit_hotfix(&branch, base, &updated, &title, evidence, id)?;
     ensure_edit_unchanged(&head, &original)?;
     println!("Saved {id} on {branch}.");
 
@@ -157,6 +157,7 @@ fn commit_hotfix(
     contents: &str,
     title: &str,
     evidence: &str,
+    id: &str,
 ) -> Result<String, String> {
     // Commit in a separate worktree so Git and hook failures leave the original edit intact.
     let worktree = std::env::temp_dir().join(format!(
@@ -174,6 +175,13 @@ fn commit_hotfix(
     let result = (|| {
         fs::write(worktree.join(RULES), contents)
             .map_err(|error| format!("cannot write {RULES}: {error}"))?;
+        let operations = retro::record_hotfix(&worktree, id, branch)?;
+        git::output(
+            Command::new("git")
+                .current_dir(&worktree)
+                .args(["add", "--", retro::OPERATIONS]),
+            "stage hotfix ledger",
+        )?;
         git::output(
             Command::new("git").current_dir(&worktree).args([
                 "commit",
@@ -184,6 +192,7 @@ fn commit_hotfix(
                 &format!("Evidence: {evidence}"),
                 "--",
                 RULES,
+                retro::OPERATIONS,
             ]),
             "git commit",
         )?;
@@ -200,7 +209,11 @@ fn commit_hotfix(
             "-r",
             commit.trim(),
         ])?;
-        if files != format!("{RULES}\n") || git::rules(commit.trim())? != contents {
+        let saved = git::run(&["show", &format!("{}:{}", commit.trim(), retro::OPERATIONS)])?;
+        if files != format!("{}\n{RULES}\n", retro::OPERATIONS)
+            || git::rules(commit.trim())? != contents
+            || saved != operations
+        {
             return Err("the hotfix commit differs from the validated edit".into());
         }
         git::output(
