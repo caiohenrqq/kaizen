@@ -65,6 +65,7 @@ esac
         let mut command = Command::new(program);
         command
             .env("HOME", &self.home)
+            .env_remove("XDG_CONFIG_HOME")
             .env("XDG_DATA_HOME", self.home.join(".local/share"))
             .env("TMPDIR", &self.root)
             .env("CODEX_HOME", self.root.join("account"))
@@ -534,4 +535,27 @@ fn plans_installs_and_preserves_foreign_timer_units() {
             .count(),
         1
     );
+}
+
+#[test]
+fn installs_timer_in_the_xdg_config_home() {
+    let fixture = Fixture::new();
+    let config = fixture.root.join("custom");
+    let units = config.join("systemd/user");
+    for args in [&["--plan"][..], &[]] {
+        let output = success(
+            fixture
+                .installer(args)
+                .env("XDG_CONFIG_HOME", &config)
+                .output()
+                .unwrap(),
+        );
+        assert!(output.contains(units.to_str().unwrap()));
+        assert_eq!(
+            units.join("kaizen-retro.service").is_file(),
+            args.is_empty()
+        );
+        assert_eq!(units.join("kaizen-retro.timer").is_file(), args.is_empty());
+    }
+    assert!(!fixture.home.join(".config/systemd/user").exists());
 }
