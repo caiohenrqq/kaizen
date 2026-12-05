@@ -498,6 +498,8 @@ fn records_eval_usage_as_its_own_stats_group() {
         .args(["stats", "--json"])
         .current_dir(&fixture.repo)
         .env("XDG_STATE_HOME", fixture.root.join("state"))
+        .env("XDG_CONFIG_HOME", fixture.root.join("config"))
+        .env_remove("GH_TOKEN")
         .output()
         .unwrap();
     assert!(stats.status.success(), "{stats:?}");
