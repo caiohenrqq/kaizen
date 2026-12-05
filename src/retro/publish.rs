@@ -1,7 +1,8 @@
-use super::{command, evidence::valid_hash, optional, private_write};
+use super::{PRIVATE_LEDGER, command, evidence::valid_hash, optional, private_write};
 use crate::{check, git, hotfix};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, Value as TomlValue};
@@ -150,6 +151,8 @@ impl<'a> Checkout<'a> {
         public: &str,
         highlights: &str,
         changes: &[(&str, &str)],
+        issues: Vec<Issue>,
+        private_ledger: Option<String>,
     ) -> Result<String, String> {
         let title = format!("{RETRO_TITLE}{week}");
         let commit = self.commit(&title, changes)?;
@@ -170,6 +173,8 @@ impl<'a> Checkout<'a> {
             version: None,
             highlights: highlights.into(),
             tag_pushed: false,
+            issues,
+            private_ledger,
         });
         self.save()?;
         self.finish()
@@ -232,6 +237,14 @@ impl<'a> Checkout<'a> {
     }
 
     fn finish(&mut self) -> Result<String, String> {
+        if let Some(contents) = &self.state()?.private_ledger {
+            private_write(&self.journal_path.with_file_name(PRIVATE_LEDGER), contents)?;
+            self.journal
+                .as_mut()
+                .ok_or("missing publish state")?
+                .private_ledger = None;
+            self.save()?;
+        }
         let retro = self.merge(Stage::Retro)?;
         if self.state()?.release.is_none() {
             self.prepare_release(&retro)
@@ -303,12 +316,18 @@ impl<'a> Checkout<'a> {
                 if fetch(&self.path)? != base {
                     return Err(format!("origin/main changed while CI ran for {}", pr.url));
                 }
+                if matches!(stage, Stage::Retro) {
+                    self.deliver_issues()?;
+                }
                 self.save()?;
                 hotfix::enable_auto_merge(&pr.url, &tested)?;
             }
             hotfix::wait_for_merge_with(&pr.url, || self.save())?;
         } else if pr.state != "MERGED" {
             return Err(format!("PR {} is {}", pr.url, pr.state));
+        }
+        if matches!(stage, Stage::Retro) {
+            self.deliver_issues()?;
         }
         let pr = RemotePull::read(&self.path, &self.origin, pr.number, &pull)?;
         let merged = pr
@@ -321,6 +340,19 @@ impl<'a> Checkout<'a> {
         }
         self.verify_merge(&pr.url, merged, &tested, &base)?;
         Ok(merged.into())
+    }
+
+    fn deliver_issues(&mut self) -> Result<(), String> {
+        for index in 0..self.state()?.issues.len() {
+            let issue = &self.state()?.issues[index];
+            if issue.url.is_some() {
+                continue;
+            }
+            let url = issue.deliver(&self.path)?;
+            self.journal.as_mut().ok_or("missing publish state")?.issues[index].url = Some(url);
+            self.save()?;
+        }
+        Ok(())
     }
 
     fn tested_head(&self, pr: &RemotePull, pull: &Pull) -> Result<(String, String), String> {
@@ -545,6 +577,10 @@ struct PublishState {
     version: Option<String>,
     highlights: String,
     tag_pushed: bool,
+    #[serde(default)]
+    issues: Vec<Issue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private_ledger: Option<String>,
 }
 
 impl PublishState {
@@ -988,4 +1024,97 @@ fn bump(cwd: &Path) -> Result<(String, String, String), String> {
         *value = replacement;
     }
     Ok((new, manifest.to_string(), lock.to_string()))
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Issue {
+    pub hash: String,
+    pub repo: String,
+    pub title: String,
+    pub body: String,
+    pub kaizen: bool,
+    pub url: Option<String>,
+}
+
+impl Issue {
+    fn deliver(&self, cwd: &Path) -> Result<String, String> {
+        // GitHub can create an issue even if the client loses the response.
+        let found = git::output(
+            command("gh", cwd).args([
+                "issue",
+                "list",
+                "--repo",
+                &self.repo,
+                "--state",
+                "all",
+                "--search",
+                &format!("\"{}\" in:title", self.title),
+                "--json",
+                "title,url",
+            ]),
+            "find pending retro issue",
+        )?;
+        let found: Vec<Value> =
+            serde_json::from_str(&found).map_err(|_| "invalid retro issue list")?;
+        if let Some(issue) = found.iter().find(|issue| issue["title"] == self.title) {
+            return self.issue_url(issue["url"].as_str().unwrap_or_default());
+        }
+        let mut create = command("gh", cwd);
+        create.args([
+            "issue",
+            "create",
+            "--repo",
+            &self.repo,
+            "--title",
+            &self.title,
+            "--body-file",
+            "-",
+        ]);
+        if self.kaizen {
+            create.args(["--label", "ready-for-agent"]);
+        }
+        let output = git::input(&mut create, "create retro issue", self.body.as_bytes())?;
+        git::ensure_success(&create, "create retro issue", &output)?;
+        let url = std::str::from_utf8(&output.stdout).map_err(|_| "invalid retro issue URL")?;
+        self.issue_url(url.trim())
+    }
+
+    fn issue_url(&self, url: &str) -> Result<String, String> {
+        let prefix = format!(
+            "https://github.com/{}/issues/",
+            self.repo.to_ascii_lowercase()
+        );
+        if url
+            .to_ascii_lowercase()
+            .strip_prefix(&prefix)
+            .and_then(|number| number.parse::<u64>().ok())
+            .is_none_or(|number| number == 0)
+        {
+            return Err("invalid retro issue URL".into());
+        }
+        Ok(url.into())
+    }
+}
+
+pub(super) fn issue_receipts(state: &Path) -> Result<BTreeMap<String, String>, String> {
+    let entries =
+        fs::read_dir(state).map_err(|error| format!("cannot read retro state: {error}"))?;
+    let mut receipts = BTreeMap::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("cannot read retro state entry: {error}"))?;
+        if !entry.file_name().to_str().is_some_and(|name| {
+            name.starts_with(JOURNAL_PREFIX) && Path::new(name).extension() == Some("json".as_ref())
+        }) {
+            continue;
+        }
+        let record = optional(&entry.path())?;
+        let record: PublishState =
+            serde_json::from_str(&record).map_err(|_| "invalid weekly publish record")?;
+        for issue in record.issues {
+            if let Some(url) = &issue.url {
+                receipts.insert(issue.hash.clone(), issue.issue_url(url)?);
+            }
+        }
+    }
+    Ok(receipts)
 }

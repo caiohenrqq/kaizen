@@ -1,4 +1,5 @@
 use serde_json::json;
+use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -654,6 +655,8 @@ fn judges_old_trials_using_fixed_windows_and_restores_previous_rules() {
     assert!(output.contains("-- CODE-004 | trial"));
     assert!(output.contains("\tkept\tCODE-002\t"));
     assert!(output.contains("\treverted\tCODE-003\t"));
+    assert!(output.contains("\treword\tCODE-003\tCODE-003\treverted"));
+    assert!(output.contains("\tadd\tCODE-004\tCODE-004\treverted"));
     f.assert_no_publish();
 }
 
@@ -1044,6 +1047,10 @@ fn retro_drops_a_regression_and_publishes_only_a_redacted_ledger_reason() {
     assert!(ledger.contains("\teval_worse\tCODE-003\tScenario tagged, item \"answer\" regressed."));
     assert!(!ledger.contains("private eval output"));
     f.assert_clean();
+    assert!(
+        f.remote(&["show", &format!("main:{OPERATIONS}")])
+            .contains("\tadd\tCODE-003\tCODE-002\teval_worse")
+    );
 }
 
 #[test]
@@ -1305,4 +1312,261 @@ fn batches_skeletons_within_the_miner_input_budget() {
         fs::read_to_string(f.root.join("miner-batches")).unwrap(),
         "3\n3\n1\n"
     );
+}
+
+const OPERATIONS: &str = "retro/operations.tsv";
+const OP_HEADER: &str = "date\thash\tkind\ttarget\tsignal\tstatus\n";
+
+#[test]
+fn delivers_check_and_project_issues_only_after_the_retro_pr() {
+    let f = Fixture::new();
+    f.evidence();
+    let dry = success(f.retro("check", &["--dry-run"]));
+    assert!(dry.contains("Would open check: helper-check"));
+    assert!(!f.root.join("issue-body.md").exists());
+    f.assert_no_publish();
+
+    success(f.retro("check", &[]));
+    assert_eq!(
+        fs::read_to_string(f.root.join("issue-repo")).unwrap(),
+        "caiohenrqq/kaizen\n"
+    );
+    assert_eq!(
+        fs::read_to_string(f.root.join("issue-body.md")).unwrap(),
+        "Detect missing helper reuse.\n\nSignal: CODE-002\n"
+    );
+    assert!(
+        f.remote(&["show", &format!("main:{OPERATIONS}")])
+            .contains("\tcheck\thelper-check\tCODE-002\topen")
+    );
+
+    let f = Fixture::new();
+    for offset in 1..=2 {
+        f.log_event(0, offset, "correction", "project-marker");
+    }
+    success(f.retro("project", &[]));
+    assert!(!f.root.join("issue-body.md").exists());
+    assert!(f.summary().1.contains("Detect missing helper reuse."));
+    f.assert_no_publish();
+
+    fs::remove_file(f.state.join("retro-local.tsv")).unwrap();
+    fs::write(
+        f.root.join("config/kaizen/config.toml"),
+        "repos = [\"example/project-marker\"]\n",
+    )
+    .unwrap();
+    success(f.retro("project", &[]));
+    assert_eq!(
+        fs::read_to_string(f.root.join("issue-repo")).unwrap(),
+        "example/project-marker\n"
+    );
+    let public = f.remote(&["show", &format!("main:{OPERATIONS}")]);
+    assert!(public.contains("\tproject\thelper-check\tCODE-002\topen"));
+    assert!(!public.contains("project-marker"));
+}
+
+#[test]
+fn resumes_issue_delivery_after_a_lost_response() {
+    let f = Fixture::new();
+    f.evidence();
+    failure(f.retro("issue-ack-lost", &[]), "create retro issue failed");
+    assert!(f.root.join("issue-body.md").exists());
+    assert!(!f.root.join("auto-merges").exists());
+    success(f.retro("issue-ack-lost", &[]));
+    assert_eq!(
+        f.publish_state()["issues"][0]["url"],
+        "https://github.com/caiohenrqq/kaizen/issues/1"
+    );
+    assert_eq!(
+        fs::read_to_string(f.root.join("models")).unwrap(),
+        "sonnet\nopus\n"
+    );
+}
+
+#[test]
+fn refuses_secrets_in_issue_bodies_before_publish() {
+    let f = Fixture::new();
+    f.evidence();
+    let secret = ["ghp_", &"z".repeat(30)].concat();
+    failure(
+        f.retro_command("issue-secret", &[])
+            .env("FIXTURE_SECRET", &secret)
+            .output()
+            .unwrap(),
+        "redacted one-line reason",
+    );
+    assert!(!f.root.join("issue-body.md").exists());
+    assert!(!f.summary().1.contains(&secret));
+    f.assert_no_publish();
+}
+
+#[test]
+fn requires_cheaper_reasons_and_a_probation_move_at_the_line_cap() {
+    let f = Fixture::new();
+    f.evidence();
+    for case in ["no-cheaper", "empty-cheaper"] {
+        failure(f.retro(case, &["--dry-run"]), "cheaper reason");
+    }
+    for case in ["no-signal", "unknown-signal"] {
+        failure(
+            f.retro(case, &["--dry-run"]),
+            "requires a redacted finding key",
+        );
+    }
+    let mut shared = INITIAL.to_owned();
+    for index in 0..150 - shared.lines().count() {
+        writeln!(
+            shared,
+            "- CAP-{index:03} | active | 2099-01-01 | Keep this entry."
+        )
+        .unwrap();
+    }
+    f.write(RULES, &shared);
+    f.commit("Fill the shared file", &days_ago(0));
+    failure(f.retro("at-cap", &["--dry-run"]), "requires to_probation");
+    assert!(success(f.retro("at-cap-with-move", &["--dry-run"])).contains("CODE-002 | probation"));
+    f.assert_no_publish();
+}
+
+#[test]
+fn rejects_repeated_operations_until_they_cite_newer_evidence() {
+    let f = Fixture::new();
+    f.write(
+        OPERATIONS,
+        &format!(
+            "{OP_HEADER}{}\t{}\tcheck\thelper-check\tCODE-002\tnot_met\n",
+            days_ago(1),
+            "a".repeat(40)
+        ),
+    );
+    f.commit("Remember a rejected check", &days_ago(1));
+    f.log_event(2, 1, "correction", "sample");
+    f.log_event(1, 2, "correction", "sample");
+    failure(
+        f.retro("check", &["--dry-run"]),
+        "matches a rejected check operation",
+    );
+    f.log_event(0, 3, "correction", "sample");
+    assert!(success(f.retro("check", &["--dry-run"])).contains("Would open check"));
+}
+
+#[test]
+fn grades_operations_from_application_and_evidence_and_passes_grades_to_editor() {
+    let f = Fixture::new();
+    let mut rows = OP_HEADER.to_owned();
+    for (id, signal, digit) in [
+        ("CODE-004", "never seen", "a"),
+        ("CODE-005", "CODE-002", "b"),
+    ] {
+        writeln!(
+            rows,
+            "{}\t{}\tadd\t{id}\t{signal}\topen",
+            days_ago(9),
+            digit.repeat(40)
+        )
+        .unwrap();
+    }
+    f.write(OPERATIONS, &rows);
+    f.commit("Apply two operations", &days_ago(8));
+    writeln!(
+        rows,
+        "{}\t{}\treword\tCODE-006\tnever seen\topen",
+        days_ago(9),
+        "c".repeat(40)
+    )
+    .unwrap();
+    f.write(OPERATIONS, &rows);
+    f.commit("Apply a later operation", &days_ago(2));
+    f.log_event(6, 1, "correction", "sample");
+    let output = success(f.retro("operation-grade", &["--dry-run"]));
+    assert!(output.contains("\tadd\tCODE-004\tnever seen\tmet"));
+    assert!(output.contains("\tadd\tCODE-005\tCODE-002\tnot_met"));
+    assert!(output.contains("reword CODE-006. not_yet_gradable."));
+    f.assert_no_publish();
+}
+
+#[test]
+fn grades_issues_on_closure_and_remembers_findings_from_open_weeks() {
+    let published = Fixture::new();
+    published.evidence();
+    success(published.retro("check", &[]));
+    let rows = published.remote(&["show", &format!("main:{OPERATIONS}")]);
+
+    let f = Fixture::new();
+    let journal = f.state.join("retro-publish-2000-W01.json");
+    fs::copy(published.publish_record(), journal).unwrap();
+    f.write(OPERATIONS, &rows);
+    f.commit(
+        "Start from the previously published operation",
+        &days_ago(2),
+    );
+    let write_issue_state = |state| {
+        fs::write(
+            f.root.join("issue-state.json"),
+            json!({
+                "state": state, "createdAt": format!("{}T12:00:00Z", days_ago(8)),
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    write_issue_state("OPEN");
+    f.log_event(3, 1, "correction", "sample");
+    let output = success(f.retro("issue-grade", &["--dry-run"]));
+    assert!(output.contains("check helper-check. not_yet_gradable."));
+    assert!(output.contains("\tcheck\thelper-check\tCODE-002\topen_observed"));
+
+    f.write(OPERATIONS, &rows.replace("\topen\n", "\topen_observed\n"));
+    f.commit("Retain the observation from the open week", &days_ago(1));
+    fs::remove_file(f.state.join("events.jsonl")).unwrap();
+    write_issue_state("CLOSED");
+    let output = success(f.retro("empty", &["--dry-run"]));
+    assert!(output.contains("check helper-check. not_met."));
+    assert!(output.contains("\tcheck\thelper-check\tCODE-002\tnot_met"));
+}
+
+#[test]
+fn prunes_rejections_older_than_180_days() {
+    let f = Fixture::new();
+    f.write(
+        OPERATIONS,
+        &format!(
+            "{OP_HEADER}{}\t{}\tcheck\thelper-check\tCODE-002\tnot_met\n",
+            days_ago(181),
+            "a".repeat(40)
+        ),
+    );
+    f.commit("Seed an expired rejection", &days_ago(0));
+    f.evidence();
+    let output = success(f.retro("check", &["--dry-run"]));
+    assert!(output.contains("Would open check"));
+    assert!(output.contains(&format!("-{}\t", days_ago(181))));
+}
+
+#[test]
+fn grades_against_the_miners_normalised_summary_key() {
+    let f = Fixture::new();
+    f.write(
+        OPERATIONS,
+        &format!(
+            "{OP_HEADER}{}\t{}\treword\tCODE-004\tcheck command failures before retrying\topen\n",
+            days_ago(8),
+            "a".repeat(40)
+        ),
+    );
+    f.commit("Apply a rule before mining new sessions", &days_ago(8));
+    let session = "mining-claude";
+    let secret = ["ghp_", &"z".repeat(30)].concat();
+    mining_claude(&f, session, &secret);
+    f.log(
+        &json!({"timestamp":unix_time_ms(), "signal":"session_end", "harness":"claude",
+        "session_id":session, "cwd":f.repo.join("rules")}),
+    );
+    let output = success(
+        f.retro_command("empty", &["--dry-run"])
+            .env("FIXTURE_SECRET", &secret)
+            .output()
+            .unwrap(),
+    );
+    assert!(output.contains("\tcheck command failures before retrying\tnot_met"));
 }

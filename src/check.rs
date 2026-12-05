@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 pub(crate) const RULES: &str = "rules/AGENTS.md";
-const MAX_LINES: usize = 150;
+pub(crate) const MAX_LINES: usize = 150;
 pub(crate) const SECTIONS: [&str; 3] = ["## Core", "## Profile", "## Rules"];
 
 pub(crate) fn run(path: &OsStr) -> Result<(), String> {

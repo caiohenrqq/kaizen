@@ -2,13 +2,15 @@ mod eval_gate;
 mod evidence;
 mod mining;
 mod model;
+mod operations;
 mod publish;
 mod rules;
 mod upstream;
 
 use crate::{check, check::RULES, date, git, install, ledger, local};
 use evidence::Evidence;
-use publish::{Checkout, git_at};
+use operations::{Operations, Status};
+use publish::{Checkout, Issue, git_at};
 use rules::{Edit, PROBATION, Rules};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -178,14 +180,121 @@ struct Plan {
     public_ledger: String,
     private_before: String,
     private_ledger: String,
+    operations_before: String,
+    operations_after: String,
+    issues: Vec<Issue>,
 }
 
 impl Plan {
+    fn apply(
+        &mut self,
+        cwd: &Path,
+        base: &str,
+        input: &EditorInput<'_>,
+        proposals: &[model::Proposal],
+        operations: &mut Operations,
+        summary: &mut Summary,
+    ) -> Result<(), String> {
+        let today = input.today;
+        let evidence = input.evidence;
+        let project_lessons: BTreeMap<_, _> = input
+            .classified
+            .iter()
+            .filter_map(|entry| {
+                entry
+                    .project
+                    .as_deref()
+                    .map(|project| (entry.hash.as_str(), project))
+            })
+            .collect();
+        let mut dates: BTreeMap<_, _> = input
+            .lessons
+            .iter()
+            .map(|entry| (entry.hash.as_str(), evidence.events[&entry.hash].day))
+            .collect();
+        dates.extend(input.mined.iter().filter_map(|item| {
+            item.keys
+                .values()
+                .max()
+                .map(|&stamp| (item.hash.as_str(), date::day_from_millis(stamp)))
+        }));
+        dates.extend(
+            project_lessons
+                .keys()
+                .map(|&hash| (hash, evidence.events[hash].day)),
+        );
+        let edit = Edit::new(&self.rules, input.due, today);
+        let destinations =
+            validate_operations(proposals, operations, &dates, &project_lessons, input)?;
+        line_cap(&self.before, proposals.iter())?;
+        let previews = self
+            .rules
+            .validate_proposals(proposals, input.judges, &edit)?;
+        rules::reject_reused_ids(cwd, base, proposals)?;
+        let mut accepted = eval_gate::filter(
+            cwd,
+            &self.rules.shared,
+            previews,
+            today,
+            &mut self.public_ledger,
+            summary,
+            operations,
+        )?;
+        line_cap(&self.before, accepted.iter().copied())?;
+        let renewed = self.rules.edit(&accepted, &edit)?;
+        for proposal in accepted
+            .iter()
+            .filter(|proposal| proposal.op != model::Kind::Renew)
+        {
+            operations.add(cwd, today, proposal, Status::Open)?;
+        }
+        for (proposal, repo) in destinations {
+            let Some(repo) = repo else {
+                let project = project_lessons[proposal.evidence[0].as_str()];
+                summary
+                    .projects
+                    .entry(project.into())
+                    .or_default()
+                    .push(proposal.reason.clone());
+                continue;
+            };
+            let hash = operations.add(cwd, today, proposal, Status::Open)?;
+            let title = format!("{}: {} ({})", proposal.op.label(), proposal.id, &hash[..12]);
+            if proposal.op == model::Kind::Project {
+                summary
+                    .model_notes
+                    .push(format!("- Project issue {title} in {repo}."));
+            }
+            self.issues.push(Issue {
+                hash,
+                repo,
+                title,
+                body: format!(
+                    "{}\n\nSignal: {}\n",
+                    proposal.reason,
+                    proposal.signal.as_deref().ok_or("missing issue signal")?
+                ),
+                kaizen: proposal.op != model::Kind::Project,
+                url: None,
+            });
+            accepted.push(proposal);
+        }
+        summary.rules(accepted.len(), &renewed, input.judges);
+        summary.proposals(&accepted);
+        self.operations_after = operations.render(!self.operations_before.is_empty());
+        Ok(())
+    }
+
     fn changes(&self) -> Vec<(&str, &str)> {
         [
             (RULES, &self.before.shared, &self.rules.shared),
             (PROBATION, &self.before.probation, &self.rules.probation),
             (ledger::PATH, &self.public_before, &self.public_ledger),
+            (
+                operations::PATH,
+                &self.operations_before,
+                &self.operations_after,
+            ),
         ]
         .into_iter()
         .filter_map(|(name, before, after)| (before != after).then_some((name, after.as_str())))
@@ -214,24 +323,45 @@ fn execute(
         return Ok(status);
     }
     let cwd = &checkout.path;
-    let plan = plan(cwd, &checkout.base, state, today, week, before, summary)?;
+    let mut plan = plan(cwd, &checkout.base, state, today, week, before, summary)?;
     summary.upstream = upstream::changes(cwd)?;
+    let issues = std::mem::take(&mut plan.issues);
+    let private_ledger = (!dry && plan.private_before != plan.private_ledger)
+        .then(|| std::mem::take(&mut plan.private_ledger));
     let changes = plan.changes();
     for &(path, contents) in &changes {
         publish::stage(cwd, path, contents)?;
     }
-    if !dry && plan.private_before != plan.private_ledger {
-        private_write(&state.join(PRIVATE_LEDGER), &plan.private_ledger)?;
-    }
     if changes.is_empty() {
+        if let Some(contents) = private_ledger {
+            private_write(&state.join(PRIVATE_LEDGER), &contents)?;
+        }
         return Ok("nothing to change".into());
     }
     if dry {
+        for issue in issues {
+            println!(
+                "Would open {} in {}.",
+                issue.title,
+                if issue.kaizen {
+                    "kaizen"
+                } else {
+                    "the configured project repository"
+                }
+            );
+        }
         print!("{}", checkout.diff()?);
         return Ok(format!("Dry run. {}", summary.short()));
     }
     let public = summary.public.join("\n\n");
-    let tag = checkout.publish(week, &public, &summary.highlights(), &changes)?;
+    let tag = checkout.publish(
+        week,
+        &public,
+        &summary.highlights(),
+        &changes,
+        issues,
+        private_ledger,
+    )?;
     Ok(format!("Published {tag}. {}", summary.short()))
 }
 
@@ -245,6 +375,8 @@ fn plan(
     summary: &mut Summary,
 ) -> Result<Plan, String> {
     let mut rules = before.clone();
+    let operations_before = optional(&cwd.join(operations::PATH))?;
+    let mut operations = Operations::parse(&operations_before, today)?;
     let public_before = optional(&cwd.join(ledger::PATH))?;
     let private_before = optional(&state.join(PRIVATE_LEDGER))?;
     let mut rows = evidence::rows(&public_before)?;
@@ -271,7 +403,7 @@ fn plan(
     let classified = classify(cwd, librarian, &rules, &evidence)?;
     let mined = mining::mine(cwd, state, mining_program, &rules, &mut evidence, &seen)?;
     summary.mined(&mined, today, &mut public_ledger)?;
-    let lessons = record_classifications(
+    record_classifications(
         &classified,
         &evidence,
         &mut rows,
@@ -280,54 +412,170 @@ fn plan(
         summary,
     )?;
     let judges = rules::judge(trials, &mut rules, now, week, &evidence, &rows)?;
+    for judge in judges
+        .iter()
+        .filter(|judge| judge.verdict == rules::Verdict::Reverted)
+    {
+        operations.revert(cwd, today, judge)?;
+    }
+    let findings = operations::observations(&evidence, &classified, &rows, &mined);
+    operations.grade(cwd, state, base, now, &findings)?;
+    summary.grade_operations(&operations.grades);
     let (due, _) = rules.due(today)?;
+    let lessons: Vec<_> = classified
+        .iter()
+        .filter(|entry| entry.verdict == model::Verdict::NewLesson)
+        .collect();
+    let input = EditorInput {
+        due: &due,
+        judges: &judges,
+        lessons: &lessons,
+        mined: &mined,
+        today,
+        evidence: &evidence,
+        classified: &classified,
+        findings: &findings,
+    };
     let proposals = propose(
         cwd,
         editor,
         &rules,
         &judges,
-        classified.is_empty() && mined.is_empty() && due.is_empty(),
-        || editor_input(cwd, &due, &judges, &lessons, &mined, today, &evidence),
+        classified.is_empty() && mined.is_empty() && due.is_empty() && operations.grades.is_empty(),
+        || editor_input(cwd, &input, &operations),
     )?;
-    let lesson_hashes = lessons
-        .iter()
-        .map(|entry| entry.hash.as_str())
-        .chain(mined.iter().map(|item| item.hash.as_str()))
-        .collect();
-    let edit = Edit::new(&rules, &due, today);
-    let previews =
-        rules.validate_proposals(&proposals, &lesson_hashes, &evidence, &judges, &edit)?;
-    rules::reject_reused_ids(cwd, base, &proposals)?;
-    let proposals = eval_gate::filter(
-        cwd,
-        &rules.shared,
-        previews,
-        today,
-        &mut public_ledger,
-        summary,
-    )?;
-    let renewed = rules.edit(&proposals, &edit)?;
-    summary.rules(proposals.len(), &renewed, &judges);
-    summary.proposals(&proposals);
-    let has_other_work = public_ledger != public_before
-        || rules.shared != before.shared
-        || rules.probation != before.probation;
-    let judge_ledger = if has_other_work {
-        &mut public_ledger
-    } else {
-        &mut private_ledger
-    };
-    append_judgments(judge_ledger, &judges, today)?;
-    let base_rules = git_at(cwd, &["show", &format!("{base}:{RULES}")])?;
-    rules.validate(cwd, &base_rules)?;
-    Ok(Plan {
+    let mut plan = Plan {
         before,
         rules,
         public_before,
         public_ledger,
         private_before,
         private_ledger,
-    })
+        operations_before,
+        operations_after: String::new(),
+        issues: Vec::new(),
+    };
+    plan.apply(cwd, base, &input, &proposals, &mut operations, summary)?;
+    let has_other_work = plan.public_ledger != plan.public_before
+        || plan.rules.shared != plan.before.shared
+        || plan.rules.probation != plan.before.probation
+        || plan.operations_before != plan.operations_after;
+    let judge_ledger = if has_other_work {
+        &mut plan.public_ledger
+    } else {
+        &mut plan.private_ledger
+    };
+    append_judgments(judge_ledger, &judges, today)?;
+    let base_rules = git_at(cwd, &["show", &format!("{base}:{RULES}")])?;
+    plan.rules.validate(cwd, &base_rules)?;
+    Ok(plan)
+}
+
+fn line_cap<'a>(
+    before: &Rules,
+    proposals: impl Iterator<Item = &'a model::Proposal>,
+) -> Result<(), String> {
+    use model::Kind;
+    if before.shared.lines().count() >= check::MAX_LINES {
+        let (mut adds, mut moves) = (false, false);
+        for proposal in proposals {
+            adds |= proposal.op == Kind::Add;
+            moves |= proposal.op == Kind::ToProbation;
+        }
+        if adds && !moves {
+            return Err(format!(
+                "an add at the {}-line cap requires to_probation",
+                check::MAX_LINES
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_operations<'a>(
+    proposals: &'a [model::Proposal],
+    operations: &Operations,
+    dates: &BTreeMap<&str, u64>,
+    project_lessons: &BTreeMap<&str, &str>,
+    input: &EditorInput<'_>,
+) -> Result<Vec<(&'a model::Proposal, Option<String>)>, String> {
+    use model::Kind;
+    let evidence = input.evidence;
+    if proposals
+        .iter()
+        .filter(|proposal| proposal.op != Kind::Renew)
+        .count()
+        > 5
+    {
+        return Err("editor proposed more than 5 changes".into());
+    }
+    let mut destinations = Vec::new();
+    let mut used = BTreeSet::new();
+    for proposal in proposals {
+        let id = &proposal.id;
+        if !used.insert(id) {
+            return Err("editor used an invalid or repeated rule ID or operation target".into());
+        }
+        let hashes: BTreeSet<_> = proposal.evidence.iter().map(String::as_str).collect();
+        let repo = if proposal.op == Kind::Project {
+            let Some(project) = hashes.first().and_then(|hash| project_lessons.get(hash)) else {
+                return Err("project operation requires project-specific evidence".into());
+            };
+            if !hashes
+                .iter()
+                .all(|hash| project_lessons.get(hash) == Some(project))
+            {
+                return Err("project operation requires evidence from one project".into());
+            }
+            let mut matches = evidence
+                .repos
+                .iter()
+                .filter(|(_, name)| name.eq_ignore_ascii_case(project));
+            let repo = matches.next();
+            if matches.next().is_some() {
+                None
+            } else {
+                repo.map(|(owner, name)| format!("{owner}/{name}"))
+            }
+        } else if proposal.op.issue() {
+            Some(
+                env!("CARGO_PKG_REPOSITORY")
+                    .strip_prefix("https://github.com/")
+                    .ok_or("the kaizen repository must be a GitHub repository")?
+                    .to_owned(),
+            )
+        } else {
+            None
+        };
+        if hashes.len() < 2
+            || !hashes.iter().all(|hash| {
+                dates.contains_key(hash)
+                    && project_lessons.contains_key(hash) == (proposal.op == Kind::Project)
+            })
+        {
+            return Err(format!(
+                "{id} requires at least 2 distinct new lesson hashes or mined evidence hashes"
+            ));
+        }
+        if !evidence.public_text(&proposal.reason, 240) {
+            return Err(format!("{id} requires a redacted one-line reason"));
+        }
+        if proposal
+            .text
+            .as_deref()
+            .is_some_and(|text| !evidence.public_text(text, 500))
+        {
+            return Err(format!("{id} requires a redacted one-line instruction"));
+        }
+        operations.validate(proposal, dates, evidence, input.findings)?;
+        if proposal.op.issue() {
+            if proposal.text.is_some() || proposal.review_by.is_some() {
+                return Err(format!("{id} has unexpected issue fields"));
+            }
+            destinations.push((proposal, repo));
+        }
+    }
+    Ok(destinations)
 }
 
 fn record_classifications<'a>(
@@ -337,8 +585,7 @@ fn record_classifications<'a>(
     public_ledger: &mut String,
     private_ledger: &mut String,
     summary: &mut Summary,
-) -> Result<Vec<&'a model::Classification>, String> {
-    let mut lessons = Vec::new();
+) -> Result<(), String> {
     for entry in classified {
         let event = &evidence.events[&entry.hash];
         let row = ledger::Row {
@@ -357,14 +604,11 @@ fn record_classifications<'a>(
             row.append(private_ledger)?;
             continue;
         }
-        if entry.verdict == model::Verdict::NewLesson {
-            lessons.push(entry);
-        }
         summary.count(entry);
         row.append(public_ledger)?;
         rows.push(row);
     }
-    Ok(lessons)
+    Ok(())
 }
 
 fn program_sections(program: &str) -> Result<(&str, &str, &str), String> {
@@ -426,25 +670,52 @@ fn propose(
     )
 }
 
+struct EditorInput<'a> {
+    due: &'a [String],
+    judges: &'a [rules::Judgment],
+    lessons: &'a [&'a model::Classification],
+    mined: &'a [mining::Combined],
+    today: u64,
+    evidence: &'a Evidence,
+    classified: &'a [model::Classification],
+    findings: &'a BTreeMap<String, u64>,
+}
+
 fn editor_input(
     cwd: &Path,
-    due: &[String],
-    judges: &[rules::Judgment],
-    lessons: &[&model::Classification],
-    mined: &[mining::Combined],
-    today: u64,
-    evidence: &Evidence,
+    input: &EditorInput<'_>,
+    operations: &Operations,
 ) -> Result<Value, String> {
+    let evidence = input.evidence;
     let votes: Vec<_> = evidence.trend["weeks"]
         .as_array()
         .into_iter()
         .flatten()
         .map(|week| json!({"week": week["week"], "votes": week["votes"]}))
         .collect();
-    let lessons: Vec<_> = lessons.iter().map(|entry| {
-        let event = &evidence.events[&entry.hash];
-        json!({"hash": entry.hash, "rule_id": entry.rule_id, "signal": event.signal, "snippet": event.snippet})
-    }).collect();
+    let key = |entry: &model::Classification| {
+        evidence
+            .public_text(&entry.summary, 120)
+            .then(|| mining::summary_key(&entry.summary))
+    };
+    let lessons: Vec<_> = input
+        .lessons
+        .iter()
+        .map(|entry| {
+            let event = &evidence.events[&entry.hash];
+            json!({"hash": entry.hash, "rule_id": entry.rule_id, "signal": event.signal,
+            "finding_key": key(entry), "snippet": event.snippet})
+        })
+        .collect();
+    let project_lessons: Vec<_> = input
+        .classified
+        .iter()
+        .filter(|entry| entry.project.is_some())
+        .map(|entry| {
+            json!({"hash": entry.hash, "project": entry.project, "summary": entry.summary,
+            "finding_key": key(entry)})
+        })
+        .collect();
     let dir = cwd.join(install::SKILLS);
     let mut names = install::local_skills(&dir)?;
     names.sort();
@@ -457,9 +728,10 @@ fn editor_input(
         skills.push(json!({"name": name, "description": description}));
     }
     Ok(json!({
-        "new_lessons": lessons, "mined": mined,
-        "verdicts": judges.iter().map(rules::Judgment::json).collect::<Vec<_>>(),
-        "due": due, "today": date::iso_date(today), "weekly_votes": votes, "skills": skills
+        "new_lessons": lessons, "mined": input.mined, "project_lessons": project_lessons,
+        "verdicts": input.judges.iter().map(rules::Judgment::json).collect::<Vec<_>>(),
+        "due": input.due, "today": date::iso_date(input.today), "weekly_votes": votes, "skills": skills,
+        "operation_grades": operations.grades, "rejected_operations": operations.rejected()
     }))
 }
 
@@ -581,6 +853,14 @@ impl Summary {
         *self.counts.entry(entry.verdict).or_default() += 1;
         self.model_notes
             .push(format!("- {}. {}", entry.verdict.label(), entry.summary));
+    }
+
+    fn grade_operations(&mut self, grades: &[operations::Grade]) {
+        self.local.extend(
+            grades
+                .iter()
+                .map(|grade| format!("- {} {}. {}.", grade.kind, grade.target, grade.outcome)),
+        );
     }
 
     fn proposals(&mut self, proposals: &[&model::Proposal]) {

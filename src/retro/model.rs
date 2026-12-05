@@ -80,6 +80,10 @@ struct Findings {
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Kind {
+    Remove,
+    Check,
+    Standard,
+    Project,
     Add,
     Reword,
     ToProbation,
@@ -88,14 +92,54 @@ pub(super) enum Kind {
 }
 
 impl Kind {
+    pub const ALL: [Self; 9] = [
+        Self::Remove,
+        Self::Check,
+        Self::Standard,
+        Self::Project,
+        Self::Add,
+        Self::Reword,
+        Self::ToProbation,
+        Self::DeleteFromProbation,
+        Self::Renew,
+    ];
+
+    pub fn issue(self) -> bool {
+        matches!(
+            self,
+            Self::Remove | Self::Check | Self::Standard | Self::Project
+        )
+    }
+
     pub fn label(self) -> &'static str {
         match self {
+            Self::Remove => "remove",
+            Self::Check => "check",
+            Self::Standard => "standard",
+            Self::Project => "project",
             Self::Add => "add",
             Self::Reword => "reword",
             Self::ToProbation => "to_probation",
             Self::DeleteFromProbation => "delete_from_probation",
             Self::Renew => "renew",
         }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Cheaper {
+    remove: String,
+    check: String,
+    standard: String,
+    project: String,
+}
+
+impl Cheaper {
+    pub fn valid(&self, evidence: &Evidence) -> bool {
+        [&self.remove, &self.check, &self.standard, &self.project]
+            .into_iter()
+            .all(|reason| evidence.public_text(reason, 120))
     }
 }
 
@@ -108,6 +152,8 @@ pub(super) struct Proposal {
     pub review_by: Option<String>,
     pub evidence: Vec<String>,
     pub reason: String,
+    pub signal: Option<String>,
+    pub cheaper: Option<Cheaper>,
 }
 
 #[derive(Deserialize)]
@@ -189,12 +235,21 @@ pub(super) fn editor(
         "operations",
         &["op", "id", "evidence", "reason"],
         &json!({
-            "op": {"enum": ["add", "reword", "to_probation", "delete_from_probation", "renew"]},
+            "op": {"enum": Kind::ALL.map(Kind::label)},
             "id": {"type": "string"},
             "text": {"type": ["string", "null"]},
             "review_by": {"type": ["string", "null"]},
             "evidence": {"type": "array", "minItems": 2, "items": {"type": "string"}},
-            "reason": {"type": "string"}
+            "reason": {"type": "string"},
+            "signal": {"type": ["string", "null"]},
+            "cheaper": {
+                "type": ["object", "null"], "additionalProperties": false,
+                "required": ["remove", "check", "standard", "project"],
+                "properties": {
+                    "remove": {"type": "string"}, "check": {"type": "string"},
+                    "standard": {"type": "string"}, "project": {"type": "string"}
+                }
+            }
         }),
     );
     let prompt = format!(
