@@ -21,6 +21,7 @@ Usage: kaizen [OPTIONS] [COMMAND]
 
 Commands:
   check <FILE>                             Validate a shared rules file
+  check --skills                           Validate local skills and check upstream names
   check --core-unchanged <BASE>            Validate rules and compare Core with BASE
   hook <EVENT>                             Capture a local hook signal from stdin
   hotfix --rule <ID> --evidence <SUMMARY>  Submit a rule trial from this checkout
@@ -86,6 +87,8 @@ tests/             CLI tests
 The CLI reads its version from Cargo. The release workflow builds the same executable for musl and generates the release notes from the merged pull requests.
 
 `kaizen check` validates the shared file's section order, rule metadata, and line and sentence limits. Review-by dates are checked against the current UTC date.
+
+Run `kaizen check --skills` from the checkout root. Each local skill's single-line description must have fewer than 40 words. Its `SKILL.md` body must have fewer than 400 words. The check counts whitespace-separated words, skips reference files, and rejects names shared with upstream pins.
 
 `kaizen install` links `rules/AGENTS.md` into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`. It links local skills into `~/.claude/skills` and `~/.agents/skills`. Running it again skips links and upstream skills already installed.
 

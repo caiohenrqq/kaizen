@@ -38,6 +38,7 @@ fn unexpected_arguments_fail_with_usage_hint() {
         &["unknown"][..],
         &["--version", "extra"],
         &["check"],
+        &["check", "--skills", "extra"],
         &["check", "rules/AGENTS.md", "extra"],
         &["install", "--unknown"],
         &["install", "--plan", "extra"],
@@ -73,4 +74,13 @@ fn check_reports_the_file_and_line_on_failure() {
             .unwrap()
             .contains("rules/probation.md:1: missing ## Core")
     );
+}
+
+#[test]
+fn check_skills_accepts_the_repository_skills() {
+    let output = Command::new(env!("CARGO_BIN_EXE_kaizen"))
+        .args(["check", "--skills"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
 }
