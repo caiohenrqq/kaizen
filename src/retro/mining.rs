@@ -62,6 +62,9 @@ pub(super) struct Combined {
     pub sessions: usize,
     pub tool_calls: u64,
     pub tokens: u64,
+    pub signal: String,
+    #[serde(skip)]
+    pub keys: BTreeMap<String, u64>,
 }
 
 struct Source {
@@ -151,7 +154,7 @@ pub(super) fn mine(
             valid.push((item, cost));
         }
     }
-    combine(cwd, valid, seen)
+    combine(cwd, valid, seen, &evidence.transcripts)
 }
 
 fn run_batch(
@@ -221,10 +224,20 @@ fn keys(item: &Finding) -> (&str, [usize; 2], FindingKind, &str, Option<&str>) {
     )
 }
 
+pub(super) fn summary_key(summary: &str) -> String {
+    summary
+        .to_lowercase()
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn combine(
     cwd: &Path,
     mut valid: Vec<(Finding, (u64, u64))>,
     seen: &BTreeSet<&str>,
+    transcripts: &BTreeMap<String, super::evidence::Session>,
 ) -> Result<Vec<Combined>, String> {
     valid.sort_unstable_by(|(left, _), (right, _)| keys(left).cmp(&keys(right)));
     valid.dedup_by(|(left, _), (right, _)| keys(left) == keys(right));
@@ -232,13 +245,7 @@ fn combine(
     let mut rules = BTreeMap::new();
     let mut summaries = BTreeMap::new();
     for (index, (item, _)) in valid.iter().enumerate() {
-        let summary = item
-            .summary
-            .to_lowercase()
-            .split(|ch: char| !ch.is_alphanumeric())
-            .filter(|word| !word.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
+        let summary = summary_key(&item.summary);
         let rule_match = item
             .rule_id
             .as_deref()
@@ -265,12 +272,23 @@ fn combine(
         let (mut tool_calls, mut tokens) = (0_u64, 0_u64);
         let mut kind = FindingKind::Effort;
         let mut rule_id = None;
+        let mut keys_seen = BTreeMap::new();
         for (item, (tools, count)) in &group {
             sessions.insert(&item.session);
             kind = kind.max(item.kind);
             rule_id = rule_id.or(item.rule_id.as_ref());
             tool_calls = tool_calls.saturating_add(*tools);
             tokens = tokens.saturating_add(*count);
+            let stamp = transcripts[&item.session].timestamp;
+            for key in item
+                .rule_id
+                .iter()
+                .cloned()
+                .chain([summary_key(&item.summary)])
+            {
+                let latest = keys_seen.entry(key).or_insert(0);
+                *latest = (*latest).max(stamp);
+            }
         }
         let citations: Vec<_> = group.iter().map(|(item, _)| keys(item)).collect();
         let hash = evidence::hash(cwd, &format!("mined\n{}", json!(citations)))?;
@@ -283,6 +301,8 @@ fn combine(
                 sessions: sessions.len(),
                 tool_calls,
                 tokens,
+                signal: summary_key(&group[0].0.summary),
+                keys: keys_seen,
             });
         }
     }

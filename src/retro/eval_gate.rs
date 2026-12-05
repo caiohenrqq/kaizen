@@ -1,6 +1,7 @@
 use super::{
     Summary, evidence,
     model::{Kind, Proposal},
+    operations::{Operations, Status},
 };
 use crate::{eval::Gate, ledger};
 use std::path::Path;
@@ -12,14 +13,20 @@ pub(super) fn filter<'a>(
     today: u64,
     public_ledger: &mut String,
     summary: &mut Summary,
+    operations: &mut Operations,
 ) -> Result<Vec<&'a Proposal>, String> {
     let ids: Vec<_> = previews
         .iter()
+        .filter(|(proposal, _)| proposal.op != Kind::Renew)
         .map(|(proposal, _)| proposal.id.as_str())
         .collect();
     let mut gate = Gate::new(cwd, current, &ids)?;
     let mut accepted = Vec::new();
     for (proposal, candidate) in previews {
+        if proposal.op == Kind::Renew {
+            accepted.push(proposal);
+            continue;
+        }
         let outcome = gate
             .as_mut()
             .map(|gate| gate.compare(&proposal.id, &candidate))
@@ -39,6 +46,7 @@ pub(super) fn filter<'a>(
                 summary: reason,
             }
             .append(public_ledger)?;
+            operations.add(cwd, today, proposal, Status::EvalWorse)?;
             "dropped (eval worse)"
         } else if outcome.inconclusive {
             "inconclusive (too few valid eval runs)"

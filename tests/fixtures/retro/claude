@@ -56,6 +56,8 @@ case "$model" in
                         {verdict: "project_specific", project, summary: "Keep the local test."}
                       elif $mode == "unredacted" then
                         {summary: .snippet}
+                      elif $mode == "operation-grade" or $mode == "issue-grade" then
+                        {verdict: "covered", rule_id: "CODE-002", summary: "Use the shared helper."}
                       elif $mode == "private-name" then
                         {summary: ("Keep the rules in " + .project + ".")}
                       else {} end
@@ -83,9 +85,27 @@ case "$model" in
                     any(.mined[]; has("path") or has("lines") or has("session"))
                 ) then error("unexpected mined evidence") else . end |
                 {op:"add", id:"CODE-003", text:"Reuse the common helper.",
-                 evidence:$hashes, reason:"The same friction occurred twice."} as $add |
+                 evidence:$hashes, reason:"The same friction occurred twice.", signal:"CODE-002",
+                 cheaper:{remove:"The cause is distributed.", check:"The author intent matters.",
+                          standard:"Existing review guidance covers this.", project:"Shared across projects."}} as $add |
+                [.project_lessons[].hash] as $project_hashes |
+                {op:"check", id:"helper-check", evidence:$hashes, signal:"CODE-002",
+                 reason:"Detect missing helper reuse."} as $check |
                 {operations: (
                     if $mode == "happy" or $mode == "mining" or $mode == "scan-failure" or $mode == "release-failure" or $mode == "historical-id" or $mode == "base-change" or $mode == "tag-failure" or $mode == "release-merged" or $mode == "retro-merged" or $mode == "pr-created" or $mode == "pull-failure" or $mode == "behind" or $mode == "tag-ack-lost" then [$add]
+                    elif $mode == "no-cheaper" then [$add | del(.cheaper)]
+                    elif $mode == "no-signal" then [$check | del(.signal)]
+                    elif $mode == "unknown-signal" then [$check | .signal = "unknown key"]
+                    elif $mode == "empty-cheaper" then [$add | .cheaper.check = ""]
+                    elif $mode == "at-cap" then [$add]
+                    elif $mode == "at-cap-with-move" then [$add, ($add | del(.text, .cheaper) | .op="to_probation" | .id="CODE-002")]
+                    elif $mode == "check" or $mode == "issue-ack-lost" then [$check]
+                    elif $mode == "issue-secret" then [$check | .reason = ("Keep " + $ENV.FIXTURE_SECRET + ".")]
+                    elif $mode == "project" then [$check | .op="project" | .evidence=$project_hashes]
+                    elif $mode == "operation-grade" then
+                        if ([.operation_grades[].grade] | sort) == ["met", "not_met", "not_yet_gradable"] and
+                           any(.rejected_operations[]; .target == "CODE-005" and .status == "not_met")
+                        then [] else error("unexpected operation grades") end
                     elif $mode == "eval-budget" then [$add, ($add | .id = "CODE-004")]
                     elif ($mode | startswith("text:")) then [$add | .text=($mode | ltrimstr("text:"))]
                     elif $mode == "copied-rule" then [$add | .text="Avoid USED only, as synthetic evidence in rules."]

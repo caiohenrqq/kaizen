@@ -18,6 +18,22 @@ pub(crate) fn day_from_millis(timestamp: u64) -> u64 {
     UNIX_DAY + timestamp / MILLIS_PER_DAY
 }
 
+pub(crate) fn millis_at_day(day: u64) -> u64 {
+    day.saturating_sub(UNIX_DAY) * MILLIS_PER_DAY
+}
+
+pub(crate) fn parse_utc_time(stamp: &str) -> Option<u64> {
+    let (day, time) = stamp.strip_suffix('Z')?.split_once('T')?;
+    let day = parse_day(day)?;
+    let (hour, time) = time.split_once(':')?;
+    let (minute, second) = time.split_once(':')?;
+    let hour = u64::from(decimal(hour, 2)?);
+    let minute = u64::from(decimal(minute, 2)?);
+    let second = u64::from(decimal(second, 2)?);
+    (day >= UNIX_DAY && hour < 24 && minute < 60 && second < 60)
+        .then(|| millis_at_day(day) + (hour * 3600 + minute * 60 + second) * 1000)
+}
+
 pub(crate) fn parse_day(date: &str) -> Option<u64> {
     let (year, rest) = date.split_once('-')?;
     let (month, day) = rest.split_once('-')?;

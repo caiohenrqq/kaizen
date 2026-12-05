@@ -16,6 +16,41 @@ case "$1" in
         esac
         exit
         ;;
+    issue)
+        case "$2" in
+            list)
+                [ "$3 $5 $6 $7 $9 ${10}" = "--repo --state all --search --json title,url" ]
+                if [ -f "$FIXTURE_ROOT/issue-body.md" ] &&
+                    [ "$8" = "\"$(cat "$FIXTURE_ROOT/issue-title")\" in:title" ]; then
+                    jq -nc --arg title "$(cat "$FIXTURE_ROOT/issue-title")" \
+                        --arg url "https://github.com/$4/issues/1" '[{title:$title,url:$url}]'
+                else
+                    echo '[]'
+                fi
+                ;;
+            create)
+                [ "$3 $5 $7 $8" = "--repo --title --body-file -" ]
+                [ -f "$FIXTURE_ROOT/pr-1.md" ]
+                [ ! -e "$FIXTURE_ROOT/issue-body.md" ]
+                printf '%s\n' "$4" > "$FIXTURE_ROOT/issue-repo"
+                printf '%s\n' "$6" > "$FIXTURE_ROOT/issue-title"
+                if [ "$4" = "caiohenrqq/kaizen" ]; then
+                    [ "$9 ${10}" = "--label ready-for-agent" ]
+                else
+                    [ "$#" = 8 ]
+                fi
+                cat > "$FIXTURE_ROOT/issue-body.md"
+                [ "$RETRO_CASE" != issue-ack-lost ] || exit 1
+                echo "https://github.com/$4/issues/1"
+                ;;
+            view)
+                [ "$4 $5" = "--json createdAt,state" ]
+                cat "$FIXTURE_ROOT/issue-state.json"
+                ;;
+            *) exit 2 ;;
+        esac
+        exit
+        ;;
     pr) ;;
     *) exit 2 ;;
 esac

@@ -16,10 +16,13 @@ pub(super) struct Session {
     pub harness: hook::Harness,
     pub id: String,
     pub ended: SystemTime,
+    pub timestamp: u64,
     pub cwd: Option<PathBuf>,
 }
 
 pub(super) struct Evidence {
+    pub timestamps: BTreeMap<String, u64>,
+    pub repos: BTreeSet<(String, String)>,
     pub events: BTreeMap<String, Event>,
     pub trend: Value,
     pub sessions: Vec<(u64, String)>,
@@ -44,6 +47,8 @@ impl Evidence {
         let repos = stats::repos()?;
         let mut evidence = Self {
             events: BTreeMap::new(),
+            timestamps: BTreeMap::new(),
+            repos: BTreeSet::new(),
             trend: Value::Null,
             sessions: Vec::new(),
             transcripts: BTreeMap::new(),
@@ -57,6 +62,7 @@ impl Evidence {
         evidence.trend = stats::report(today, 4, cwd, state, &repos, |line, event| {
             evidence.observe(cwd, since..=today, earliest, seen, line, event)
         })?;
+        evidence.repos = repos;
         Ok(evidence)
     }
 
@@ -120,6 +126,7 @@ impl Evidence {
             return Ok(());
         }
         let hash = hash(cwd, line)?;
+        self.timestamps.insert(hash.clone(), timestamp);
         if friction {
             self.friction.insert(hash.clone(), timestamp);
         }
@@ -152,6 +159,7 @@ impl Evidence {
         if let Some(previous) = self.transcripts.get_mut(&key) {
             if previous.ended <= ended {
                 previous.ended = ended;
+                previous.timestamp = timestamp;
                 if let Some(cwd) = cwd {
                     previous.cwd = Some(cwd.into());
                 }
@@ -163,6 +171,7 @@ impl Evidence {
                     harness,
                     id: id.into(),
                     ended,
+                    timestamp,
                     cwd: cwd.map(Path::to_owned),
                 },
             );

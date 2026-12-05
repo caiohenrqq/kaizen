@@ -129,42 +129,16 @@ impl Rules {
     pub fn validate_proposals<'a>(
         &self,
         proposals: &'a [Proposal],
-        lessons: &BTreeSet<&str>,
-        evidence: &Evidence,
         judges: &[Judgment],
         edit: &Edit<'_>,
     ) -> Result<Vec<(&'a Proposal, String)>, String> {
         let mut previews = Vec::with_capacity(proposals.len());
-        let changes = proposals.iter().filter(|op| op.op != Kind::Renew).count();
-        if changes > 5 {
-            return Err("editor proposed more than 5 rule changes".into());
-        }
-        let mut edited = BTreeSet::new();
-        for proposal in proposals {
+        for proposal in proposals.iter().filter(|proposal| !proposal.op.issue()) {
             let id = &proposal.id;
-            if !check::valid_id(id) || !edited.insert(id) {
-                return Err("editor used an invalid or repeated rule ID".into());
-            }
-            let hashes: BTreeSet<_> = proposal.evidence.iter().map(String::as_str).collect();
-            if hashes.len() < 2 || !hashes.is_subset(lessons) {
-                return Err(format!(
-                    "{id} requires at least 2 distinct new lesson hashes or mined evidence hashes"
-                ));
-            }
-            if !evidence.public_text(&proposal.reason, 240) {
-                return Err(format!("{id} requires a redacted one-line reason"));
-            }
             if proposal.text.is_some() != matches!(proposal.op, Kind::Add | Kind::Reword)
                 || proposal.review_by.is_some() != (proposal.op == Kind::Renew)
             {
                 return Err(format!("{id} has unexpected or missing operation fields"));
-            }
-            if proposal
-                .text
-                .as_deref()
-                .is_some_and(|text| !evidence.public_text(text, 500))
-            {
-                return Err(format!("{id} requires a redacted one-line instruction"));
             }
             if proposal.op != Kind::Renew
                 && judges
@@ -453,6 +427,7 @@ fn verdict(before: (usize, usize), after: (usize, usize), votes: i64) -> Verdict
 }
 
 pub(super) struct Judgment {
+    pub kind: Kind,
     pub id: String,
     pub hash: String,
     pub verdict: Verdict,
@@ -525,6 +500,7 @@ pub(super) fn judge(
             Verdict::NotEnoughData => {}
         }
         judgments.push(Judgment {
+            kind: if trial.previous.is_some() { Kind::Reword } else { Kind::Add },
             id: trial.id,
             hash,
             verdict: outcome,
