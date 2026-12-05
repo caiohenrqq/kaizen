@@ -1,0 +1,501 @@
+use serde_json::json;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{self, Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const RULES: &str = "rules/AGENTS.md";
+const PROBATION: &str = "rules/probation.md";
+const LEDGER: &str = "retro/ledger.tsv";
+const HEADER: &str = "date\thash\tverdict\trule_id\tsummary\n";
+const INITIAL: &str = "\
+## Core
+- CODE-001 | active | 2099-01-01 | Keep the protected rule.
+
+## Profile
+
+## Rules
+- CODE-002 | active | 2099-01-01 | Use the original helper.
+";
+const PROGRAM: &str = include_str!("../retro/program.md");
+
+struct Fixture {
+    root: PathBuf,
+    repo: PathBuf,
+    state: PathBuf,
+    bare: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = loop {
+            let path = std::env::temp_dir().join(format!(
+                "kaizen-retro-test-{}-{}",
+                process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::create_dir(&path) {
+                Ok(()) => break path.canonicalize().unwrap(),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+                Err(error) => panic!("cannot create fixture: {error}"),
+            }
+        };
+        let fixture = Self {
+            repo: root.join("checkout"),
+            bare: root.join("origin.git"),
+            state: root.join("state/kaizen"),
+            root,
+        };
+        for dir in [
+            &fixture.root.join("bin"),
+            &fixture.root.join("config/kaizen"),
+            &fixture.state,
+            &fixture.root.join("home"),
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        for (name, script) in [
+            ("claude", include_str!("fixtures/retro/claude")),
+            ("gh", include_str!("fixtures/retro/gh")),
+            ("notify-send", include_str!("fixtures/retro/notify-send")),
+        ] {
+            let path = fixture.root.join("bin").join(name);
+            fs::write(&path, script).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(
+            fixture.root.join("config/kaizen/config.toml"),
+            "repos = []\n",
+        )
+        .unwrap();
+        fixture.git_at(
+            &fixture.root,
+            &["init", "--bare", "--initial-branch=main", "origin.git"],
+        );
+        fixture.git_at(&fixture.root, &["clone", "origin.git", "checkout"]);
+        fixture.write(RULES, INITIAL);
+        fixture.write(PROBATION, "");
+        fixture.write("retro/program.md", PROGRAM);
+        fixture.write("Cargo.toml", include_str!("../Cargo.toml"));
+        fixture.write("Cargo.lock", include_str!("../Cargo.lock"));
+        let today = days_ago(0);
+        fixture.commit("Seed rules", &today);
+        fixture
+    }
+
+    fn cmd(&self, program: &str) -> Command {
+        let mut path = vec![self.root.join("bin")];
+        path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+        let mut cmd = Command::new(program);
+        cmd.env("PATH", std::env::join_paths(path).unwrap())
+            .env("FIXTURE_ROOT", &self.root)
+            .env("HOME", self.root.join("home"))
+            .env("XDG_STATE_HOME", self.root.join("state"))
+            .env("XDG_CONFIG_HOME", self.root.join("config"))
+            .env("GIT_CONFIG_GLOBAL", self.root.join("gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .env("GIT_AUTHOR_NAME", "Fixture")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Fixture")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid");
+        cmd
+    }
+
+    fn git_at(&self, cwd: &Path, args: &[&str]) -> String {
+        success(
+            self.cmd("git")
+                .current_dir(cwd)
+                .args(args)
+                .output()
+                .unwrap(),
+        )
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        self.git_at(&self.repo, args)
+    }
+
+    fn remote(&self, args: &[&str]) -> String {
+        self.git_at(&self.bare, args)
+    }
+
+    fn commit(&self, title: &str, day: &str) {
+        self.git(&["add", "."]);
+        let stamp = format!("{day}T00:00:00Z");
+        success(
+            self.cmd("git")
+                .current_dir(&self.repo)
+                .env("GIT_AUTHOR_DATE", &stamp)
+                .env("GIT_COMMITTER_DATE", &stamp)
+                .args(["commit", "-m", title])
+                .output()
+                .unwrap(),
+        );
+        self.git(&["push", "origin", "main"]);
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.repo.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn retro(&self, case: &str, args: &[&str]) -> Output {
+        self.cmd(env!("CARGO_BIN_EXE_kaizen"))
+            .current_dir(&self.repo)
+            .env("RETRO_CASE", case)
+            .arg("retro")
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn log_event(&self, age: u64, offset: u64, signal: &str, project: &str) {
+        let timestamp = (unix_time_ms() / 86_400_000 - age) * 86_400_000 + offset;
+        let record = json!({
+            "timestamp":timestamp, "signal":signal, "harness":"claude",
+            "session_id":format!("test-{age}-{offset}"), "repo":project,
+            "snippet":"Raw fragment used only as synthetic evidence."
+        });
+        let mut log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.state.join("events.jsonl"))
+            .unwrap();
+        writeln!(log, "{record}").unwrap();
+    }
+
+    fn evidence(&self) {
+        self.log_event(0, 1, "correction", "sample");
+        self.log_event(0, 2, "correction", "sample");
+    }
+
+    fn summary(&self) -> (PathBuf, String) {
+        let file = fs::read_dir(&self.state)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "md"))
+            .unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        (file, text)
+    }
+
+    fn assert_clean(&self) {
+        assert_eq!(
+            self.git(&["worktree", "list", "--porcelain"])
+                .matches("worktree ")
+                .count(),
+            1
+        );
+        assert_eq!(
+            self.git(&["branch", "--list", "retro/*", "chore/release-*"]),
+            ""
+        );
+        assert_eq!(self.git(&["status", "--porcelain"]), "");
+    }
+
+    fn assert_no_publish(&self) {
+        assert_eq!(
+            self.remote(&["branch", "--format=%(refname:short)"]),
+            "main\n"
+        );
+        assert_eq!(self.remote(&["tag"]), "");
+        assert!(!self.root.join("pr-1.md").exists());
+        self.assert_clean();
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.root).unwrap();
+    }
+}
+
+fn unix_time_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        .try_into()
+        .unwrap()
+}
+
+fn date_at(offset: i64) -> String {
+    success(
+        Command::new("date")
+            .args(["-u", "-d", &format!("{offset} days"), "+%F"])
+            .output()
+            .unwrap(),
+    )
+    .trim()
+    .into()
+}
+
+fn days_ago(age: i64) -> String {
+    date_at(-age)
+}
+
+fn success(output: Output) -> String {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn failure(output: Output, expected: &str) {
+    assert!(!output.status.success());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains(expected), "{error}");
+}
+
+fn next_minor() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    let mut parts = version.split('.');
+    let major = parts.next().unwrap();
+    let minor = parts.next().unwrap().parse::<u64>().unwrap();
+    format!("{major}.{}.0", minor + 1)
+}
+
+#[test]
+fn publishes_and_tags_the_exact_release_merge_without_rejudging() {
+    let f = Fixture::new();
+    f.evidence();
+    f.log_event(0, 3, "correction", "project-marker");
+    f.write(
+        "skills/upstream.txt",
+        &format!("example/demo {} demo\n", "1".repeat(40)),
+    );
+    f.write("NOTICE", &format!("## Example\nSource: https://github.com/example/demo\nUpstream commit: {}\n\n- `src/example` → `src/next` (adapted)\n- `other` → `other` (adapted)\n", "1".repeat(40)));
+    f.commit("Pin example paths", &days_ago(0));
+    let tag = format!("v{}", next_minor());
+    assert!(success(f.retro("happy", &[])).contains("pull/2"));
+    let merge = fs::read_to_string(f.root.join("merged-2")).unwrap();
+    assert_eq!(f.remote(&["rev-parse", &format!("{tag}^{{}}")]), merge);
+    assert_eq!(f.remote(&["cat-file", "-t", &tag]), "tag\n");
+    let highlights = f.remote(&[
+        "for-each-ref",
+        "--format=%(contents)",
+        &format!("refs/tags/{tag}"),
+    ]);
+    assert!(highlights.contains("- **Weekly retro:**"));
+    assert!(
+        highlights
+            .lines()
+            .filter(|line| line.starts_with("- **"))
+            .count()
+            <= 5
+    );
+    assert_eq!(
+        fs::read_to_string(f.root.join("auto-merges")).unwrap(),
+        "1\n2\n"
+    );
+    for file in ["Cargo.toml", "Cargo.lock"] {
+        let contents = f.remote(&["show", &format!("{tag}:{file}")]);
+        assert!(contents.contains(&format!("version = \"{}\"", next_minor())));
+    }
+
+    let tracked = f.remote(&["show", &format!("main:{LEDGER}")]);
+    let private = fs::read_to_string(f.state.join("retro-projects.tsv")).unwrap();
+    let body = fs::read_to_string(f.root.join("pr-1.md")).unwrap();
+    for text in [tracked.as_str(), &body, &highlights] {
+        for secret in [
+            "project-marker",
+            "Keep the local test.",
+            "Raw fragment",
+            "src/example",
+        ] {
+            assert!(!text.contains(secret), "{text}");
+        }
+    }
+    assert_eq!(tracked.lines().count(), 3);
+    assert!(private.contains("project_specific"));
+    assert!(
+        f.remote(&["show", "main:rules/AGENTS.md"])
+            .contains("CODE-003 | trial")
+    );
+    let (path, full) = f.summary();
+    assert_eq!(
+        fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(full.contains("Project project-marker"));
+    assert!(full.contains("demo — changed upstream: 1 commits"));
+    assert!(full.contains("src/example — changed upstream: 1 commits"));
+    assert!(full.contains("other — changed upstream: 0 commits"));
+    assert!(
+        fs::read_to_string(f.root.join("notification"))
+            .unwrap()
+            .contains(&tag)
+    );
+    f.assert_clean();
+
+    success(f.retro("happy", &[]));
+    assert_eq!(
+        fs::read_to_string(f.root.join("models")).unwrap(),
+        "sonnet\nopus\n"
+    );
+    assert!(f.summary().1.contains("nothing to change"));
+    assert_eq!(f.remote(&["show", &format!("main:{LEDGER}")]), tracked);
+    assert_eq!(f.remote(&["tag"]), format!("{tag}\n"));
+    f.assert_clean();
+}
+
+#[test]
+fn rejects_the_whole_batch_at_each_model_boundary() {
+    for (case, expected) in [
+        ("too-many", "more than 5"),
+        ("missing-evidence", "2 distinct new lesson hashes"),
+        ("project-evidence", "2 distinct new lesson hashes"),
+        ("core", "only the owner may change Core"),
+        ("invalid-id", "existing category"),
+        ("delete-active", "only from probation"),
+        ("invalid-json", "invalid JSON"),
+        ("unredacted", "unredacted summary"),
+    ] {
+        let f = Fixture::new();
+        f.evidence();
+        f.log_event(0, 3, "correction", "project-marker");
+        failure(f.retro(case, &[]), expected);
+        assert!(f.summary().1.contains(expected));
+        assert!(!f.state.join("retro-projects.tsv").exists());
+        f.assert_no_publish();
+    }
+}
+
+#[test]
+fn dry_run_prints_the_validated_diff_and_summary() {
+    let f = Fixture::new();
+    f.evidence();
+    let output = success(f.retro("happy", &["--dry-run"]));
+    assert!(output.contains("+- CODE-003 | trial"));
+    assert!(output.contains("diff --git") && output.contains("Dry run."));
+    assert!(output.contains("Friction per 10 sessions"));
+    f.assert_no_publish();
+}
+
+#[test]
+fn handles_empty_weeks_and_renews_due_rules_by_default() {
+    let f = Fixture::new();
+    success(f.retro("empty", &[]));
+    assert!(!f.root.join("models").exists());
+    assert!(f.summary().1.contains("nothing to change"));
+    f.assert_no_publish();
+
+    let tomorrow = date_at(1);
+    f.write(
+        RULES,
+        &INITIAL.replace("2099-01-01 | Use", &format!("{tomorrow} | Use")),
+    );
+    f.commit("Schedule a review", &days_ago(0));
+    let output = success(f.retro("empty", &["--dry-run"]));
+    assert!(output.contains("- Renewed CODE-002 by three months by default."));
+    assert!(output.contains(&format!("-- CODE-002 | active | {tomorrow}")));
+    assert_eq!(fs::read_to_string(f.root.join("models")).unwrap(), "opus\n");
+    f.assert_no_publish();
+}
+
+#[test]
+fn only_moves_or_deletes_rules_through_probation() {
+    let f = Fixture::new();
+    f.evidence();
+    f.write(
+        PROBATION,
+        "- CODE-004 | probation | 2099-01-01 | Keep the old check.\n",
+    );
+    f.commit("Seed probation", &days_ago(0));
+    let moved = success(f.retro("probation", &["--dry-run"]));
+    assert!(moved.contains("+- CODE-002 | probation"));
+    assert!(moved.contains("-- CODE-002 | active"));
+    let deleted = success(f.retro("delete-probation", &["--dry-run"]));
+    assert!(deleted.contains("-- CODE-004 | probation"));
+    f.assert_no_publish();
+}
+
+#[test]
+fn judges_old_trials_using_fixed_windows_and_restores_previous_rules() {
+    let f = Fixture::new();
+    let before = format!("{INITIAL}- CODE-003 | active | 2099-01-01 | Keep the old check.\n");
+    // Both trial changes must have a preceding version in the default branch history.
+    f.write(RULES, &before);
+    f.commit("Record the baseline", &days_ago(32));
+    let trial = before
+        .replace("CODE-002 | active", "CODE-002 | trial")
+        .replace("original helper", "better helper")
+        .replace("CODE-003 | active", "CODE-003 | trial")
+        .replace("old check", "worse check");
+    f.write(
+        RULES,
+        &format!("{trial}- CODE-004 | trial | 2099-01-01 | Apply the extra check.\n"),
+    );
+    f.commit("Start three trials", &days_ago(15));
+    for index in 0..5 {
+        f.log_event(16, index, "session_start", "sample");
+        f.log_event(14, index, "session_start", "sample");
+    }
+    let ledger = format!(
+        "{HEADER}{}\tbefore1\tcovered\tCODE-002\tPrior friction.\n{}\tafter2\tcovered\tCODE-003\tNew friction.\n{}\tafter3\tcovered\tCODE-004\tNew friction.\n",
+        days_ago(16),
+        days_ago(14),
+        days_ago(14)
+    );
+    f.write(LEDGER, &ledger);
+    f.commit("Record tagged friction", &days_ago(0));
+    let output = success(f.retro("judge", &["--dry-run"]));
+    assert!(output.contains("+- CODE-002 | active | 2099-01-01 | Use the better helper."));
+    assert!(output.contains("+- CODE-003 | active | 2099-01-01 | Keep the old check."));
+    assert!(output.contains("-- CODE-004 | trial"));
+    assert!(output.contains("\tkept\tCODE-002\t"));
+    assert!(output.contains("\treverted\tCODE-003\t"));
+    f.assert_no_publish();
+}
+
+#[test]
+fn retains_trials_with_insufficient_sessions() {
+    let f = Fixture::new();
+    f.write(
+        RULES,
+        &INITIAL.replace("CODE-002 | active", "CODE-002 | trial"),
+    );
+    f.commit("Start trial", &days_ago(15));
+    f.log_event(16, 1, "session_start", "sample");
+    f.log_event(14, 1, "session_start", "sample");
+    let output = success(f.retro("judge", &["--dry-run"]));
+    assert!(output.contains("\tnot_enough_data\tCODE-002\t"));
+    assert!(!output.contains("+- CODE-002"));
+    f.assert_no_publish();
+}
+
+#[test]
+fn stops_on_an_open_retro_or_an_held_lock() {
+    let f = Fixture::new();
+    failure(f.retro("open-retro", &[]), "open retro PR");
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .open(f.state.join("retro.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    failure(f.retro("happy", &[]), "another retro is running");
+    f.assert_no_publish();
+}
+
+#[test]
+fn requires_a_clean_secret_scan_before_arming_either_merge() {
+    for case in ["scan-failure", "release-failure"] {
+        let f = Fixture::new();
+        f.evidence();
+        failure(f.retro(case, &[]), "could not merge (FAILED)");
+        let merges = fs::read_to_string(f.root.join("auto-merges")).unwrap_or_default();
+        assert_eq!(merges, if case == "release-failure" { "1\n" } else { "" });
+        assert_eq!(f.remote(&["tag"]), "");
+        assert!(f.summary().1.contains("Failed:"));
+        f.assert_clean();
+    }
+}

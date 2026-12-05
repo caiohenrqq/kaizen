@@ -20,7 +20,7 @@ From the kaizen checkout root, stats reads `retro/ledger.tsv` if present. Use UT
 date	hash	verdict	rule_id	summary
 ```
 
-Use the event's UTC date (`YYYY-MM-DD`), a stable hash of the event, its verdict, a shared rule ID or an empty field, and a redacted one-line summary. Keep tabs and newlines out of fields. Stats counts one event per tagged row in that event's week, regardless of verdict. Write each event once. If the ledger is absent, stats omits the rule counts.
+Use the event's UTC date (`YYYY-MM-DD`), a stable hash of the event, its verdict, a shared rule ID or an empty field, and a redacted one-line summary. Keep tabs and newlines out of fields. Stats counts one event per tagged evidence row in that event's week. Trial verdict rows use the retro's UTC date and do not contribute to friction. Kaizen keeps project-specific rows in the local state directory. Write each event once. If the public ledger is absent, stats omits the rule counts.
 
 ## JSON schema version 2
 

@@ -4,6 +4,8 @@ version = 2
 [licenses]
 version = 2
 allow = ["MIT"]
+# The serde derive toolchain uses MIT and the Unicode data license.
+exceptions = [{ allow = ["Unicode-3.0"], crate = "unicode-ident" }]
 
 [bans]
 multiple-versions = "deny"

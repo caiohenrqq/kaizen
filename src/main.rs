@@ -4,7 +4,9 @@ mod git;
 mod hook;
 mod hotfix;
 mod install;
+mod ledger;
 mod local;
+mod retro;
 mod scrub;
 mod stats;
 
@@ -20,7 +22,8 @@ Commands:
   check --core-unchanged <BASE>            Validate rules and compare Core with BASE
   hook <EVENT>                             Capture a local hook signal from stdin
   hotfix --rule <ID> --evidence <SUMMARY>  Submit a rule trial from this checkout
-  install [--plan]                         Set up shared rules, skills, and capture hooks
+  install [--plan]                         Set up shared rules, skills, hooks, and the timer
+  retro [--dry-run]                        Review weekly evidence and release rule changes
   stats [--weeks N] [--json]               Count weekly friction from local events and GitHub
 
 Options:
@@ -90,6 +93,12 @@ fn fixed_command(
             base.to_str()
                 .ok_or_else(|| "invalid Core comparison ref".into())
                 .and_then(check::run_core)
+        }
+        (Some("retro"), None, None) => retro::run(false),
+        (Some("retro"), Some(flag), None) if flag == "--dry-run" => retro::run(true),
+        (Some("retro"), Some(flag), None) if flag == "-h" || flag == "--help" => {
+            println!("Usage: kaizen retro [--dry-run]");
+            Ok(())
         }
         (Some("install"), None, None) => install::run(false),
         (Some("install"), Some(flag), None) if flag == "--plan" => install::run(true),

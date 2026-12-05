@@ -1,0 +1,543 @@
+mod evidence;
+mod model;
+mod publish;
+mod rules;
+mod upstream;
+
+use crate::{check::RULES, date, git, ledger, local};
+use evidence::Evidence;
+use publish::{Checkout, git_at};
+use rules::{PROBATION, Rules};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, DirBuilder, OpenOptions, TryLockError};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::Path;
+use std::process::Command;
+
+const REVIEW_WINDOW: u64 = 14;
+const PRIVATE_LEDGER: &str = "retro-projects.tsv";
+const PROGRAM: &str = "retro/program.md";
+
+pub(crate) fn run(dry: bool) -> Result<(), String> {
+    let today = date::today()?;
+    let week = date::iso_week(today);
+    let root = std::env::current_dir().map_err(|error| format!("cannot find checkout: {error}"))?;
+    let state = local::state_dir().ok_or("set XDG_STATE_HOME or HOME to locate retro state")?;
+    let mut summary = Summary::default();
+    let lock = match lock(&state) {
+        Ok(lock) => lock,
+        Err(error) => {
+            notify(&root, &error);
+            return Err(error);
+        }
+    };
+    let result = (|| {
+        let mut checkout = Checkout::prepare(&root, &state, &week)?;
+        let result = execute(&mut checkout, &state, today, &week, dry, &mut summary);
+        let clean = checkout.clean();
+        match (result, clean) {
+            (Err(error), Err(cleanup)) => Err(format!("{error}. Cleanup failed: {cleanup}")),
+            (Err(error), _) | (_, Err(error)) => Err(error),
+            (Ok(status), Ok(())) => Ok(status),
+        }
+    })();
+    let short = result
+        .as_deref()
+        .map_or_else(|error| format!("Failed: {error}"), str::to_owned);
+    let full = summary.render(&week, &short);
+    let saved = private_write(&state.join(format!("retro-{week}.md")), &full);
+    if dry {
+        print!("{full}");
+    }
+    notify(
+        &root,
+        &saved
+            .as_ref()
+            .err()
+            .map_or(short, |error| format!("Summary write failed: {error}")),
+    );
+    drop(lock);
+    match (result, saved) {
+        (Err(error), Err(save)) => Err(format!("{error}. Summary write failed: {save}")),
+        (Err(error), _) | (_, Err(error)) => Err(error),
+        _ => Ok(()),
+    }
+}
+
+fn lock(state: &Path) -> Result<fs::File, String> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(state)
+        .map_err(|error| format!("cannot create retro state: {error}"))?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(state.join("retro.lock"))
+        .map_err(|error| format!("cannot open retro lock: {error}"))?;
+    // Keep the lock file in place so every process locks the same inode.
+    file.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => "another retro is running".into(),
+        TryLockError::Error(error) => format!("cannot lock retro state: {error}"),
+    })?;
+    Ok(file)
+}
+
+fn notify(root: &Path, text: &str) {
+    let short: String = text
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(200)
+        .collect();
+    match command("notify-send", root)
+        .args(["--", "kaizen retro", &short])
+        .output()
+    {
+        Ok(output) if output.status.success() => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Ok(output) => eprintln!("notify-send failed ({})", output.status),
+        Err(error) => eprintln!("notify-send: {error}"),
+    }
+}
+
+fn private_write(path: &Path, text: &str) -> Result<(), String> {
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)
+        .map_err(|error| format!("cannot create private retro file: {error}"))?;
+    if let Err(error) = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&temp, path))
+    {
+        let cleanup = fs::remove_file(&temp);
+        return Err(format!(
+            "cannot save private retro file: {error}. Cleanup: {cleanup:?}"
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn command(program: &str, cwd: &Path) -> Command {
+    let mut command = if program == "gh" {
+        git::gh()
+    } else {
+        Command::new(program)
+    };
+    command
+        .current_dir(cwd)
+        .env("KAIZEN_RETRO", "1")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    command
+}
+
+pub(super) fn optional(path: &Path) -> Result<String, String> {
+    match fs::read_to_string(path) {
+        Ok(contents) => Ok(contents),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+struct Plan {
+    before: Rules,
+    rules: Rules,
+    public_before: String,
+    public_ledger: String,
+    private_before: String,
+    private_ledger: String,
+}
+
+impl Plan {
+    fn changes(&self) -> Vec<(&str, &str)> {
+        [
+            (RULES, &self.before.shared, &self.rules.shared),
+            (PROBATION, &self.before.probation, &self.rules.probation),
+            (ledger::PATH, &self.public_before, &self.public_ledger),
+        ]
+        .into_iter()
+        .filter_map(|(name, before, after)| (before != after).then_some((name, after.as_str())))
+        .collect()
+    }
+}
+
+fn execute(
+    checkout: &mut Checkout<'_>,
+    state: &Path,
+    today: u64,
+    week: &str,
+    dry: bool,
+    summary: &mut Summary,
+) -> Result<String, String> {
+    let cwd = &checkout.path;
+    let plan = plan(cwd, &checkout.base, state, today, week, summary)?;
+    summary.upstream = upstream::changes(cwd)?;
+    let changes = plan.changes();
+    for &(path, contents) in &changes {
+        publish::stage(cwd, path, contents)?;
+    }
+    if !dry && plan.private_before != plan.private_ledger {
+        private_write(&state.join(PRIVATE_LEDGER), &plan.private_ledger)?;
+    }
+    if changes.is_empty() {
+        return Ok("nothing to change".into());
+    }
+    if dry {
+        print!("{}", checkout.diff()?);
+        return Ok(format!("Dry run. {}", summary.short()));
+    }
+    let public = summary.public.join("\n\n");
+    let tag = checkout.publish(week, &public, &summary.highlights(), &changes)?;
+    checkout
+        .update_main()
+        .map_err(|error| format!("Published {tag}. Local checkout update failed: {error}"))?;
+    Ok(format!("Published {tag}. {}", summary.short()))
+}
+
+fn plan(
+    cwd: &Path,
+    base: &str,
+    state: &Path,
+    today: u64,
+    week: &str,
+    summary: &mut Summary,
+) -> Result<Plan, String> {
+    let before = Rules {
+        shared: crate::check::read(&cwd.join(RULES))?,
+        probation: optional(&cwd.join(PROBATION))?,
+    };
+    let mut rules = Rules {
+        shared: before.shared.clone(),
+        probation: before.probation.clone(),
+    };
+    let public_before = optional(&cwd.join(ledger::PATH))?;
+    let private_before = optional(&state.join(PRIVATE_LEDGER))?;
+    let mut rows = evidence::rows(&public_before)?;
+    let local_rows = evidence::rows(&private_before)?;
+    let mut seen = BTreeSet::new();
+    if rows
+        .iter()
+        .chain(&local_rows)
+        .any(|row| !seen.insert(row.hash))
+    {
+        return Err("duplicate evidence hash in the retro ledgers".into());
+    }
+    let trials = rules::trials(cwd, base, &before.shared)?;
+    let since = since(cwd, base, today)?;
+    let evidence = Evidence::collect(
+        cwd,
+        state,
+        today,
+        since,
+        rules::earliest_session(&trials, today),
+        &seen,
+    )?;
+    summary.trend(&evidence.trend);
+    let program = fs::read_to_string(cwd.join(PROGRAM))
+        .map_err(|error| format!("cannot read retro program: {error}"))?;
+    let (librarian, editor) = program
+        .split_once("## Editor\n")
+        .ok_or("retro program needs an Editor part")?;
+    let mut public_ledger = public_before.clone();
+    let mut private_ledger = private_before.clone();
+    let classified = classify(cwd, librarian, &rules, &evidence)?;
+    let mut lessons = Vec::new();
+    for entry in &classified {
+        let event = &evidence.events[&entry.hash];
+        let row = ledger::Row {
+            day: event.day,
+            hash: &entry.hash,
+            verdict: entry.verdict.label(),
+            rule: entry.rule_id.as_deref().unwrap_or_default(),
+            summary: &entry.summary,
+        };
+        if let Some(project) = &entry.project {
+            summary
+                .projects
+                .entry(project.clone())
+                .or_default()
+                .push(entry.summary.clone());
+            row.append(&mut private_ledger)?;
+            continue;
+        }
+        if entry.verdict == model::Verdict::NewLesson {
+            lessons.push(entry);
+        }
+        summary.count(entry);
+        row.append(&mut public_ledger)?;
+        rows.push(row);
+    }
+    let judges = rules::judge(trials, &mut rules, today, week, &evidence.sessions, &rows)?;
+    let (due, owner) = rules.due(today)?;
+    let proposals = if classified.is_empty()
+        && due.is_empty()
+        && judges
+            .iter()
+            .all(|judge| judge.verdict == rules::Verdict::NotEnoughData)
+    {
+        Vec::new()
+    } else {
+        editor_proposals(cwd, editor, &rules, &due, &judges, &lessons, today)?
+    };
+    let lesson_hashes = lessons.iter().map(|entry| entry.hash.as_str()).collect();
+    let (edited, renewed) =
+        rules.edit(&proposals, &lesson_hashes, &evidence, &due, &judges, today)?;
+    summary.rules(edited, &renewed, &owner, &judges);
+    let has_other_work = public_ledger != public_before
+        || rules.shared != before.shared
+        || rules.probation != before.probation;
+    append_judgments(&mut public_ledger, &judges, today, has_other_work)?;
+    rules.validate(cwd, &before.shared)?;
+    Ok(Plan {
+        before,
+        rules,
+        public_before,
+        public_ledger,
+        private_before,
+        private_ledger,
+    })
+}
+
+fn append_judgments(
+    public_ledger: &mut String,
+    judges: &[rules::Judgment],
+    today: u64,
+    has_other_work: bool,
+) -> Result<(), String> {
+    for judge in judges {
+        if has_other_work || judge.verdict != rules::Verdict::NotEnoughData {
+            ledger::Row {
+                day: today,
+                hash: &judge.hash,
+                verdict: judge.verdict.label(),
+                rule: &judge.id,
+                summary: &judge.summary,
+            }
+            .append(public_ledger)?;
+        }
+    }
+    Ok(())
+}
+
+fn editor_proposals(
+    cwd: &Path,
+    program: &str,
+    rules: &Rules,
+    due: &[String],
+    judges: &[rules::Judgment],
+    lessons: &[&model::Classification],
+    today: u64,
+) -> Result<Vec<model::Proposal>, String> {
+    let input = json!({
+        "new_lessons": lessons.iter().map(|entry| json!({"hash": entry.hash, "summary": entry.summary, "rule_id": entry.rule_id})).collect::<Vec<_>>(),
+        "verdicts": judges.iter().map(rules::Judgment::json).collect::<Vec<_>>(),
+        "due": due, "today": date::iso_date(today)
+    });
+    model::editor(
+        cwd,
+        program,
+        &format!("{}\n## Probation\n{}", rules.shared, rules.probation),
+        &input,
+    )
+}
+
+fn classify(
+    cwd: &Path,
+    program: &str,
+    rules: &Rules,
+    evidence: &Evidence,
+) -> Result<Vec<model::Classification>, String> {
+    use model::Verdict::{Covered, Noise, ProjectSpecific};
+    if evidence.events.is_empty() {
+        return Ok(Vec::new());
+    }
+    let classified = model::librarian(cwd, program, &rules.shared, evidence)?;
+    let mut seen = BTreeSet::new();
+    let ids: BTreeSet<_> = rules.ids().collect();
+    for entry in &classified {
+        let event = evidence
+            .events
+            .get(&entry.hash)
+            .ok_or("librarian returned an unknown evidence hash")?;
+        if !seen.insert(&entry.hash) {
+            return Err("librarian classified an event twice".into());
+        }
+        if matches!(event.signal.as_str(), "session_start" | "session_end")
+            && (entry.verdict != Noise || entry.rule_id.is_some())
+        {
+            return Err("librarian tagged a session boundary as evidence".into());
+        }
+        if entry.verdict == ProjectSpecific {
+            if entry.project.is_none()
+                || entry.project != event.project
+                || entry.rule_id.is_some()
+                || !model::one_line(&entry.summary, 120)
+            {
+                return Err("invalid project-specific classification".into());
+            }
+        } else if entry.project.is_some()
+            || entry.rule_id.as_deref().is_some_and(|id| !ids.contains(id))
+            || (entry.verdict == Covered && entry.rule_id.is_none())
+            || !evidence.public_text(&entry.summary, 120)
+        {
+            return Err("librarian returned an invalid rule ID or unredacted summary".into());
+        }
+    }
+    if seen.len() != evidence.events.len() {
+        return Err("librarian omitted one or more evidence hashes".into());
+    }
+    Ok(classified)
+}
+
+fn since(cwd: &Path, base: &str, today: u64) -> Result<u64, String> {
+    let last = git_at(
+        cwd,
+        &[
+            "log",
+            "--first-parent",
+            "-1",
+            "--format=%at",
+            &format!("--grep={}", publish::RETRO_TITLE),
+            "--fixed-strings",
+            base,
+        ],
+    )?;
+    if last.is_empty() {
+        return Ok(date::monday(today) - 21);
+    }
+    let stamp = last
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| "invalid last retro timestamp")?
+        .checked_mul(1000)
+        .ok_or("last retro timestamp overflow")?;
+    // Include the prior run's UTC day so later events on that day remain eligible.
+    Ok(date::day_from_millis(stamp).min(today))
+}
+
+#[derive(Default)]
+struct Summary {
+    public: Vec<String>,
+    local: Vec<String>,
+    projects: BTreeMap<String, Vec<String>>,
+    upstream: Vec<String>,
+    counts: BTreeMap<model::Verdict, usize>,
+    lessons: usize,
+    edits: usize,
+    defaults: usize,
+}
+
+impl Summary {
+    fn count(&mut self, entry: &model::Classification) {
+        *self.counts.entry(entry.verdict).or_default() += 1;
+        if entry.verdict == model::Verdict::NewLesson && self.lessons < 5 {
+            self.public.push(format!("- {}", entry.summary));
+            self.lessons += 1;
+        }
+    }
+
+    fn trend(&mut self, trend: &Value) {
+        if let Some(weeks) = trend["weeks"].as_array() {
+            for week in weeks {
+                let name = week["week"].as_str().unwrap_or_default();
+                let count = week["local"]["sessions"].as_u64().unwrap_or_default();
+                let rate = week["friction_per_10_sessions"]
+                    .as_f64()
+                    .map_or_else(|| "unavailable".into(), |rate| format!("{rate:.1}"));
+                self.local.push(format!(
+                    "- {name}. {count} sessions. Friction per 10 sessions {rate}."
+                ));
+            }
+        }
+    }
+
+    fn rules(
+        &mut self,
+        edited: usize,
+        renewed: &[String],
+        owner: &[String],
+        judges: &[rules::Judgment],
+    ) {
+        self.edits = edited;
+        self.defaults = renewed.len();
+        let total: usize = self.counts.values().sum();
+        let counts = self
+            .counts
+            .iter()
+            .map(|(verdict, count)| format!("{count} {}", verdict.label()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if total > 0 {
+            self.public
+                .insert(0, format!("Classified {total} events ({counts})."));
+        }
+        if edited > 0 || !renewed.is_empty() {
+            self.public.push(format!(
+                "Applied {edited} editor operations. Renewed {} rules by default.",
+                renewed.len()
+            ));
+        }
+        for id in renewed {
+            self.public
+                .push(format!("- Renewed {id} by three months by default."));
+        }
+        for id in owner {
+            self.local
+                .push(format!("- {id} is due for review by the Core owner."));
+        }
+        for judge in judges {
+            self.public.push(format!(
+                "- {} {}. {}",
+                judge.id,
+                judge.verdict.label(),
+                judge.summary
+            ));
+        }
+    }
+
+    fn short(&self) -> String {
+        format!(
+            "{} shared events, {} editor operations, {} default renewals.",
+            self.counts.values().sum::<usize>(),
+            self.edits,
+            self.defaults
+        )
+    }
+
+    fn highlights(&self) -> String {
+        let mut highlights = vec![format!("- **Weekly retro:** {}", self.short())];
+        highlights.extend(
+            self.public
+                .iter()
+                .filter_map(|line| line.strip_prefix("- "))
+                .take(4)
+                .map(|line| format!("- **Rules and evidence:** {line}")),
+        );
+        highlights.join("\n")
+    }
+
+    fn render(&self, week: &str, status: &str) -> String {
+        let mut full = vec![format!("# Kaizen retro {week}"), status.into()];
+        full.extend(self.public.iter().cloned());
+        full.extend(self.local.iter().cloned());
+        for (project, lessons) in &self.projects {
+            full.push(format!("## Project {project}"));
+            full.extend(lessons.iter().map(|lesson| format!("- {lesson}")));
+        }
+        if !self.upstream.is_empty() {
+            full.push("## Upstream".into());
+            full.extend(self.upstream.iter().map(|line| format!("- {line}")));
+        }
+        full.join("\n\n") + "\n"
+    }
+}

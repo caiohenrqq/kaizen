@@ -24,7 +24,8 @@ Commands:
   check --core-unchanged <BASE>            Validate rules and compare Core with BASE
   hook <EVENT>                             Capture a local hook signal from stdin
   hotfix --rule <ID> --evidence <SUMMARY>  Submit a rule trial from this checkout
-  install [--plan]                         Set up shared rules, skills, and capture hooks
+  install [--plan]                         Set up shared rules, skills, hooks, and the timer
+  retro [--dry-run]                        Review weekly evidence and release rule changes
   stats [--weeks N] [--json]               Count weekly friction from local events and GitHub
 
 Options:
@@ -38,7 +39,7 @@ A lesson learned in one project should help in the next one. When agents keep se
 
 ## Why "kaizen"
 
-Kaizen (改善) is Japanese for continuous improvement. The planned Friday retro applies the same idea to agent rules by reviewing the evidence, making a few changes and checking their results the following week.
+Kaizen (改善) is Japanese for continuous improvement. The Friday retro applies the same idea to agent rules. It makes a few changes at a time and measures their results after two weeks.
 
 ## Features
 
@@ -46,7 +47,7 @@ Kaizen (改善) is Japanese for continuous improvement. The planned Friday retro
 - **Shared rules and skills:** links one validated rules file and the checkout's skills into Claude Code and Codex. Preview changes with `install --plan`.
 - **Local evidence:** hook capture with secret scrubbing and weekly friction counts.
 - **Rule hotfixes:** submit evidence-backed rule changes as trials through pull requests.
-- **Friday retro:** reviews results, reverts harmful changes and puts doubtful rules on probation (planned).
+- **Friday retro:** reviews results, reverts harmful changes and puts doubtful rules on probation.
 
 ## Requirements
 
@@ -76,6 +77,7 @@ The release workflow attaches a `kaizen-x86_64-unknown-linux-musl` binary and it
 src/               the CLI
 rules/             shared rules and inactive rules on probation
 skills/            local skill directories and the pinned upstream manifest
+retro/             Friday review program and evidence ledger
 tests/             CLI tests
 .githooks/         local commit-message checks
 .github/workflows/ CI and tag-triggered releases
@@ -102,6 +104,12 @@ Stats counts local events and can include GitHub outcomes from repositories you 
 Vote on a rule by typing `+DOC-002` to support it or `-DOC-002` to oppose it in a direct Claude Code or Codex prompt. Use an uppercase rule ID and put each marker at the start of the prompt or after whitespace. You can include several votes in one prompt. The hook records each vote locally without a text snippet, and `kaizen stats` shows the weekly totals.
 
 See the [stats reference](docs/stats.md) for setup, counting rules, and output formats.
+
+### Friday retro
+
+`kaizen install` enables a systemd user timer for Friday at 17:00 local time. Sign in to Claude Code and GitHub CLI, and configure Git push access before running the retro.
+Run `kaizen retro --dry-run` from the checkout root to preview the diff and summary. The [retro program](retro/program.md) guides Claude's proposals. Kaizen checks the evidence, judges trials, and renews omitted review dates by three calendar months.
+A published retro merges through required CI and cuts a minor release. The local summary at `$XDG_STATE_HOME/kaizen/retro-<week>.md` includes project-specific lessons, upstream changes, and Core rules due for the owner's review.
 
 ## FAQ
 

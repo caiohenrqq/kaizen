@@ -28,6 +28,36 @@ pub(crate) fn rules(revision: &str) -> Result<String, String> {
 
 pub(crate) fn gh() -> Command {
     let mut command = Command::new("gh");
-    command.env("GH_PROMPT_DISABLED", "1");
     command
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("KAIZEN_RETRO", "1");
+    command
+}
+
+pub(crate) fn input(
+    command: &mut Command,
+    label: &str,
+    input: &[u8],
+) -> Result<std::process::Output, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("{label}: {error}"))?;
+    let write = child
+        .stdin
+        .take()
+        .ok_or("child stdin missing")?
+        .write_all(input);
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("{label}: {error}"))?;
+    if output.status.success() {
+        write.map_err(|error| format!("{label}: cannot write stdin: {error}"))?;
+    }
+    Ok(output)
 }

@@ -74,9 +74,23 @@ pub(crate) fn iso_week(day: u64) -> String {
 }
 
 pub(crate) fn iso_date(day: u64) -> String {
+    let (year, month, day) = calendar(day);
+    format!("{year:04}-{:02}-{day:02}", month + 1)
+}
+
+pub(crate) fn after_months(day: u64, months: usize) -> u64 {
+    let (year, month, day) = calendar(day);
+    let month = month + months;
+    let year = year + (month / 12) as u64;
+    let month = month % 12;
+    let lengths = month_lengths(year);
+    days_before_year(year) + lengths[..month].iter().sum::<u64>() + day.min(lengths[month]) - 1
+}
+
+fn calendar(day: u64) -> (u64, usize, u64) {
     let year = year_of(day);
     let mut offset = day - days_before_year(year);
-    let mut month = 1;
+    let mut month = 0;
     for length in month_lengths(year) {
         if offset < length {
             break;
@@ -84,7 +98,7 @@ pub(crate) fn iso_date(day: u64) -> String {
         offset -= length;
         month += 1;
     }
-    format!("{year:04}-{month:02}-{:02}", offset + 1)
+    (year, month, offset + 1)
 }
 
 fn year_of(day: u64) -> u64 {
