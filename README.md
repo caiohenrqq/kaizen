@@ -28,7 +28,7 @@ Commands:
   hook <EVENT>                             Capture a local hook signal from stdin
   hotfix --rule <ID> --evidence <SUMMARY>  Submit a rule trial from this checkout
   install [--plan]                         Set up shared rules, skills, hooks, and the timer
-  retro [--dry-run]                        Review weekly evidence and release rule changes
+  retro [--dry-run | --daily]               Review evidence and release weekly rule changes
   stats [--weeks N] [--json]               Count weekly friction from local events and GitHub
 
 Options:
@@ -51,6 +51,7 @@ Kaizen (改善) is Japanese for continuous improvement. The Friday retro applies
 - **Local evidence:** hook capture with secret scrubbing and weekly friction counts.
 - **Rule hotfixes:** submit evidence-backed rule changes as trials through pull requests.
 - **Friday retro:** reviews results, reverts harmful changes and puts doubtful rules on probation.
+- **Daily retro preview:** catches retro failures and surfaces findings before Friday.
 
 ## Requirements
 
@@ -116,11 +117,11 @@ Vote on a rule by typing `+DOC-002` to support it or `-DOC-002` to oppose it in 
 
 See the [stats reference](docs/stats.md) for setup, counting rules, and output formats.
 
-### Friday retro
+### Retro
 
-`kaizen install` enables a systemd user timer for Friday at 17:00 local time. Sign in to Claude Code and GitHub CLI, and configure Git push access before running the retro.
-Run `kaizen retro --dry-run` from the checkout root to preview the diff and summary. The [retro program](retro/program.md) guides Claude's proposals. Kaizen checks the evidence, judges trials, and renews omitted review dates by three calendar months. Before publishing, it tests proposals against scenarios tagged with their rule IDs and drops regressions. The dry run shows the pass counts and decisions. New and reworded rules can enter trial when they have no tagged scenario or when the $3 retro eval budget stops testing.
-A published retro merges through required CI and cuts a minor release. The local summary at `$XDG_STATE_HOME/kaizen/retro-<week>.md` includes project-specific lessons, upstream changes, and Core rules due for the owner's review.
+`kaizen install` enables two persistent systemd user timers. The Friday timer publishes at 17:00 local time. The daily timer previews at 18:00 local time and skips Friday.
+
+Run `kaizen retro --daily` from the checkout root for a local preview that skips eval scenarios. It keeps the seven newest summaries at `$XDG_STATE_HOME/kaizen/retro-daily-<date>.md` and sends a desktop notification only on failure. Run `kaizen retro --dry-run` to preview the weekly diff with the eval gate. See the [retro reference](docs/retro.md) for setup, outputs, and publishing.
 
 ## FAQ
 

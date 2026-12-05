@@ -56,13 +56,13 @@ pub(super) struct Checkout<'a> {
     pub base: String,
     pub origin: String,
     root: &'a Path,
-    journal_path: PathBuf,
+    journal_path: Option<PathBuf>,
     journal: Option<PublishState>,
     branches: Vec<String>,
 }
 
 impl<'a> Checkout<'a> {
-    pub fn prepare(root: &'a Path, state: &'a Path, week: &str) -> Result<Self, String> {
+    pub fn prepare(root: &'a Path, state: &'a Path, week: Option<&str>) -> Result<Self, String> {
         if git_at(root, &["rev-parse", "--show-prefix"])? != "\n" {
             return Err("Run kaizen retro from the checkout root.".into());
         }
@@ -73,11 +73,16 @@ impl<'a> Checkout<'a> {
         let state = state
             .canonicalize()
             .map_err(|error| format!("cannot resolve retro state directory: {error}"))?;
-        let branch = format!("retro/{week}");
-        let journal_path = state.join(format!("{JOURNAL_PREFIX}{week}.json"));
-        let journal = PublishState::load(&journal_path, &origin)?;
-        if journal.is_none() {
-            ensure_remote_absent(root, "heads", &branch)?;
+        let branch = week.map(|week| format!("retro/{week}"));
+        let journal_path = week.map(|week| state.join(format!("{JOURNAL_PREFIX}{week}.json")));
+        let journal = match &journal_path {
+            Some(path) => PublishState::load(path, &origin)?,
+            None => None,
+        };
+        if let Some(branch) = &branch
+            && journal.is_none()
+        {
+            ensure_remote_absent(root, "heads", branch)?;
             let open = open_pull_requests(root, &origin)?;
             if open
                 .iter()
@@ -86,21 +91,26 @@ impl<'a> Checkout<'a> {
                 return Err("an open retro PR already exists".into());
             }
         }
-        let path = state.join(format!("worktree-{week}-{}", std::process::id()));
+        let label = week.unwrap_or("daily");
+        let path = state.join(format!("worktree-{label}-{}", std::process::id()));
         if path.symlink_metadata().is_ok() {
             return Err("retro worktree path already exists".into());
         }
         let mut branches = Vec::new();
         let mut add = command("git", root);
         add.args(["worktree", "add"]);
-        let target = if let Some(record) = &journal {
-            record.clean_interrupted_checkout(root, &state, week)?;
+        let target = if let Some(branch) = &branch
+            && journal.is_none()
+        {
+            git_at(root, &["branch", branch, &base])?;
+            branches.push(branch.clone());
+            branch
+        } else {
+            if let Some(record) = &journal {
+                record.clean_interrupted_checkout(root, &state, label)?;
+            }
             add.arg("--detach");
             &base
-        } else {
-            git_at(root, &["branch", &branch, &base])?;
-            branches.push(branch.clone());
-            &branch
         };
         let result = git::output(
             add.arg("--").arg(&path).arg(target),
@@ -169,7 +179,10 @@ impl<'a> Checkout<'a> {
                 .and_then(|name| name.to_str())
                 .map(str::to_owned),
             retro: Pull::new(
-                self.branches[0].clone(),
+                self.branches
+                    .first()
+                    .ok_or("missing publish branch")?
+                    .clone(),
                 title,
                 body(&summary.public.join("\n\n"), true),
                 commit,
@@ -266,12 +279,21 @@ impl<'a> Checkout<'a> {
     fn save(&self) -> Result<(), String> {
         let json = serde_json::to_string(self.state()?)
             .map_err(|error| format!("cannot encode publish state: {error}"))?;
-        private_write(&self.journal_path, &json)
+        private_write(self.journal_path()?, &json)
+    }
+
+    fn journal_path(&self) -> Result<&Path, String> {
+        self.journal_path
+            .as_deref()
+            .ok_or_else(|| "missing weekly publish record path".into())
     }
 
     fn finish(&mut self) -> Result<String, String> {
         if let Some(contents) = &self.state()?.private_ledger {
-            private_write(&self.journal_path.with_file_name(PRIVATE_LEDGER), contents)?;
+            private_write(
+                &self.journal_path()?.with_file_name(PRIVATE_LEDGER),
+                contents,
+            )?;
             self.journal
                 .as_mut()
                 .ok_or("missing publish state")?

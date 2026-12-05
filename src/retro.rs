@@ -24,25 +24,68 @@ use std::process::Command;
 const REVIEW_WINDOW: u64 = 14;
 const PRIVATE_LEDGER: &str = "retro-local.tsv";
 const PROGRAM: &str = "retro/program.md";
+const DAILY_PREFIX: &str = "retro-daily-";
+const DAILY_KEEP: usize = 7;
 
-pub(crate) fn run(dry: bool) -> Result<(), String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Publish,
+    DryRun,
+    Daily,
+}
+
+pub(crate) fn run(mode: Mode) -> Result<(), String> {
+    let result = run_with_summary(mode);
+    if mode == Mode::Daily
+        && let Err(error) = &result
+    {
+        notify(Path::new("."), &format!("Failed: {error}"), &[]);
+    }
+    result
+}
+
+fn run_with_summary(mode: Mode) -> Result<(), String> {
+    let daily_day = if mode == Mode::Daily {
+        // The systemd calendar uses local time. Keep evidence on its existing UTC calendar.
+        let day = git::output(Command::new("date").arg("+%F"), "read local retro date")?;
+        let day = date::parse_day(day.trim()).ok_or("invalid local retro date")?;
+        if day == date::monday(day) + 4 {
+            return Ok(());
+        }
+        Some(date::iso_date(day))
+    } else {
+        None
+    };
     let today = date::today()?;
     let mut week = date::iso_week(today);
     let root = std::env::current_dir().map_err(|error| format!("cannot find checkout: {error}"))?;
     let state = local::state_dir().ok_or("set XDG_STATE_HOME or HOME to locate retro state")?;
     let mut summary = Summary::default();
+    if daily_day.is_some() {
+        summary
+            .local
+            .push("Daily preview skipped eval scenarios.".into());
+    }
     let lock = match lock(&state) {
         Ok(lock) => lock,
         Err(error) => {
-            notify(&root, &error, &[]);
+            if mode != Mode::Daily {
+                notify(&root, &error, &[]);
+            }
             return Err(error);
         }
     };
     let result = (|| {
         mining::prune(&state)?;
-        week = publish::pending_week(&state, &week)?;
-        let mut checkout = Checkout::prepare(&root, &state, &week)?;
-        let result = execute(&mut checkout, &state, today, &week, dry, &mut summary);
+        if mode != Mode::Daily {
+            week = publish::pending_week(&state, &week)?;
+        }
+        let mut checkout = Checkout::prepare(
+            &root,
+            &state,
+            (mode != Mode::Daily).then_some(week.as_str()),
+        )?;
+        let result = execute(&mut checkout, &state, today, &week, mode, &mut summary);
         let clean = checkout.clean();
         match (result, clean) {
             (Err(error), Err(cleanup)) => Err(format!("{error}. Cleanup failed: {cleanup}")),
@@ -53,26 +96,62 @@ pub(crate) fn run(dry: bool) -> Result<(), String> {
     let short = result
         .as_deref()
         .map_or_else(|error| format!("Failed: {error}"), str::to_owned);
-    let full = summary.render(&week, &short, true);
-    let path = state.join(format!("retro-{week}.md"));
-    let saved = save_summary(&path, &full);
-    if dry {
-        print!("{}", summary.render(&week, &short, false));
+    let label = daily_day.as_deref().unwrap_or(&week);
+    let full = summary.render(label, &short, true);
+    let saved = if let Some(day) = &daily_day {
+        let path = state.join(format!("{DAILY_PREFIX}{day}.md"));
+        private_write(&path, &full).and_then(|()| prune_daily(&state))
+    } else {
+        save_summary(&state.join(format!("retro-{week}.md")), &full)
+    };
+    if mode != Mode::Publish {
+        print!("{}", summary.render(label, &short, false));
     }
-    notify(
-        &root,
-        &saved
-            .as_ref()
-            .err()
-            .map_or(short, |error| format!("Summary write failed: {error}")),
-        &summary.core_due,
-    );
+    if mode != Mode::Daily {
+        notify(
+            &root,
+            &saved
+                .as_ref()
+                .err()
+                .map_or(short, |error| format!("Summary write failed: {error}")),
+            &summary.core_due,
+        );
+    }
     drop(lock);
     match (result, saved) {
         (Err(error), Err(save)) => Err(format!("{error}. Summary write failed: {save}")),
         (Err(error), _) | (_, Err(error)) => Err(error),
         _ => Ok(()),
     }
+}
+
+fn prune_daily(state: &Path) -> Result<(), String> {
+    let error = |error| {
+        format!(
+            "cannot prune daily retro summaries in {}: {error}",
+            state.display()
+        )
+    };
+    let mut files = Vec::new();
+    for entry in fs::read_dir(state).map_err(error)? {
+        let entry = entry.map_err(error)?;
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .and_then(|name| name.strip_prefix(DAILY_PREFIX))
+            .and_then(|name| name.strip_suffix(".md"))
+            .and_then(date::parse_day)
+            .is_some()
+            && entry.file_type().map_err(error)?.is_file()
+        {
+            files.push(entry.path());
+        }
+    }
+    files.sort_unstable();
+    for path in files.iter().rev().skip(DAILY_KEEP) {
+        fs::remove_file(path).map_err(error)?;
+    }
+    Ok(())
 }
 
 fn lock(state: &Path) -> Result<fs::File, String> {
@@ -190,13 +269,14 @@ struct Plan {
 impl Plan {
     fn apply(
         &mut self,
-        cwd: &Path,
-        base: &str,
+        checkout: &Checkout<'_>,
         input: &EditorInput<'_>,
         proposals: &[model::Proposal],
         operations: &mut Operations,
         summary: &mut Summary,
+        mode: Mode,
     ) -> Result<(), String> {
+        let cwd = &checkout.path;
         let today = input.today;
         let evidence = input.evidence;
         let project_lessons: BTreeMap<_, _> = input
@@ -232,17 +312,22 @@ impl Plan {
         let previews = self
             .rules
             .validate_proposals(proposals, input.judges, &edit)?;
-        rules::reject_reused_ids(cwd, base, proposals)?;
-        let (mut accepted, budget) = eval_gate::filter(
-            cwd,
-            &self.rules.shared,
-            previews,
-            today,
-            &mut self.public_ledger,
-            summary,
-            operations,
-        )?;
-        self.eval_budget = budget.remaining();
+        rules::reject_reused_ids(cwd, &checkout.base, proposals)?;
+        let mut accepted = if mode == Mode::Daily {
+            previews.into_iter().map(|(proposal, _)| proposal).collect()
+        } else {
+            let (accepted, budget) = eval_gate::filter(
+                cwd,
+                &self.rules.shared,
+                previews,
+                today,
+                &mut self.public_ledger,
+                summary,
+                operations,
+            )?;
+            self.eval_budget = budget.remaining();
+            accepted
+        };
         line_cap(&self.before, accepted.iter().copied())?;
         let renewed = self.rules.edit(&accepted, &edit)?;
         for proposal in accepted
@@ -310,7 +395,7 @@ fn execute(
     state: &Path,
     today: u64,
     week: &str,
-    dry: bool,
+    mode: Mode,
     summary: &mut Summary,
 ) -> Result<String, String> {
     let cwd = &checkout.path;
@@ -322,8 +407,10 @@ fn execute(
         probation: optional(&cwd.join(PROBATION))?,
     };
     summary.core_due = before.due(today)?.1;
-    if let Some(status) = checkout.resume(week, dry)? {
-        if dry {
+    if mode != Mode::Daily
+        && let Some(status) = checkout.resume(week, mode == Mode::DryRun)?
+    {
+        if mode == Mode::DryRun {
             if let Some(budget) = checkout.baseline_budget() {
                 baseline::preview(&checkout.path, state, today, budget, summary)?;
             }
@@ -333,14 +420,16 @@ fn execute(
         return Ok(status);
     }
     let cwd = &checkout.path;
-    let mut plan = plan(cwd, &checkout.base, state, today, week, before, summary)?;
+    let mut plan = plan(checkout, state, today, week, before, summary, mode)?;
     summary.upstream = upstream::changes(cwd)?;
     let issues = std::mem::take(&mut plan.issues);
-    let private_ledger = (!dry && plan.private_before != plan.private_ledger)
+    let private_ledger = (mode == Mode::Publish && plan.private_before != plan.private_ledger)
         .then(|| std::mem::take(&mut plan.private_ledger));
     let changes = plan.changes();
     for &(path, contents) in &changes {
-        publish::stage(cwd, path, contents)?;
+        if mode != Mode::Daily || matches!(path, RULES | PROBATION) {
+            publish::stage(cwd, path, contents)?;
+        }
     }
     if changes.is_empty() {
         if let Some(contents) = private_ledger {
@@ -348,8 +437,10 @@ fn execute(
         }
         return Ok("nothing to change".into());
     }
-    if dry {
-        baseline::preview(cwd, state, today, plan.eval_budget, summary)?;
+    if mode != Mode::Publish {
+        if mode == Mode::DryRun {
+            baseline::preview(cwd, state, today, plan.eval_budget, summary)?;
+        }
         for issue in issues {
             println!(
                 "Would open {} in {}.",
@@ -377,14 +468,16 @@ fn execute(
 }
 
 fn plan(
-    cwd: &Path,
-    base: &str,
+    checkout: &Checkout<'_>,
     state: &Path,
     today: u64,
     week: &str,
     before: Rules,
     summary: &mut Summary,
+    mode: Mode,
 ) -> Result<Plan, String> {
+    let cwd = &checkout.path;
+    let base = &checkout.base;
     let mut rules = before.clone();
     let operations_before = optional(&cwd.join(operations::PATH))?;
     let mut operations = Operations::parse(&operations_before, today)?;
@@ -467,7 +560,7 @@ fn plan(
         issues: Vec::new(),
         eval_budget: 0.0,
     };
-    plan.apply(cwd, base, &input, &proposals, &mut operations, summary)?;
+    plan.apply(checkout, &input, &proposals, &mut operations, summary, mode)?;
     let has_other_work = plan.public_ledger != plan.public_before
         || plan.rules.shared != plan.before.shared
         || plan.rules.probation != plan.before.probation
