@@ -390,7 +390,7 @@ fn publishes_and_tags_the_exact_release_merge_without_rejudging() {
     assert!(full.contains("The same friction occurred twice."));
     assert!(full.contains("demo — changed upstream: 1 commits"));
     assert!(full.contains("src/example — changed upstream: 1 commits"));
-    assert!(full.contains("other — changed upstream: 0 commits"));
+    assert!(!full.contains("other — changed upstream:"));
     assert!(
         fs::read_to_string(f.root.join("notification"))
             .unwrap()
