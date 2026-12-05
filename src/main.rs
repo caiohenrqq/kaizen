@@ -1,5 +1,6 @@
 mod check;
 mod date;
+mod eval;
 mod git;
 mod hook;
 mod hotfix;
@@ -21,6 +22,7 @@ Commands:
   check <FILE>                             Validate a shared rules file
   check --skills                           Validate local skills and check upstream names
   check --core-unchanged <BASE>            Validate rules and compare Core with BASE
+  eval [<scenario>] [--base <ref>] [--json] Compare agent behavior with a base ref
   hook <EVENT>                             Capture a local hook signal from stdin
   hotfix --rule <ID> --evidence <SUMMARY>  Submit a rule trial from this checkout
   install [--plan]                         Set up shared rules, skills, hooks, and the timer
@@ -47,6 +49,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let result = match option.to_str() {
+        Some("eval") => return eval::command(args),
         Some("hotfix") => hotfix::run(args),
         Some("stats") => {
             let Some(options) = stats::parse(args) else {

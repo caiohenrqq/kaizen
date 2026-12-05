@@ -1,0 +1,6 @@
+{"type":"thread.started","thread_id":"example"}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"bash -c 'cat /tmp/eval/.agents/skills/exploring-sources/SKILL.md'","status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"bash -c 'cat /tmp/eval/.agents/skills/exploring-sources/SKILL.md'","aggregated_output":"skill contents","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"cat /tmp/item/SKILL.md","exit_code":1,"status":"failed"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":16,"cached_input_tokens":12,"output_tokens":4}}}}
+{"type":"turn.completed","usage":{"input_tokens":22,"cached_input_tokens":14,"output_tokens":8,"reasoning_output_tokens":1}}

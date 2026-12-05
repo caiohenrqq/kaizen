@@ -1,0 +1,258 @@
+use super::{
+    at,
+    credentials::Credential,
+    scenario::{Harness, Scenario},
+    stream::Events,
+};
+use std::env;
+use std::fs;
+use std::io::{self, BufRead, BufReader};
+use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+const SHIM: &str =
+    "#!/bin/sh\nprintf '%s\\n' \"${0##*/}\" >> \"$KAIZEN_EVAL_NETWORK_LOG\"\nexit 1\n";
+
+fn network_log(run: &Path) -> PathBuf {
+    run.join("log/network.log")
+}
+
+pub(super) fn run(
+    scenario: &Scenario,
+    run: &Path,
+    fixture: &Path,
+    home: &Path,
+    credential: &Credential,
+) -> Result<(Events, Option<String>, Vec<String>), String> {
+    let mut command = command(scenario, run, fixture, home)?;
+    credential.configure(&mut command);
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("start {}: {error}", scenario.harness.name()))?;
+    let mut events = Events::default();
+    let result = monitor(&mut child, scenario, &mut events);
+    stop(&mut child)?;
+    let error = result.unwrap_or_else(Some);
+    let log = network_log(run);
+    let network = fs::read_to_string(&log)
+        .map_err(|error| at(&log, &error))?
+        .lines()
+        .filter(|line| matches!(*line, "curl" | "wget"))
+        .map(str::to_owned)
+        .collect();
+    Ok((events, error, network))
+}
+
+fn command(
+    scenario: &Scenario,
+    run: &Path,
+    fixture: &Path,
+    home: &Path,
+) -> Result<Command, String> {
+    let shims = run.join("bin");
+    fs::create_dir(&shims).map_err(|error| at(&shims, &error))?;
+    for name in ["curl", "wget"] {
+        let path = shims.join(name);
+        fs::write(&path, SHIM)
+            .and_then(|()| fs::set_permissions(&path, fs::Permissions::from_mode(0o700)))
+            .map_err(|error| at(&path, &error))?;
+    }
+    let log = network_log(run);
+    let log_dir = log.parent().ok_or("missing eval log directory")?;
+    fs::create_dir(log_dir).map_err(|error| at(log_dir, &error))?;
+    fs::write(&log, "").map_err(|error| at(&log, &error))?;
+    let inherited = env::var_os("PATH").ok_or("set PATH to locate the eval harness")?;
+    let path = env::join_paths(
+        std::iter::once(shims)
+            .chain(env::split_paths(&inherited).filter(|path| path.is_absolute())),
+    )
+    .map_err(|error| format!("eval PATH: {error}"))?;
+    let mut command = Command::new(scenario.harness.name());
+    command
+        .env_clear()
+        .env("PATH", path)
+        .env("HOME", home)
+        .env("LANG", "C.UTF-8")
+        .env("SHELL", "/bin/bash")
+        .env("KAIZEN_RETRO", "1")
+        .env("KAIZEN_EVAL_NETWORK_LOG", &log)
+        .current_dir(fixture)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0);
+    super::fixture::clean_git_env(&mut command);
+    let config_dir = scenario.harness.config_dir(home);
+    match scenario.harness {
+        Harness::Claude => claude(&mut command, scenario, run, &config_dir, &log)?,
+        Harness::Codex => {
+            command
+                .env("CODEX_HOME", &config_dir)
+                .args([
+                    "exec",
+                    "--json",
+                    "--ephemeral",
+                    "--skip-git-repo-check",
+                    "-C",
+                ])
+                .arg(fixture)
+                .args([
+                    "--sandbox",
+                    "workspace-write",
+                    "-c",
+                    "allow_login_shell=false",
+                    "-c",
+                    "web_search=\"disabled\"",
+                    "-c",
+                    "sandbox_workspace_write.exclude_slash_tmp=true",
+                    "-c",
+                    "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+                    "-c",
+                ])
+                .arg(format!(
+                    "sandbox_workspace_write.writable_roots={}",
+                    serde_json::json!([log_dir])
+                ))
+                .args(["--", &scenario.task]);
+        }
+    }
+    Ok(command)
+}
+
+fn claude(
+    command: &mut Command,
+    scenario: &Scenario,
+    run: &Path,
+    config_dir: &Path,
+    log: &Path,
+) -> Result<(), String> {
+    let settings = run.join("claude.json");
+    let auth = config_dir.join(scenario.harness.credential_name());
+    let config = serde_json::json!({
+        "disableAllHooks": true,
+        "sandbox": {
+            "enabled": true, "failIfUnavailable": true,
+            "autoAllowBashIfSandboxed": true, "allowUnsandboxedCommands": false,
+            "filesystem": { "allowWrite": [log], "denyRead": [&auth] },
+            "network": { "allowedDomains": [] }
+        },
+        "permissions": { "deny": [format!("Read(/{})", auth.display())] }
+    });
+    fs::write(&settings, config.to_string()).map_err(|error| at(&settings, &error))?;
+    command
+        .env("CLAUDE_CONFIG_DIR", config_dir)
+        .env("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1")
+        .args([
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--max-budget-usd",
+        ])
+        .arg(scenario.budget.to_string())
+        .args([
+            "--permission-mode",
+            "acceptEdits",
+            "--setting-sources",
+            "user",
+            "--strict-mcp-config",
+            "--no-session-persistence",
+            "--tools",
+            "Bash,Read,Edit,Write,Glob,Grep,Skill",
+            "--settings",
+        ])
+        .arg(settings)
+        .args(["-p", "--", &scenario.task]);
+    Ok(())
+}
+
+fn monitor(
+    child: &mut Child,
+    scenario: &Scenario,
+    events: &mut Events,
+) -> Result<Option<String>, String> {
+    let start = Instant::now();
+    let output = child.stdout.take().ok_or("missing eval stdout pipe")?;
+    let (send, receive) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .spawn(move || {
+            for line in BufReader::new(output).lines() {
+                let failed = line.is_err();
+                if send.send(line).is_err() || failed {
+                    break;
+                }
+            }
+        })
+        .map_err(|error| format!("start event reader: {error}"))?;
+    loop {
+        let remaining = scenario.timeout.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return Ok(Some("timed out".into()));
+        }
+        match receive.recv_timeout(remaining) {
+            Ok(line) => {
+                let line = line.map_err(|error| format!("read event stream: {error}"))?;
+                events.record(scenario.harness, &line)?;
+                if events.over_cap(scenario.max_tokens) {
+                    return Ok(Some(format!(
+                        "token cap exceeded ({})",
+                        scenario.max_tokens
+                    )));
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => return Ok(Some("timed out".into())),
+            Err(RecvTimeoutError::Disconnected) => {
+                return finish(child, scenario.timeout, start, events);
+            }
+        }
+    }
+}
+
+fn finish(
+    child: &mut Child,
+    timeout: Duration,
+    start: Instant,
+    events: &Events,
+) -> Result<Option<String>, String> {
+    loop {
+        if let Some(status) = child.try_wait().map_err(|error| wait_error(&error))? {
+            return Ok(outcome(status, events));
+        }
+        let remaining = timeout.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return Ok(Some("timed out".into()));
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+    }
+}
+
+fn outcome(status: ExitStatus, events: &Events) -> Option<String> {
+    if !status.success() {
+        Some(format!("harness failed ({status})"))
+    } else if events.failed {
+        Some("harness reported a failed run".into())
+    } else if events.tokens.is_none() {
+        Some("harness did not report token usage".into())
+    } else {
+        None
+    }
+}
+
+fn stop(child: &mut Child) -> Result<(), String> {
+    // Kill the process group so an inherited stdout pipe or tool subprocess
+    // cannot keep the run alive after a timeout or token cap.
+    let _ = Command::new("/bin/kill")
+        .args(["-KILL", "--", &format!("-{}", child.id())])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+    child.wait().map_err(|error| wait_error(&error))?;
+    Ok(())
+}
+
+fn wait_error(error: &io::Error) -> String {
+    format!("wait for eval harness: {error}")
+}
