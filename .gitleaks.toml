@@ -1,0 +1,9 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Sample UUID in the pinned Microsoft redaction test"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^skills/rust/references/pragmatic\-rust\-guidelines\.txt$''']
+regexes = ['''^552d3454-d0d5-445d-ab9f-ef2ae3a8896a$''']
