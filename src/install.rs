@@ -2,6 +2,7 @@ mod codex_trust;
 mod hook_settings;
 mod hooks;
 mod settings_file;
+mod timer;
 
 use std::env;
 use std::ffi::OsString;
@@ -11,15 +12,12 @@ use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const MANIFEST: &str = "skills/upstream.txt";
+pub(crate) const MANIFEST: &str = "skills/upstream.txt";
 const SKILL_DIRS: [&str; 2] = [".claude/skills", ".agents/skills"];
 const STORE: &str = ".local/share/kaizen/upstream";
 
 pub(crate) fn run(plan: bool) -> Result<(), String> {
-    let home = env::var_os("HOME").map(PathBuf::from);
-    let home = home
-        .filter(|path| path.is_absolute())
-        .ok_or("Set HOME to an absolute path before running kaizen install.")?;
+    let home = home()?;
     let repo = env::current_dir().map_err(|error| format!("Cannot find checkout: {error}"))?;
     let rules = repo.join("rules/AGENTS.md");
     require_file(&rules)
@@ -87,6 +85,7 @@ pub(crate) fn run(plan: bool) -> Result<(), String> {
         }
     }
     let hooks = hooks::Hooks::prepare(&home)?;
+    let timer = timer::Timer::prepare(&home, &repo)?;
     let links_or_skills = !pending.is_empty() || !checkouts.is_empty();
     for checkout in checkouts {
         println!(
@@ -114,10 +113,19 @@ pub(crate) fn run(plan: bool) -> Result<(), String> {
             link.create()?;
         }
     }
-    if !hooks.run(plan)? && !links_or_skills {
+    let hooks_changed = hooks.run(plan)?;
+    let timer_changed = timer.run(plan)?;
+    if !(hooks_changed || timer_changed || links_or_skills) {
         println!("Already installed. No changes.");
     }
     Ok(())
+}
+
+fn home() -> Result<PathBuf, String> {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| "Set HOME to an absolute path before running kaizen install.".into())
 }
 
 struct Link {
@@ -190,7 +198,7 @@ fn read_manifest(path: &Path) -> Result<String, String> {
     }
 }
 
-fn parse_pin(line: &str) -> Option<(&str, String, &str)> {
+pub(crate) fn parse_pin(line: &str) -> Option<(&str, String, &str)> {
     let mut fields = line.split_whitespace();
     let (repo, commit, path) = (fields.next()?, fields.next()?, fields.next()?);
     let (owner, project) = repo.split_once('/')?;

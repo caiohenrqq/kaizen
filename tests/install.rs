@@ -39,6 +39,23 @@ impl Fixture {
                 .unwrap();
             symlink(source, bin.join(program)).unwrap();
         }
+        let systemctl = bin.join("systemctl");
+        fs::write(
+            &systemctl,
+            r#"#!/bin/sh
+set -eu
+[ "$1" = --user ] || exit 2
+printf '%s\n' "$*" >> "$HOME/systemctl.log"
+case "$2" in
+    daemon-reload) ;;
+    enable) [ "$3 $4" = "--now kaizen-retro.timer" ] && : > "$HOME/timer-enabled" ;;
+    is-active|is-enabled) [ -f "$HOME/timer-enabled" ] ;;
+    *) exit 2 ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(systemctl, fs::Permissions::from_mode(0o755)).unwrap();
         fs::create_dir_all(repo.join("rules")).unwrap();
         fs::write(repo.join("rules/AGENTS.md"), "Shared rules\n").unwrap();
         Self { root, home, repo }
@@ -171,13 +188,7 @@ fn success(output: Output) -> String {
 #[test]
 fn installs_rules_when_skills_are_missing() {
     let fixture = Fixture::new();
-    success(
-        fixture
-            .installer(&[])
-            .env("PATH", &fixture.root)
-            .output()
-            .unwrap(),
-    );
+    success(fixture.install(&[]));
 
     let rules = fixture.repo.join("rules/AGENTS.md");
     fixture.assert_link(".claude/CLAUDE.md", &rules);
@@ -484,4 +495,43 @@ fn refuses_to_replace_malformed_settings() {
     assert_eq!(fs::read_to_string(&settings).unwrap(), r#"{"hooks":[]}"#);
     assert!(!fixture.home.join(".codex").exists());
     assert!(!fixture.home.join(".local/bin/kaizen").exists());
+}
+
+#[test]
+fn plans_installs_and_preserves_foreign_timer_units() {
+    let fixture = Fixture::new();
+    let units = fixture.home.join(".config/systemd/user");
+    let service = units.join("kaizen-retro.service");
+    let timer = units.join("kaizen-retro.timer");
+    let plan = success(fixture.install(&["--plan"]));
+    assert!(plan.contains("kaizen-retro.service"));
+    assert!(plan.contains("kaizen-retro.timer (Fri *-*-* 17:00:00, persistent)"));
+    assert!(!units.exists());
+    assert!(!fixture.home.join("systemctl.log").exists());
+
+    fs::create_dir_all(&units).unwrap();
+    fs::write(&timer, "Foreign timer").unwrap();
+    assert!(!fixture.install(&[]).status.success());
+    assert_eq!(fs::read_to_string(&timer).unwrap(), "Foreign timer");
+    assert!(!service.exists());
+    fs::remove_file(&timer).unwrap();
+
+    success(fixture.install(&[]));
+    let unit = fs::read_to_string(service).unwrap();
+    assert!(unit.contains(&format!("WorkingDirectory={}\n", fixture.repo.display())));
+    assert!(unit.contains("ExecStart=%h/.local/bin/kaizen retro\n"));
+    assert!(
+        fs::read_to_string(timer)
+            .unwrap()
+            .contains("OnCalendar=Fri *-*-* 17:00:00\nPersistent=true\n")
+    );
+    assert!(success(fixture.install(&[])).contains("No changes"));
+    let calls = fs::read_to_string(fixture.home.join("systemctl.log")).unwrap();
+    assert_eq!(calls.matches("--user daemon-reload").count(), 1);
+    assert_eq!(
+        calls
+            .matches("--user enable --now kaizen-retro.timer")
+            .count(),
+        1
+    );
 }
