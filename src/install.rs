@@ -100,6 +100,13 @@ pub(crate) fn run(plan: bool) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn link_local(home: &Path, repo: &Path) -> Result<(), String> {
+    for link in local_links(home, repo)? {
+        link.create()?;
+    }
+    Ok(())
+}
+
 fn local_links(home: &Path, repo: &Path) -> Result<Vec<Link>, String> {
     let rules = repo.join(crate::check::RULES);
     require_file(&rules)?;

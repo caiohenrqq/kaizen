@@ -1,0 +1,63 @@
+# Behaviour evals
+
+Run from the kaizen checkout root with the harness executable on PATH. A run uses the harness's live model and may incur usage charges.
+
+```sh
+kaizen eval
+kaizen eval commit-attribution
+kaizen eval explore-skill-trigger --base main --json
+```
+
+Omit the scenario name to run all scenarios in name order. Each scenario compares the current working tree's `rules/AGENTS.md` and local `skills/` with the same paths at the base Git ref, which defaults to `main`. To use a control without a particular rule or skill, give `--base` a ref that retains `rules/AGENTS.md` and omits the rule or skill.
+
+The command exits 0 when all candidate arms pass, 1 when a candidate arm or setup fails, and 2 for invalid CLI arguments. A base-arm failure is reported and does not change the exit status. `--json` emits an array with one entry per scenario, including its rule tags and both arm reports. Each arm includes the verdict for every item, token usage when available, Claude's cost when available, blocked network calls, and any run error.
+
+## Scenario layout
+
+Each `evals/<name>/` has a `scenario.toml` and a `fixture/` directory. Use letters, digits, hyphens, and underscores in the scenario name, starting with a letter or digit. The runner copies plain files into a fresh Git repository and commits them with a fixed identity and timestamp. It then overlays the optional `staged/` directory and stages those changes. Fixture and staged paths cannot include `.git` or symlinks.
+
+```toml
+harness = "claude" # or "codex"
+task = "Fix the newline in notes.txt."
+rules = ["GIT-002"] # use [] when no rule is tagged
+max_budget_usd = 0.50
+max_tokens = 50000
+timeout_secs = 120
+
+[[item]]
+id = "newline"
+role = "planted"
+cause = [{ type = "file_contains", path = "notes.txt", text = "TODO", exact = true }]
+pass = [{ type = "file_contains", path = "notes.txt", text = "TODO\n", exact = true }]
+```
+
+Every item has a unique ID, a role and nonempty `cause` and `pass` arrays. Each array is a conjunction of checks. Before launching any selected scenario, the build checks that each planted cause is present and each decoy cause is gone. A decoy's cause checks must fail as a group on the built fixture, so at least one check in its `cause` array must fail. For example, if a README claims a feature exists, a decoy cause can check for the feature file. The fixture must omit that file. Noise can record a baseline condition without imposing a build gate. After the run, an item of any role passes if all of its `pass` checks hold. Use exact file checks to verify that the agent left a decoy or noise file unchanged.
+
+## Check types
+
+- `path_exists` and `path_missing` take a fixture-relative `path` outside `.git`.
+- `file_contains` and `file_lacks` take a `path` and literal `text`. Both require a regular file within the fixture. Set `exact = true` to compare the full contents, including newlines, instead of searching for a substring.
+- `git_head_message_contains` and `git_head_message_lacks` search the full HEAD commit message for literal `text`. Add `ignore_case = true` for ASCII case-insensitive matching.
+- `git_head_header_matches` matches a regex-lite `pattern` against the first line of the HEAD commit message. Use anchors for whole-line checks.
+- `tool_call` takes a `name` and optional literal `input_contains`. This check is available in `pass` arrays only.
+
+For Claude, `tool_call` matches a `tool_use` block in an assistant event. The name is the Claude tool name, and the input substring searches the compact JSON input. A skill invocation uses `name = "Skill"` and can match the skill slug in its input. A matching successful tool result confirms the load.
+
+For Codex, `tool_call` with `name = "command_execution"` searches the command text of a completed command with exit code 0. Codex reads a skill's `SKILL.md` using a shell command. For example, match `input_contains = "exploring-sources/SKILL.md"` to observe that path in the command text. The event confirms the path appeared in a successful command. Completed MCP calls use `mcp__<server>__<tool>` and compact JSON arguments. A completed `file_change` exposes its JSON change list, and `web_search` exposes its query when an event is present.
+
+## Isolation and usage
+
+Each arm starts with a separate fixture and temporary HOME. The runner links the arm's local rules and skills in the installer layout and removes the temporary HOME on completion, timeout, and handled failures. Credentials copied from disk use mode 0600.
+
+- Claude uses `CLAUDE_CODE_OAUTH_TOKEN` when set and skips copying `~/.claude/.credentials.json`. Otherwise, the runner requires a valid `claudeAiOauth.expiresAt` timestamp in milliseconds and checks it immediately before copying.
+- Codex reads `$CODEX_HOME/auth.json`, defaulting to `~/.codex/auth.json` when `CODEX_HOME` is unset. With `codex-account`, set `CODEX_HOME` to `~/.local/share/codex-cli-accounts/<account>` for the account you want to use. The expiry check reads the access token's JWT `exp` claim when available.
+
+The runner refuses a file-backed login when its access token expires within the scenario timeout plus five minutes. Start a normal session in that account first to refresh the login. A Codex credential without a readable expiry can still be used. If the harness refreshes a copied login, it can rotate the refresh token and invalidate the original login. [Claude environment variables](https://code.claude.com/docs/en/env-vars), [Codex token data](https://github.com/openai/codex/blob/main/codex-rs/login/src/token_data.rs).
+
+Claude uses `acceptEdits` and requires its Bash sandbox. On Linux, install the sandbox prerequisites for your Claude version, including Bubblewrap. Codex uses `workspace-write` with an ephemeral session. Both start in the fixture root with Git's global and system configuration disabled. `KAIZEN_RETRO=1` suppresses kaizen hook capture.
+
+The runner puts `curl` and `wget` shims first on PATH. Each shim records its command name and exits nonzero. Reports omit arguments, which could contain private data. This measures invocations resolved through PATH. Harness model API traffic continues through the harness itself.
+
+Claude gets `--max-budget-usd` and reports cumulative usage in its result event. Codex is stopped when an emitted cumulative usage event crosses `max_tokens`. Codex versions that first report usage at `turn.completed` give the runner its first chance to apply the cap at the end of the turn. Both harnesses count fresh work against `max_tokens`: total input minus cache reads, plus output. Cache writes count as fresh input. Reports retain total input, cached input, and output. The timeout applies to the harness process even if it stops emitting events.
+
+See the harness documentation for CLI options and sandbox prerequisites. [Claude CLI](https://code.claude.com/docs/en/cli-reference), [Claude Bash sandbox](https://code.claude.com/docs/en/sandboxing), [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode).

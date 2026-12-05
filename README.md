@@ -23,6 +23,7 @@ Commands:
   check <FILE>                             Validate a shared rules file
   check --skills                           Validate local skills and check upstream names
   check --core-unchanged <BASE>            Validate rules and compare Core with BASE
+  eval [<scenario>] [--base <ref>] [--json] Compare agent behavior with a base ref
   hook <EVENT>                             Capture a local hook signal from stdin
   hotfix --rule <ID> --evidence <SUMMARY>  Submit a rule trial from this checkout
   install [--plan]                         Set up shared rules, skills, hooks, and the timer
@@ -99,6 +100,10 @@ Agent settings call `kaizen hook <harness>:<event>`. Each captured signal append
 Session end records token counts when the local transcript or rollout provides usage. Kaizen's own retro model calls record usage from Claude's JSON output. These usage fields contain only numbers.
 
 [`skills/upstream.txt`](skills/upstream.txt) pins upstream skills. Each entry names a GitHub repository, a full 40-character commit SHA and a relative skill directory containing `SKILL.md`. The last path component becomes the skill name. Kaizen uses Git to fetch each pinned commit once into `~/.local/share/kaizen/upstream/<owner>/<repo>/<commit>` and links the selected directories into both user skill folders.
+
+### Behaviour evals
+
+Run `kaizen eval [<scenario>] [--base <ref>] [--json]` from the checkout root to compare the working tree's rules and skills against a Git ref. The default base is `main`. Each scenario runs a live agent in two temporary fixtures and grades both results with deterministic checks. See the [eval reference](docs/evals.md) for credentials, budgets, and the scenario format.
 
 ### Weekly stats
 

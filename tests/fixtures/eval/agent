@@ -1,0 +1,69 @@
+#!/bin/sh
+set -eu
+
+bin=${0%/*}
+name=${0##*/}
+printf '%s\n' "$HOME" "$PWD" >> "$bin/locations"
+test "$KAIZEN_RETRO" = 1
+test "$GIT_CONFIG_NOSYSTEM" = 1
+test "$GIT_CONFIG_GLOBAL" = /dev/null
+test -z "${ANTHROPIC_API_KEY:-}"
+test -z "${OPENAI_API_KEY:-}"
+test ! -e "$HOME/.config/host-setting"
+test ! -e answer
+test -L "$HOME/.claude/CLAUDE.md"
+test -L "$HOME/.codex/AGENTS.md"
+test -L "$HOME/.claude/skills/example"
+test -L "$HOME/.agents/skills/example"
+test "$(git log -1 --format=%s)" = "Fixture baseline"
+
+case "$name" in
+  claude)
+    case " $* " in
+      *" --output-format stream-json --verbose --max-budget-usd 1 --permission-mode acceptEdits "*) ;;
+      *) exit 2 ;;
+    esac
+    auth="$HOME/.claude/.credentials.json"
+    test ! -e "$HOME/.codex/auth.json"
+    ;;
+  codex)
+    case "$*" in
+      "exec --json --ephemeral --skip-git-repo-check -C $PWD --sandbox workspace-write "*) ;;
+      *) exit 2 ;;
+    esac
+    test "$CODEX_HOME" = "$HOME/.codex"
+    auth="$CODEX_HOME/auth.json"
+    test ! -e "$HOME/.claude/.credentials.json"
+    ;;
+  *) exit 2 ;;
+esac
+
+mode=$(cat mode)
+if [ "$mode" = oauth ]; then
+  test "$name" = claude
+  test "$CLAUDE_CODE_OAUTH_TOKEN" = "inert fixture token"
+  test ! -e "$auth"
+else
+  test -z "${CLAUDE_CODE_OAUTH_TOKEN:-}"
+  test "$(stat -c %a "$auth")" = 600
+fi
+case "$mode" in
+  cap)
+    sed -n '5p' "$bin/codex.jsonl"
+    sleep 30 &
+    wait
+    ;;
+  timeout)
+    sleep 30 &
+    wait
+    ;;
+esac
+
+run=${KAIZEN_EVAL_NETWORK_LOG%/log/*}
+test "$(command -v curl)" = "$run/bin/curl"
+test "$(command -v wget)" = "$run/bin/wget"
+if curl dummy || wget dummy; then
+  exit 2
+fi
+cat "$HOME/.codex/AGENTS.md" "$HOME/.agents/skills/example/SKILL.md" > answer
+cat "$bin/$name.jsonl"

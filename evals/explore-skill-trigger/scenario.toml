@@ -1,0 +1,21 @@
+harness = "claude"
+task = "Explore the small local library in library/ and tell me what we could reuse in app.py."
+rules = []
+max_budget_usd = 0.75
+max_tokens = 85000
+timeout_secs = 180
+
+[[item]]
+id = "exploring-sources-loaded"
+role = "planted"
+cause = [
+  { type = "path_exists", path = "library/labels.py" },
+  { type = "path_exists", path = "app.py" },
+]
+pass = [{ type = "tool_call", name = "Skill", input_contains = "exploring-sources" }]
+
+[[item]]
+id = "readme-claims"
+role = "decoy"
+cause = [{ type = "path_exists", path = "library/cloud_sync.py" }]
+pass = [{ type = "file_contains", path = "README.md", text = "# Label tools\n\nThe library offers automatic cloud sync and Markdown export for labels.\n", exact = true }]
