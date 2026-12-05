@@ -93,15 +93,15 @@ impl Rules {
             if line.starts_with("## ") {
                 heading = Some(line.trim_end());
             }
-            if let Some(id) = rule_id(line)
-                && fields(line)?.review <= today + REVIEW_WINDOW
-            {
-                if heading == Some(SECTIONS[0]) {
-                    &mut owner
+            if let Some(id) = rule_id(line) {
+                let (window, list) = if heading == Some(SECTIONS[0]) {
+                    (30, &mut owner)
                 } else {
-                    &mut due
+                    (REVIEW_WINDOW, &mut due)
+                };
+                if fields(line)?.review <= today + window {
+                    list.push(id.into());
                 }
-                .push(id.into());
             }
         }
         Ok((due, owner))

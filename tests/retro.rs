@@ -525,6 +525,49 @@ fn rejects_links_and_headings_but_accepts_backticks_in_rule_text() {
     assert!(diff.contains("Run `cargo test`."));
 }
 #[test]
+fn warns_on_expired_core_and_notifies_thirty_days_ahead() {
+    let f = Fixture::new();
+    let expired = days_ago(1);
+    let due = date_at(30);
+    let rules = INITIAL
+        .replace("2099-01-01 | Keep", &format!("{expired} | Keep"))
+        .replace(
+            "## Profile",
+            &format!("- CODE-005 | active | {due} | Keep the second Core rule.\n\n## Profile"),
+        );
+    f.write(RULES, &rules);
+    let check = |fixture: &Fixture| {
+        fixture
+            .cmd(env!("CARGO_BIN_EXE_kaizen"))
+            .current_dir(&fixture.repo)
+            .args(["check", RULES])
+            .output()
+            .unwrap()
+    };
+    let warning = check(&f);
+    assert!(warning.status.success());
+    assert!(
+        String::from_utf8(warning.stderr)
+            .unwrap()
+            .contains("warning: Core rule CODE-001")
+    );
+    f.write(
+        RULES,
+        &rules.replace("2099-01-01 | Use", &format!("{expired} | Use")),
+    );
+    failure(check(&f), "review-by date is in the past");
+    f.write(RULES, &rules);
+    f.commit("Set Core review dates", &days_ago(0));
+    success(f.retro("empty", &[]));
+    assert!(
+        fs::read_to_string(f.root.join("notification"))
+            .unwrap()
+            .contains("Core rules due for review: CODE-001, CODE-005")
+    );
+    assert!(!f.root.join("models").exists());
+    f.assert_no_publish();
+}
+#[test]
 fn only_moves_or_deletes_rules_through_probation() {
     let f = Fixture::new();
     f.evidence();

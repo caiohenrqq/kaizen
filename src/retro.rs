@@ -29,7 +29,7 @@ pub(crate) fn run(dry: bool) -> Result<(), String> {
     let lock = match lock(&state) {
         Ok(lock) => lock,
         Err(error) => {
-            notify(&root, &error);
+            notify(&root, &error, &[]);
             return Err(error);
         }
     };
@@ -58,6 +58,7 @@ pub(crate) fn run(dry: bool) -> Result<(), String> {
             .as_ref()
             .err()
             .map_or(short, |error| format!("Summary write failed: {error}")),
+        &summary.core_due,
     );
     drop(lock);
     match (result, saved) {
@@ -89,14 +90,18 @@ fn lock(state: &Path) -> Result<fs::File, String> {
     Ok(file)
 }
 
-fn notify(root: &Path, text: &str) {
-    let short: String = text
+fn notify(root: &Path, text: &str, core_due: &[String]) {
+    let mut short: String = text
         .lines()
         .next()
         .unwrap_or_default()
         .chars()
         .take(200)
         .collect();
+    if !core_due.is_empty() {
+        short.push_str("\nCore rules due for review: ");
+        short.push_str(&core_due.join(", "));
+    }
     match command("notify-send", root)
         .args(["--", "kaizen retro", &short])
         .output()
@@ -298,6 +303,7 @@ fn plan(
     }
     let judges = rules::judge(trials, &mut rules, now, week, &evidence, &rows)?;
     let (due, owner) = rules.due(today)?;
+    summary.core_due = owner;
     let proposals = propose(
         cwd,
         editor,
@@ -310,7 +316,7 @@ fn plan(
     let (edited, renewed) =
         rules.edit(&proposals, &lesson_hashes, &evidence, &due, &judges, today)?;
     rules::reject_reused_ids(cwd, base, &proposals)?;
-    summary.rules(edited, &renewed, &owner, &judges);
+    summary.rules(edited, &renewed, &judges);
     summary.proposals(&proposals);
     let has_other_work = public_ledger != public_before
         || rules.shared != before.shared
@@ -476,6 +482,7 @@ struct Summary {
     upstream: Vec<String>,
     counts: BTreeMap<model::Verdict, usize>,
     model_notes: Vec<String>,
+    core_due: Vec<String>,
     edits: usize,
     defaults: usize,
 }
@@ -511,13 +518,7 @@ impl Summary {
         }
     }
 
-    fn rules(
-        &mut self,
-        edited: usize,
-        renewed: &[String],
-        owner: &[String],
-        judges: &[rules::Judgment],
-    ) {
+    fn rules(&mut self, edited: usize, renewed: &[String], judges: &[rules::Judgment]) {
         self.edits = edited;
         self.defaults = renewed.len();
         let total: usize = self.counts.values().sum();
@@ -541,7 +542,7 @@ impl Summary {
             self.public
                 .push(format!("- Renewed {id} by three months by default."));
         }
-        for id in owner {
+        for id in &self.core_due {
             self.local
                 .push(format!("- {id} is due for review by the Core owner."));
         }
