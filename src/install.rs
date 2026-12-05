@@ -85,7 +85,7 @@ pub(crate) fn run(plan: bool) -> Result<(), String> {
         }
     }
     let hooks = hooks::Hooks::prepare(&home)?;
-    let timer = timer::Timer::prepare(&home, &repo)?;
+    let timer = timer::Timer::prepare(&repo)?;
     let links_or_skills = !pending.is_empty() || !checkouts.is_empty();
     for checkout in checkouts {
         println!(

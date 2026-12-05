@@ -13,8 +13,10 @@ pub(super) struct Timer {
 }
 
 impl Timer {
-    pub(super) fn prepare(home: &Path, checkout: &Path) -> Result<Self, String> {
-        let dir = home.join(".config/systemd/user");
+    pub(super) fn prepare(checkout: &Path) -> Result<Self, String> {
+        let dir = crate::local::config_home()
+            .ok_or("cannot locate the systemd user configuration")?
+            .join("systemd/user");
         let checkout = checkout
             .to_str()
             .filter(|path| !path.chars().any(char::is_control) && path.trim_end() == *path)
