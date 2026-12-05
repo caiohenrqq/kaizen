@@ -2,7 +2,7 @@ use super::at;
 use crate::{check::RULES, git, install::SKILLS};
 use std::env;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
@@ -59,7 +59,12 @@ pub(super) fn build(scenario: &Path, root: &Path) -> Result<(), String> {
 
 pub(super) fn candidate(checkout: &Path, dest: &Path) -> Result<(), String> {
     copy_plain_file(&checkout.join(RULES), &dest.join(RULES))?;
-    copy_optional_tree(&checkout.join(SKILLS), &dest.join(SKILLS))?;
+    skills(checkout, &dest.join(SKILLS))?;
+    Ok(())
+}
+
+pub(super) fn skills(checkout: &Path, dest: &Path) -> Result<(), String> {
+    copy_optional_tree(&checkout.join(SKILLS), dest)?;
     Ok(())
 }
 
@@ -146,16 +151,29 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 fn copy_plain_file(from: &Path, to: &Path) -> Result<(), String> {
-    if !fs::symlink_metadata(from)
-        .map_err(|error| at(from, &error))?
-        .is_file()
-    {
+    let metadata = fs::symlink_metadata(from).map_err(|error| at(from, &error))?;
+    if !metadata.is_file() {
         return Err(format!("{}: expected a regular file", from.display()));
     }
     create_parent(to)?;
-    fs::copy(from, to)
-        .map_err(|error| format!("copy {} to {}: {error}", from.display(), to.display()))?;
-    Ok(())
+    copy_file(from, to, metadata.permissions())
+        .map_err(|error| format!("copy {} to {}: {error}", from.display(), to.display()))
+}
+
+// Stream fixture files without pulling platform copy fast paths into the release binary.
+fn copy_file(from: &Path, to: &Path, permissions: fs::Permissions) -> io::Result<()> {
+    let mut source = BufReader::new(fs::File::open(from)?);
+    let mut dest = fs::File::create(to)?;
+    loop {
+        let chunk = source.fill_buf()?;
+        if chunk.is_empty() {
+            break;
+        }
+        dest.write_all(chunk)?;
+        let len = chunk.len();
+        source.consume(len);
+    }
+    dest.set_permissions(permissions)
 }
 
 fn create_parent(path: &Path) -> Result<(), String> {

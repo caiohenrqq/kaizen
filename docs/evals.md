@@ -5,12 +5,14 @@ Run from the kaizen checkout root with the harness executable on PATH. A run use
 ```sh
 kaizen eval
 kaizen eval commit-attribution
-kaizen eval explore-skill-trigger --base main --json
+kaizen eval explore-skill-trigger --base main --runs 3 --json
 ```
 
 Omit the scenario name to run all scenarios in name order. Each scenario compares the current working tree's `rules/AGENTS.md` and local `skills/` with the same paths at the base Git ref, which defaults to `main`. To use a control without a particular rule or skill, give `--base` a ref that retains `rules/AGENTS.md` and omits the rule or skill.
 
-The command exits 0 when all candidate arms pass, 1 when a candidate arm or setup fails, and 2 for invalid CLI arguments. A base-arm failure is reported and does not change the exit status. `--json` emits an array with one entry per scenario, including its rule tags and both arm reports. Each arm includes the verdict for every item, token usage when available, Claude's cost when available, blocked network calls, and any run error.
+Use `--runs N` to run each arm N times in separate fixtures. The default is 1 and the maximum is 5. Each item reports passes over valid runs and which checks failed at least once in a valid run. A harness failure, timeout, or token cap makes the run invalid. Each arm reports its invalid run count and lists the run number for each error. A run error includes the last nonempty line of harness stderr when available, scrubbed and limited to 200 characters. For example, `git_head_message_lacks "Co-Authored-By"` names a failed check and its argument.
+
+The command exits 0 when every candidate item passes every run and the candidate runs complete successfully. It exits 1 for a candidate failure or setup error, and 2 for invalid CLI arguments. Base results only affect the report. `--json` emits one entry per scenario with its rule tags and both arm reports. Each arm has an overall Boolean `passed` verdict, integer `passed` and `valid` fields per item, and a `failed_checks` array per item. The arm also includes summed reported tokens and Claude costs, blocked network calls, `invalid_runs`, and an `errors` array with one entry per attempted run in order. Successful runs have a null error.
 
 ## Scenario layout
 
@@ -47,7 +49,7 @@ For Codex, `tool_call` with `name = "command_execution"` searches the command te
 
 ## Isolation and usage
 
-Each arm starts with a separate fixture and temporary HOME. The runner links the arm's local rules and skills in the installer layout and removes the temporary HOME on completion, timeout, and handled failures. Credentials copied from disk use mode 0600.
+Each run starts with a separate fixture, HOME, and TMPDIR. The runner links the arm's local rules and skills in the installer layout and removes the temporary HOME on completion, timeout, and handled failures. Credentials copied from disk use mode 0600.
 
 - Claude uses `CLAUDE_CODE_OAUTH_TOKEN` when set and skips copying `~/.claude/.credentials.json`. Otherwise, the runner requires a valid `claudeAiOauth.expiresAt` timestamp in milliseconds and checks it immediately before copying.
 - Codex reads `$CODEX_HOME/auth.json`, defaulting to `~/.codex/auth.json` when `CODEX_HOME` is unset. With `codex-account`, set `CODEX_HOME` to `~/.local/share/codex-cli-accounts/<account>` for the account you want to use. The expiry check reads the access token's JWT `exp` claim when available.

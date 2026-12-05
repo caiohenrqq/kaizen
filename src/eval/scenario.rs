@@ -1,23 +1,13 @@
 use super::checks::Check;
 use regex_lite::Regex;
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 use toml_edit::{DocumentMut, InlineTable, Item as TomlItem, Table, Value};
 
-#[derive(Clone, Copy)]
-pub(super) enum Harness {
-    Claude,
-    Codex,
-}
+pub(super) use crate::hook::Harness;
 
 impl Harness {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-        }
-    }
     pub fn config_dir(self, home: &Path) -> PathBuf {
         home.join(match self {
             Self::Claude => ".claude",
@@ -91,17 +81,15 @@ impl Scenario {
             _ => return Err("harness must be claude or codex".into()),
         };
         let task = string(table, "task")?.to_owned();
-        let mut seen = HashSet::new();
-        let rules = array(table, "rules")?
-            .iter()
-            .map(|value| {
-                value
-                    .as_str()
-                    .filter(|id| crate::check::valid_id(id) && seen.insert(*id))
-                    .map(str::to_owned)
-                    .ok_or("rules must contain unique rule IDs")
-            })
-            .collect::<Result<_, _>>()?;
+        let mut seen = BTreeSet::new();
+        let mut rules = Vec::new();
+        for value in array(table, "rules")? {
+            let id = value
+                .as_str()
+                .filter(|id| crate::check::valid_id(id) && seen.insert(*id))
+                .ok_or("rules must contain unique rule IDs")?;
+            rules.push(id.to_owned());
+        }
         let budget = table
             .get("max_budget_usd")
             .and_then(TomlItem::as_float)
@@ -115,21 +103,20 @@ impl Scenario {
             })
             .filter(|value| value.is_finite() && *value > 0.0)
             .ok_or("max_budget_usd must be a positive finite number")?;
-        let mut ids = HashSet::new();
-        let items = table
+        let mut ids = BTreeSet::new();
+        let tables = table
             .get("item")
             .and_then(TomlItem::as_array_of_tables)
             .filter(|items| !items.is_empty())
-            .ok_or("expected at least one [[item]]")?
-            .iter()
-            .map(|table| {
-                let id = string(table, "id")?;
-                if !ids.insert(id) {
-                    return Err(format!("duplicate item {id}"));
-                }
-                parse_item(table, id).map_err(|error| format!("item {id}: {error}"))
-            })
-            .collect::<Result<_, _>>()?;
+            .ok_or("expected at least one [[item]]")?;
+        let mut items = Vec::with_capacity(tables.len());
+        for table in tables {
+            let id = string(table, "id")?;
+            if !ids.insert(id) {
+                return Err(format!("duplicate item {id}"));
+            }
+            items.push(parse_item(table, id).map_err(|error| format!("item {id}: {error}"))?);
+        }
         Ok(Self {
             harness,
             task,
@@ -170,17 +157,16 @@ fn checks(table: &Table, key: &str) -> Result<Vec<Check>, String> {
     if array.is_empty() {
         return Err(format!("{key} must contain at least one check"));
     }
-    array
-        .iter()
-        .enumerate()
-        .map(|(index, value)| {
-            value
-                .as_inline_table()
-                .ok_or_else(|| "expected an inline check table".to_owned())
-                .and_then(parse_check)
-                .map_err(|error| format!("{key}[{index}]: {error}"))
-        })
-        .collect()
+    let mut checks = Vec::with_capacity(array.len());
+    for (index, value) in array.iter().enumerate() {
+        let check = value
+            .as_inline_table()
+            .ok_or_else(|| "expected an inline check table".to_owned())
+            .and_then(parse_check)
+            .map_err(|error| format!("{key}[{index}]: {error}"))?;
+        checks.push(check);
+    }
+    Ok(checks)
 }
 
 fn parse_check(table: &InlineTable) -> Result<Check, String> {

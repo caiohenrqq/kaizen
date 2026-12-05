@@ -225,8 +225,8 @@ fn copies_only_auth_with_private_mode_and_drops_home_on_error() {
     fs::write(&source, "{}").unwrap();
     let run = Scratch::new(&scratch.0).unwrap();
     let home = run.0.join("home");
-    let rules = env::current_dir().unwrap();
-    crate::install::link_local(&home, &rules).unwrap();
+    let inputs = super::Source::snapshot(&env::current_dir().unwrap());
+    crate::install::link_local(&home, &inputs.rules, &inputs.skills).unwrap();
     let scenario = Scenario::parse(&SCENARIO.replace("claude", "codex")).unwrap();
     Credential::File(source).copy_to(&home, &scenario).unwrap();
     let auth = home.join(".codex/auth.json");

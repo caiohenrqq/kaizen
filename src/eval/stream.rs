@@ -51,7 +51,7 @@ impl Events {
             Some("assistant" | "user") => self.claude_calls(&event["message"]["content"]),
             Some("result") => {
                 self.tokens = Tokens::from_claude(&event["usage"]).or(self.tokens);
-                self.cost = event["total_cost_usd"].as_f64();
+                self.cost = event["total_cost_usd"].as_f64().filter(|cost| *cost >= 0.0);
                 self.failed |= event["is_error"] == true
                     || event["subtype"]
                         .as_str()
