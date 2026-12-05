@@ -298,16 +298,14 @@ fn plan(
     }
     let judges = rules::judge(trials, &mut rules, now, week, &evidence, &rows)?;
     let (due, owner) = rules.due(today)?;
-    let proposals = if classified.is_empty()
-        && due.is_empty()
-        && judges
-            .iter()
-            .all(|judge| judge.verdict == rules::Verdict::NotEnoughData)
-    {
-        Vec::new()
-    } else {
-        editor_proposals(cwd, editor, &rules, &due, &judges, &lessons, today)?
-    };
+    let proposals = propose(
+        cwd,
+        editor,
+        &rules,
+        &judges,
+        classified.is_empty() && due.is_empty(),
+        &editor_input(&due, &judges, &lessons, today, &evidence.trend),
+    )?;
     let lesson_hashes = lessons.iter().map(|entry| entry.hash.as_str()).collect();
     let (edited, renewed) =
         rules.edit(&proposals, &lesson_hashes, &evidence, &due, &judges, today)?;
@@ -353,26 +351,47 @@ fn append_judgments(
     Ok(())
 }
 
-fn editor_proposals(
+fn propose(
     cwd: &Path,
-    program: &str,
+    editor: &str,
     rules: &Rules,
+    judges: &[rules::Judgment],
+    no_new_work: bool,
+    input: &Value,
+) -> Result<Vec<model::Proposal>, String> {
+    if no_new_work
+        && judges
+            .iter()
+            .all(|judge| judge.verdict == rules::Verdict::NotEnoughData)
+    {
+        return Ok(Vec::new());
+    }
+    model::editor(
+        cwd,
+        editor,
+        &format!("{}\n## Probation\n{}", rules.shared, rules.probation),
+        input,
+    )
+}
+
+fn editor_input(
     due: &[String],
     judges: &[rules::Judgment],
     lessons: &[&model::Classification],
     today: u64,
-) -> Result<Vec<model::Proposal>, String> {
-    let input = json!({
+    trend: &Value,
+) -> Value {
+    let votes: Vec<_> = trend["weeks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|week| json!({"week": week["week"], "votes": week["votes"]}))
+        .collect();
+    json!({
         "new_lessons": lessons.iter().map(|entry| json!({"hash": entry.hash, "summary": entry.summary, "rule_id": entry.rule_id})).collect::<Vec<_>>(),
         "verdicts": judges.iter().map(rules::Judgment::json).collect::<Vec<_>>(),
-        "due": due, "today": date::iso_date(today)
-    });
-    model::editor(
-        cwd,
-        program,
-        &format!("{}\n## Probation\n{}", rules.shared, rules.probation),
-        &input,
-    )
+        "due": due, "today": date::iso_date(today), "weekly_votes": votes
+    })
 }
 
 fn classify(

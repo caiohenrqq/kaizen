@@ -13,6 +13,8 @@ case "$model" in
     sonnet)
         [ "$RETRO_CASE" != invalid-json ] || { echo 'not json'; exit; }
         printf '%s\n' "$prompt" | sed -n '/^<event-data>$/,/^<\/event-data>$/p' | sed '1d;$d' |
+            jq -e 'all(.[]; .signal != "vote")' >/dev/null
+        printf '%s\n' "$prompt" | sed -n '/^<event-data>$/,/^<\/event-data>$/p' | sed '1d;$d' |
             jq --arg mode "$RETRO_CASE" '
                 {events: map(
                     {hash, verdict: "new_lesson", summary: "Use the shared helper."}
@@ -29,6 +31,10 @@ case "$model" in
             '
         ;;
     opus)
+        if [ "$RETRO_CASE" = editor-votes ]; then
+            printf '%s\n' "$prompt" | sed -n '/^<editor-data>$/,/^<\/editor-data>$/p' | sed '1d;$d' |
+                jq -e '.weekly_votes[-1].votes["CODE-002"] == {up: 1, down: 2}' >/dev/null
+        fi
         printf '%s\n' "$prompt" | sed -n '/^<editor-data>$/,/^<\/editor-data>$/p' | sed '1d;$d' |
             jq --arg mode "$RETRO_CASE" '
                 [.new_lessons[].hash] as $hashes |

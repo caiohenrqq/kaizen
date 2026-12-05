@@ -610,6 +610,22 @@ fn owner_votes_override_friction_and_use_the_merge_timestamp() {
 }
 
 #[test]
+fn sends_vote_counts_to_the_editor_only() {
+    let f = Fixture::new();
+    f.evidence();
+    f.vote(0, 3, "CODE-002", 1);
+    f.vote(0, 4, "CODE-002", -1);
+    f.vote(0, 5, "CODE-002", -1);
+    let output = success(f.retro("editor-votes", &["--dry-run"]));
+    assert!(output.contains("2 shared events"));
+    assert_eq!(
+        fs::read_to_string(f.root.join("models")).unwrap(),
+        "sonnet\nopus\n"
+    );
+    f.assert_no_publish();
+}
+
+#[test]
 fn retains_trials_with_insufficient_sessions() {
     let f = Fixture::new();
     f.write(
