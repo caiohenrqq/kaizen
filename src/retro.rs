@@ -46,11 +46,11 @@ pub(crate) fn run(dry: bool) -> Result<(), String> {
     let short = result
         .as_deref()
         .map_or_else(|error| format!("Failed: {error}"), str::to_owned);
-    let full = summary.render(&week, &short);
+    let full = summary.render(&week, &short, true);
     let path = state.join(format!("retro-{week}.md"));
     let saved = save_summary(&path, &full);
     if dry {
-        print!("{full}");
+        print!("{}", summary.render(&week, &short, false));
     }
     notify(
         &root,
@@ -276,7 +276,7 @@ fn plan(
             hash: &entry.hash,
             verdict: entry.verdict.label(),
             rule: entry.rule_id.as_deref().unwrap_or_default(),
-            summary: &entry.summary,
+            summary: entry.verdict.label(),
         };
         if let Some(project) = &entry.project {
             summary
@@ -311,6 +311,7 @@ fn plan(
         rules.edit(&proposals, &lesson_hashes, &evidence, &due, &judges, today)?;
     rules::reject_reused_ids(cwd, base, &proposals)?;
     summary.rules(edited, &renewed, &owner, &judges);
+    summary.proposals(&proposals);
     let has_other_work = public_ledger != public_before
         || rules.shared != before.shared
         || rules.probation != before.probation;
@@ -409,9 +410,9 @@ fn classify(
         } else if entry.project.is_some()
             || entry.rule_id.as_deref().is_some_and(|id| !ids.contains(id))
             || (entry.verdict == Covered && entry.rule_id.is_none())
-            || !evidence.public_text(&entry.summary, 120)
+            || !model::one_line(&entry.summary, 120)
         {
-            return Err("librarian returned an invalid rule ID or unredacted summary".into());
+            return Err("librarian returned an invalid rule ID or summary".into());
         }
     }
     if seen.len() != evidence.events.len() {
@@ -453,7 +454,7 @@ struct Summary {
     projects: BTreeMap<String, Vec<String>>,
     upstream: Vec<String>,
     counts: BTreeMap<model::Verdict, usize>,
-    lessons: usize,
+    model_notes: Vec<String>,
     edits: usize,
     defaults: usize,
 }
@@ -461,9 +462,16 @@ struct Summary {
 impl Summary {
     fn count(&mut self, entry: &model::Classification) {
         *self.counts.entry(entry.verdict).or_default() += 1;
-        if entry.verdict == model::Verdict::NewLesson && self.lessons < 5 {
-            self.public.push(format!("- {}", entry.summary));
-            self.lessons += 1;
+        self.model_notes
+            .push(format!("- {}. {}", entry.verdict.label(), entry.summary));
+    }
+
+    fn proposals(&mut self, proposals: &[model::Proposal]) {
+        for proposal in proposals {
+            self.public
+                .push(format!("- {} {}.", proposal.op.label(), proposal.id));
+            self.model_notes
+                .push(format!("- {}. {}", proposal.id, proposal.reason));
         }
     }
 
@@ -547,13 +555,19 @@ impl Summary {
         highlights.join("\n")
     }
 
-    fn render(&self, week: &str, status: &str) -> String {
+    fn render(&self, week: &str, status: &str, include_model_notes: bool) -> String {
         let mut full = vec![format!("# Kaizen retro {week}"), status.into()];
         full.extend(self.public.iter().cloned());
         full.extend(self.local.iter().cloned());
-        for (project, lessons) in &self.projects {
-            full.push(format!("## Project {project}"));
-            full.extend(lessons.iter().map(|lesson| format!("- {lesson}")));
+        if include_model_notes {
+            if !self.model_notes.is_empty() {
+                full.push("## Model notes".into());
+                full.extend(self.model_notes.iter().cloned());
+            }
+            for (project, lessons) in &self.projects {
+                full.push(format!("## Project {project}"));
+                full.extend(lessons.iter().map(|lesson| format!("- {lesson}")));
+            }
         }
         if !self.upstream.is_empty() {
             full.push("## Upstream".into());

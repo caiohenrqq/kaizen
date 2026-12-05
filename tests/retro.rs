@@ -100,6 +100,7 @@ impl Fixture {
         cmd.env("PATH", std::env::join_paths(path).unwrap())
             .env("FIXTURE_ROOT", &self.root)
             .env("FIXTURE_GIT", git)
+            .env("FIXTURE_EMAIL", ["fixture", "example.invalid"].join("@"))
             .env("HOME", self.root.join("home"))
             .env("XDG_STATE_HOME", self.root.join("state"))
             .env("XDG_CONFIG_HOME", self.root.join("config"))
@@ -311,11 +312,22 @@ fn publishes_and_tags_the_exact_release_merge_without_rejudging() {
     let tracked = f.remote(&["show", &format!("main:{LEDGER}")]);
     let private = fs::read_to_string(f.state.join("retro-local.tsv")).unwrap();
     let body = fs::read_to_string(f.root.join("pr-1.md")).unwrap();
-    for text in [tracked.as_str(), &body, &highlights] {
+    let release_body = fs::read_to_string(f.root.join("pr-2.md")).unwrap();
+    let commits = f.remote(&["log", "-2", "--format=%B", "main"]);
+    for text in [
+        tracked.as_str(),
+        &body,
+        &highlights,
+        &release_body,
+        &commits,
+        &private,
+    ] {
         for secret in [
             "project-marker",
             "Keep the local test.",
             "Raw fragment",
+            "Use the shared helper.",
+            "The same friction occurred twice.",
             "src/example",
         ] {
             assert!(!text.contains(secret), "{text}");
@@ -333,6 +345,8 @@ fn publishes_and_tags_the_exact_release_merge_without_rejudging() {
         0o600
     );
     assert!(full.contains("Project project-marker"));
+    assert!(full.contains("Use the shared helper."));
+    assert!(full.contains("The same friction occurred twice."));
     assert!(full.contains("demo — changed upstream: 1 commits"));
     assert!(full.contains("src/example — changed upstream: 1 commits"));
     assert!(full.contains("other — changed upstream: 0 commits"));
@@ -366,7 +380,6 @@ fn rejects_the_whole_batch_at_each_model_boundary() {
         ("invalid-id", "existing category"),
         ("delete-active", "only from probation"),
         ("invalid-json", "invalid JSON"),
-        ("unredacted", "unredacted summary"),
     ] {
         let f = Fixture::new();
         f.evidence();
@@ -445,11 +458,30 @@ fn renews_due_rules_at_the_editors_validated_date() {
 }
 
 #[test]
-fn rejects_private_repo_names_with_dots_in_public_summaries() {
+fn keeps_model_summaries_out_of_the_diff_and_stdout() {
     let f = Fixture::new();
-    f.log_event(0, 1, "correction", "project.example");
-    failure(f.retro("private-name", &[]), "unredacted summary");
+    f.evidence();
+    let output = success(f.retro("unredacted", &["--dry-run"]));
+    assert!(!output.contains("Raw fragment"));
+    assert!(f.summary().1.contains("Raw fragment"));
     f.assert_no_publish();
+}
+
+#[test]
+fn rejects_matching_phrases_configured_repo_names_and_git_email() {
+    let f = Fixture::new();
+    f.evidence();
+    fs::write(
+        f.root.join("config/kaizen/config.toml"),
+        "repos = [\"example/project.hidden\"]",
+    )
+    .unwrap();
+    let email = ["fixture", "example.invalid"].join("@");
+    f.git(&["config", "user.email", &email]);
+    for case in ["copied-rule", "configured-repo", "git-email"] {
+        failure(f.retro(case, &[]), "redacted one-line instruction");
+        f.assert_no_publish();
+    }
 }
 
 #[test]

@@ -52,6 +52,18 @@ pub(super) enum Kind {
     Renew,
 }
 
+impl Kind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Add => "add",
+            Self::Reword => "reword",
+            Self::ToProbation => "to_probation",
+            Self::DeleteFromProbation => "delete_from_probation",
+            Self::Renew => "renew",
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Proposal {
