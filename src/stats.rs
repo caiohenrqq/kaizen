@@ -61,6 +61,33 @@ struct Week {
     by_repository: BTreeMap<String, Counts>,
     github: github::Counts,
     rule_counts: BTreeMap<String, u32>,
+    votes: BTreeMap<String, VoteCounts>,
+}
+
+#[derive(Default)]
+struct VoteCounts {
+    up: u32,
+    down: u32,
+}
+
+impl Week {
+    fn count_vote(&mut self, event: &Value) -> Result<(), String> {
+        if event["delegated"] == true {
+            return Ok(());
+        }
+        let rule = event["rule_id"]
+            .as_str()
+            .filter(|id| check::valid_id(id))
+            .ok_or("invalid vote rule ID")?;
+        let value = event["value"].as_i64().ok_or("invalid vote value")?;
+        let counts = self.votes.entry(rule.into()).or_default();
+        match value {
+            1 => counts.up += 1,
+            -1 => counts.down += 1,
+            _ => return Err("invalid vote value".into()),
+        }
+        Ok(())
+    }
 }
 
 struct Report {
@@ -105,12 +132,20 @@ impl Report {
                         .map(|(name, counts)| (name.clone(), counts.json()))
                         .collect::<serde_json::Map<_, _>>()
                 };
+                let votes: serde_json::Map<_, _> = week
+                    .votes
+                    .iter()
+                    .map(|(rule, counts)| {
+                        (rule.clone(), json!({"up": counts.up, "down": counts.down}))
+                    })
+                    .collect();
                 let mut value = json!({
                     "week": date::iso_week(self.first + index as u64 * 7),
                     "local": week.local.json(),
                     "by_harness": grouped(&week.by_harness),
                     "by_repository": grouped(&week.by_repository),
                     "github": self.has_github.then(|| week.github.json()),
+                    "votes": votes,
                     "friction_per_10_sessions": ratio(10.0 * (
                         f64::from(week.local.corrections) + f64::from(week.local.failure_loops)
                         + f64::from(week.github.ci_failed_prs) + f64::from(week.github.reverts)
@@ -122,7 +157,7 @@ impl Report {
                 value
             })
             .collect();
-        json!({"schema_version": 1, "weeks": weeks})
+        json!({"schema_version": 2, "weeks": weeks})
     }
 }
 
@@ -209,16 +244,20 @@ fn count_event(report: &mut Report, line: &str) -> Result<(), String> {
     let event: Value = serde_json::from_str(line)
         .map_err(|error| format!("invalid event JSON ({:?})", error.classify()))?;
     let signal = match event["signal"].as_str().ok_or("missing event signal")? {
-        "session_start" => Signal::SessionStart,
-        "correction" => Signal::Correction,
-        "failure_loop" => Signal::FailureLoop,
-        "compaction" => Signal::Compaction,
+        "session_start" => Some(Signal::SessionStart),
+        "correction" => Some(Signal::Correction),
+        "failure_loop" => Some(Signal::FailureLoop),
+        "compaction" => Some(Signal::Compaction),
+        "vote" => None,
         _ => return Ok(()),
     };
     let timestamp = event["timestamp"]
         .as_u64()
         .ok_or("invalid event timestamp")?;
     if let Some(week) = report.week_mut(date::day_from_millis(timestamp)) {
+        let Some(signal) = signal else {
+            return week.count_vote(&event);
+        };
         let harness = event["harness"].as_str().ok_or("invalid event harness")?;
         let repository = match &event["repo"] {
             Value::Null => "",
@@ -320,6 +359,16 @@ fn print_table(report: &Value) {
         if let Some(counts) = week["rule_counts"].as_object() {
             for (rule, count) in counts {
                 println!("  {rule}  {count}");
+            }
+        }
+        if let Some(votes) = week["votes"].as_object().filter(|votes| !votes.is_empty()) {
+            println!("  {:<12} {:>4} {:>4}", "Votes", "Up", "Down");
+            for (rule, counts) in votes {
+                println!(
+                    "  {rule:<12} {:>4} {:>4}",
+                    display_count(&counts["up"]),
+                    display_count(&counts["down"])
+                );
             }
         }
     }
