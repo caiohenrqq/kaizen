@@ -18,6 +18,7 @@ pub(super) struct Evidence {
     pub friction: BTreeMap<String, u64>,
     pub votes: Vec<(u64, String, i64)>,
     private: BTreeSet<String>,
+    configured_repos: BTreeSet<String>,
     phrases: BTreeSet<String>,
     email: String,
 }
@@ -38,7 +39,8 @@ impl Evidence {
             sessions: Vec::new(),
             friction: BTreeMap::new(),
             votes: Vec::new(),
-            private: repos.iter().map(|(_, name)| name.clone()).collect(),
+            private: BTreeSet::new(),
+            configured_repos: repos.iter().map(|(_, name)| name.clone()).collect(),
             phrases: BTreeSet::new(),
             email: git_email(cwd)?,
         };
@@ -137,6 +139,10 @@ impl Evidence {
                 .private
                 .iter()
                 .any(|name| name.contains(char::is_whitespace) && lower.contains(name))
+            && !self
+                .configured_repos
+                .iter()
+                .any(|name| lower.contains(name))
             && (self.email.is_empty() || !lower.contains(&self.email))
             && !self.copies_snippet(&lower)
     }
