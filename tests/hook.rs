@@ -1,0 +1,222 @@
+use serde_json::Value;
+use std::fs::{self, FileTimes};
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{self, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant, SystemTime};
+
+struct Fixture {
+    root: PathBuf,
+    repo: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = loop {
+            let path = std::env::temp_dir().join(format!(
+                "kaizen-hook-{}-{}",
+                process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::create_dir(&path) {
+                Ok(()) => break path,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+                Err(error) => panic!("cannot create test directory: {error}"),
+            }
+        };
+        let repo = root.join("sample-repo");
+        let inner = repo.join("nested");
+        fs::create_dir_all(&inner).unwrap();
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["init", "-q"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        Self { root, repo }
+    }
+
+    fn payload(&self, event: &str) -> Value {
+        let (harness, name) = event.split_once(':').unwrap();
+        let mut value: Value = serde_json::from_slice(
+            &fs::read(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join(format!("tests/fixtures/hooks/{harness}-{name}.json")),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        value["cwd"] = self.repo.join("nested").to_str().unwrap().into();
+        value
+    }
+
+    fn hook(&self, event: &str, payload: &Value) {
+        self.run(&[event], payload.to_string().as_bytes(), true);
+    }
+
+    fn run(&self, args: &[&str], payload: &[u8], xdg: bool) {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kaizen"));
+        command
+            .arg("hook")
+            .args(args)
+            .env("HOME", &self.root)
+            .env_remove("XDG_STATE_HOME")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if xdg {
+            command.env("XDG_STATE_HOME", self.root.join("state"));
+        }
+        let mut child = command.spawn().unwrap();
+        child.stdin.take().unwrap().write_all(payload).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, [] as [u8; 0]);
+        assert_eq!(output.stderr, [] as [u8; 0]);
+    }
+
+    fn log(&self) -> Vec<Value> {
+        fs::read_to_string(self.root.join("state/kaizen/events.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.root).unwrap();
+    }
+}
+
+#[test]
+fn logs_documented_signals_for_both_harnesses() {
+    let fixture = Fixture::new();
+    for harness in ["claude", "codex"] {
+        for event in [
+            "SessionStart",
+            "UserPromptSubmit",
+            "PreCompact",
+            "SessionEnd",
+        ] {
+            let selector = format!("{harness}:{event}");
+            fixture.hook(&selector, &fixture.payload(&selector));
+        }
+    }
+    let log = fixture.log();
+    assert_eq!(log.len(), 8);
+    for (entries, harness) in log.as_chunks::<4>().0.iter().zip(["claude", "codex"]) {
+        for (record, (event, signal)) in entries.iter().zip([
+            ("SessionStart", "session_start"),
+            ("UserPromptSubmit", "correction"),
+            ("PreCompact", "compaction"),
+            ("SessionEnd", "session_end"),
+        ]) {
+            assert_eq!(record["event"], event);
+            assert_eq!(record["signal"], signal);
+            assert_eq!(record["repo"], "sample-repo");
+            assert_eq!(record["harness"], harness);
+            assert_eq!(record["session_id"], "00000000-0000-4000-8000-000000000001");
+            assert!(record["timestamp"].as_u64().is_some());
+            assert_eq!(
+                record.as_object().unwrap().len(),
+                if signal == "correction" { 7 } else { 6 }
+            );
+        }
+    }
+}
+
+#[test]
+fn uses_default_state_home_and_truncates_after_scrubbing() {
+    let fixture = Fixture::new();
+    let event = "claude:UserPromptSubmit";
+    let mut payload = fixture.payload(event);
+    payload["prompt"] = format!(
+        "Não, password='{}' {}",
+        "synthetic".repeat(40),
+        "á".repeat(220)
+    )
+    .into();
+    fixture.run(&[event], payload.to_string().as_bytes(), false);
+    let log = fs::read_to_string(fixture.root.join(".local/state/kaizen/events.jsonl")).unwrap();
+    let record: Value = serde_json::from_str(&log).unwrap();
+    let snippet = record["snippet"].as_str().unwrap();
+    assert_eq!(snippet.chars().count(), 200);
+    assert!(snippet.starts_with("Não, password=[REDACTED] á"));
+    assert!(!log.contains("synthetic"));
+}
+
+#[test]
+fn hook_is_silent_and_successful_on_empty_malformed_or_unwritable_input() {
+    let fixture = Fixture::new();
+    let event = "claude:UserPromptSubmit";
+    for payload in [b"".as_slice(), b"{", b"[]", b"null", b"{}"] {
+        fixture.run(&[event], payload, true);
+    }
+    fixture.run(&[], b"", true);
+    fixture.run(&[event, "extra"], b"", true);
+    assert!(!fixture.root.join("state").exists());
+    fs::write(fixture.root.join("state"), "blocked").unwrap();
+    fixture.hook(event, &fixture.payload(event));
+}
+
+#[test]
+fn records_each_failure_streak_at_threshold_and_expires_state() {
+    let fixture = Fixture::new();
+    let event = "claude:PostToolUseFailure";
+    let mut failure = fixture.payload(event);
+    let end = "claude:SessionEnd";
+    let success = "claude:PostToolUse";
+    for _ in 0..2 {
+        fixture.hook(event, &failure);
+    }
+    let mut parallel = failure.clone();
+    parallel["session_id"] = "another-session".into();
+    fixture.hook(event, &parallel);
+    fixture.hook(success, &fixture.payload(success));
+    fixture.hook(event, &failure);
+    failure["tool_input"]["command"] = "cargo check".into();
+    assert!(!fixture.root.join("state/kaizen/events.jsonl").exists());
+    for _ in 0..4 {
+        fixture.hook(event, &failure);
+    }
+    assert_eq!(fixture.log().len(), 1);
+    assert_eq!(fixture.log()[0]["signal"], "failure_loop");
+    let state = fixture.root.join("state/kaizen");
+    let streak = state.join("failure-claude-00000000-0000-4000-8000-000000000001.state");
+    assert!(!fs::read_to_string(&streak).unwrap().contains("cargo check"));
+    let expired = state.join("failure-claude-another-session.state");
+    fs::File::options()
+        .write(true)
+        .open(&expired)
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(SystemTime::now() - Duration::from_hours(25)))
+        .unwrap();
+    fixture.hook(end, &fixture.payload(end));
+    assert!(!streak.exists());
+    assert!(!expired.exists());
+}
+
+#[test]
+fn typical_correction_hook_stays_under_50_ms() {
+    let fixture = Fixture::new();
+    let event = "claude:UserPromptSubmit";
+    let payload = fixture.payload(event);
+    let mut durations: Vec<_> = (0..7)
+        .map(|_| {
+            let started = Instant::now();
+            fixture.hook(event, &payload);
+            started.elapsed()
+        })
+        .collect();
+    durations.sort_unstable();
+    // A median rejects sustained regressions while tolerating scheduler outliers.
+    assert!(durations[3] < Duration::from_millis(50), "{durations:?}");
+    assert_eq!(fixture.log().len(), 7);
+}

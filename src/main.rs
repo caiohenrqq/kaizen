@@ -1,7 +1,9 @@
 mod check;
 mod git;
+mod hook;
 mod hotfix;
 mod install;
+mod scrub;
 
 use std::env;
 use std::process::ExitCode;
@@ -13,6 +15,7 @@ const HELP: &str = concat!(
 Commands:
   check <FILE>                             Validate a shared rules file
   check --core-unchanged <BASE>            Validate rules and compare Core with BASE
+  hook <EVENT>                             Capture a local hook signal from stdin
   hotfix --rule <ID> --evidence <SUMMARY>  Submit a rule trial from this checkout
   install [--plan]                         Set up shared rules and skills from the current checkout
 
@@ -24,6 +27,14 @@ Options:
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let option = args.next().unwrap_or_else(|| "--help".into());
+    if option == "hook" {
+        if let (Some(event), None) = (args.next(), args.next())
+            && let Some(event) = event.to_str()
+        {
+            hook::run(event);
+        }
+        return ExitCode::SUCCESS;
+    }
     let argument = args.next();
     let result = match (option.to_str(), argument.as_deref(), args.next()) {
         (Some("-h" | "--help"), None, None) => {
