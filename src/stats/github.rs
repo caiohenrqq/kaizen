@@ -51,7 +51,7 @@ const FAILED_SUITE: &str = "
 fragment FailedSuite on CheckSuite {
   conclusion
   checkRuns(first: 1, filterBy: {
-      checkType: ALL, conclusions: [FAILURE, STARTUP_FAILURE, TIMED_OUT] }) {
+      checkType: ALL, conclusions: [FAILURE, TIMED_OUT] }) {
     nodes { conclusion }
   }
 }";
@@ -317,12 +317,11 @@ fn ci_failed(commit: &Value) -> Result<bool, String> {
     let mut suites = check_suites(commit)?;
     while !suites.is_null() {
         for suite in nodes(suites)? {
-            if matches!(
-                suite["conclusion"].as_str(),
-                Some("FAILURE" | "STARTUP_FAILURE" | "TIMED_OUT")
-            ) || suite["checkRuns"]["nodes"]
-                .as_array()
-                .is_some_and(|runs| !runs.is_empty())
+            // A startup failure comes from workflow or Actions policy setup, not the PR's change.
+            if matches!(suite["conclusion"].as_str(), Some("FAILURE" | "TIMED_OUT"))
+                || suite["checkRuns"]["nodes"]
+                    .as_array()
+                    .is_some_and(|runs| !runs.is_empty())
             {
                 return Ok(true);
             }
@@ -431,7 +430,7 @@ fn day(object: &Value, key: &str) -> Result<u64, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Week, count_pr};
+    use super::{Week, ci_failed, count_pr};
     use serde_json::{Value, json};
 
     fn fix_pr_rework(subjects: &[&str]) -> u32 {
@@ -466,5 +465,16 @@ mod tests {
     #[test]
     fn fix_pr_rework_has_a_zero_floor() {
         assert_eq!(fix_pr_rework(&["repair sample"]), 0);
+    }
+
+    #[test]
+    fn startup_failures_are_not_ci_failures() {
+        let commit = |conclusion: &str| {
+            json!({"checkSuites": {"pageInfo": {"hasNextPage": false}, "nodes": [
+                {"conclusion": conclusion, "checkRuns": {"nodes": []}},
+            ]}})
+        };
+        assert!(!ci_failed(&commit("STARTUP_FAILURE")).unwrap());
+        assert!(ci_failed(&commit("TIMED_OUT")).unwrap());
     }
 }
