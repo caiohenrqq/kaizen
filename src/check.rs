@@ -25,7 +25,13 @@ pub(crate) fn read(path: &Path) -> Result<String, String> {
 }
 
 pub(crate) fn validate_file(path: &Path, contents: &str) -> Result<(), String> {
-    validate(contents, today()?).map_err(|error| format!("{}:{error}", path.display()))
+    validate_with_warnings(contents, today()?, |line, id| {
+        eprintln!(
+            "{}:{line}: warning: Core rule {id} is past its review date",
+            path.display()
+        );
+    })
+    .map_err(|error| format!("{}:{error}", path.display()))
 }
 
 pub(crate) fn core_unchanged(base: &str, current: &str) -> Result<(), String> {
@@ -53,7 +59,11 @@ pub(crate) fn core_unchanged(base: &str, current: &str) -> Result<(), String> {
     }
 }
 
-fn validate(contents: &str, today: u64) -> Result<(), String> {
+fn validate_with_warnings(
+    contents: &str,
+    today: u64,
+    mut warn: impl FnMut(usize, &str),
+) -> Result<(), String> {
     if contents.lines().count() > MAX_LINES {
         return Err(format!("{}: more than {MAX_LINES} lines", MAX_LINES + 1));
     }
@@ -89,7 +99,13 @@ fn validate(contents: &str, today: u64) -> Result<(), String> {
                 .map_err(at_line(line_number))?;
         } else {
             description_words = 0;
-            let id = check_rule(line, today, false).map_err(at_line(line_number))?;
+            let (id, review) = check_rule(line, false).map_err(at_line(line_number))?;
+            if review < today {
+                if sections.peek() != Some(&SECTIONS[1]) {
+                    return Err(format!("{line_number}: review-by date is in the past"));
+                }
+                warn(line_number, id);
+            }
             if ids.contains(&id) {
                 return Err(format!("{line_number}: duplicate rule ID {id}"));
             }
@@ -110,10 +126,10 @@ fn at_line(line: usize) -> impl FnOnce(String) -> String {
 }
 
 pub(crate) fn validate_probation(line: &str) -> Result<&str, String> {
-    check_rule(line, 0, true)
+    check_rule(line, true).map(|(id, _)| id)
 }
 
-fn check_rule(line: &str, today: u64, probation: bool) -> Result<&str, String> {
+fn check_rule(line: &str, probation: bool) -> Result<(&str, u64), String> {
     let mut fields = rule_fields(line)
         .map(|fields| fields.map(str::trim))
         .ok_or("expected a rule bullet (- ID | status | YYYY-MM-DD | instruction)")?;
@@ -132,16 +148,13 @@ fn check_rule(line: &str, today: u64, probation: bool) -> Result<&str, String> {
         .next()
         .and_then(parse_day)
         .ok_or("missing or invalid review-by date (expected YYYY-MM-DD)")?;
-    if date < today {
-        return Err("review-by date is in the past".into());
-    }
     let instruction = fields
         .next()
         .filter(|text| !text.is_empty())
         .ok_or("missing rule instruction")?;
     let mut words = 0;
     check_sentences(instruction, &mut words, 20, "instruction")?;
-    Ok(id)
+    Ok((id, date))
 }
 
 pub(crate) fn rule_fields(line: &str) -> Option<impl Iterator<Item = &str>> {
@@ -208,6 +221,10 @@ pub(crate) fn section(before: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn validate(contents: &str, today: u64) -> Result<(), String> {
+        validate_with_warnings(contents, today, |_, _| {})
+    }
 
     const HEADINGS: &str = "## Core\n## Profile\n## Rules\n";
     const RULE: &str = "- CODE-001 | active | 2026-12-04 | Use the existing type.";
