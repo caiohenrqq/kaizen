@@ -3,13 +3,13 @@ use crate::{check, hook::config::digest, install};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, path::Path};
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Tag {
     text: Option<String>,
     other_rules: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Stamp {
     pub timestamp: u64,
     pub harness: String,

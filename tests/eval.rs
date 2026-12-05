@@ -140,6 +140,17 @@ impl Fixture {
         command
     }
 
+    fn stats(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_kaizen"))
+            .arg("stats")
+            .args(args)
+            .current_dir(&self.repo)
+            .env("XDG_STATE_HOME", self.root.join("state"))
+            .env("XDG_CONFIG_HOME", self.root.join("config"))
+            .output()
+            .unwrap()
+    }
+
     fn verify_cleaned(&self, arms: usize) {
         let locations = fs::read_to_string(self.root.join("bin/locations")).unwrap();
         let locations: Vec<_> = locations.lines().collect();
@@ -387,6 +398,15 @@ fn refuses_claude_login_that_may_refresh_during_an_arm() {
             .unwrap()
             .contains("claude setup-token")
     );
+    let output = fixture.stats(&["--weeks", "1", "--json"]);
+    assert!(output.status.success(), "{output:?}");
+    let stats: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let control = &stats["control"];
+    for arm in ["kaizen", "none"] {
+        assert_eq!(control[arm]["passed"], 0);
+        assert_eq!(control[arm]["invalid"], 1);
+    }
+    assert_eq!(control["input_token_overhead_percent"], Value::Null);
     assert!(!fixture.root.join("bin/locations").exists());
 }
 
@@ -552,14 +572,7 @@ fn records_eval_usage_as_its_own_stats_group() {
     assert_eq!(usage.len(), 2);
     assert!(usage.iter().all(|event| event["delegated"] == true));
 
-    let stats = Command::new(env!("CARGO_BIN_EXE_kaizen"))
-        .args(["stats", "--json"])
-        .current_dir(&fixture.repo)
-        .env("XDG_STATE_HOME", fixture.root.join("state"))
-        .env("XDG_CONFIG_HOME", fixture.root.join("config"))
-        .env_remove("GH_TOKEN")
-        .output()
-        .unwrap();
+    let stats = fixture.stats(&["--json"]);
     assert!(stats.status.success(), "{stats:?}");
     let stats: Value = serde_json::from_slice(&stats.stdout).unwrap();
     let week = stats["weeks"].as_array().unwrap().last().unwrap();
@@ -642,6 +655,8 @@ fn baseline_runs_candidate_only_and_appends_history() {
         &["--control", "none"],
         &["--baseline", "--control", "other"],
         &["--baseline", "--control"],
+        &["--baseline", "--control", "none", "--scheduled"],
+        &["--scheduled"],
     ] {
         assert_eq!(fixture.eval(args).status.code(), Some(2));
     }
@@ -741,7 +756,7 @@ fn baseline_history_excludes_invalid_runs_from_item_totals() {
 }
 
 #[test]
-fn runs_no_kaizen_control_without_a_base_ref() {
+fn runs_no_kaizen_control_without_a_base_ref_and_reports_stats() {
     let fixture = Fixture::new();
     let baseline = format!("baseline = true\n{SCENARIO}");
     fixture.add_scenario("a-control", &baseline, "control");
@@ -785,4 +800,63 @@ fn runs_no_kaizen_control_without_a_base_ref() {
     assert_eq!(rows[1]["passed"], false);
     assert_eq!(rows[3]["passed"], true);
     fixture.verify_cleaned(8);
+
+    // A newer candidate-only baseline still leaves the last comparison visible.
+    assert!(fixture.eval(&["--baseline"]).status.success());
+    let output = fixture.stats(&["--weeks", "1", "--json"]);
+    assert!(output.status.success(), "{output:?}");
+    let stats_json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        stats_json["control"],
+        serde_json::json!({
+            "date": rows[0]["date"],
+            "kaizen": {"passed": 2, "scenarios": 2, "invalid": 0},
+            "none": {"passed": 1, "scenarios": 2, "invalid": 0},
+            "input_token_overhead_percent": 20.0,
+        })
+    );
+    assert_eq!(stats_json["weeks"][0]["baseline"]["pass_rate"], 1.0);
+    let output = fixture.stats(&["--weeks", "1"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains(&format!("Control {}", rows[0]["date"].as_str().unwrap())));
+    assert!(text.contains("kaizen 2/2 passed vs. none 1/2 passed, +20.0% kaizen input tokens"));
+}
+
+#[test]
+fn scheduled_baseline_runs_control_every_four_weeks() {
+    let fixture = Fixture::new();
+    fixture.add_scenario("weekly", &format!("baseline = true\n{SCENARIO}"), "control");
+    let scheduled = || {
+        let output = fixture.eval(&["--baseline", "--scheduled", "--json"]);
+        assert!(output.status.success(), "{output:?}");
+        machine_report(&output)
+    };
+    let first = scheduled();
+    assert_eq!(first.as_array().unwrap().len(), 2);
+    assert_eq!(first[1]["kind"], "control");
+    assert_eq!(scheduled(), serde_json::json!([]));
+
+    let log = fixture.root.join("state/kaizen/evals.jsonl");
+    let recorded = fs::read_to_string(&log).unwrap();
+    let today = first[0]["date"].as_str().unwrap();
+    let at_age = |days| {
+        let output = Command::new("date")
+            .args(["-u", "-d", &format!("{today} {days} days ago"), "+%F"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let date = String::from_utf8(output.stdout).unwrap();
+        fs::write(&log, recorded.replace(today, date.trim())).unwrap();
+    };
+    at_age(21);
+    let weekly = scheduled();
+    assert_eq!(weekly.as_array().unwrap().len(), 1);
+    assert_eq!(weekly[0]["kind"], "baseline");
+    assert_eq!(scheduled(), serde_json::json!([]));
+    at_age(28);
+    let due = scheduled();
+    assert_eq!(due.as_array().unwrap().len(), 2);
+    assert_eq!(due[1]["kind"], "control");
+    fixture.verify_cleaned(5);
 }

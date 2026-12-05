@@ -29,6 +29,8 @@ Run `kaizen eval --baseline [--runs N] [--json]` to run the scenarios marked `ba
 
 Add `--control none` to compare the working tree against an empty rules file in each control run's temporary HOME with no local skills. Both arms use the same scenarios and harness settings. The candidate and base rows are recorded together with `kind = "control"`. This mode uses the checkout's HEAD to label the batch and requires no base ref.
 
+The persistent `kaizen-baseline.timer` runs Saturdays at 17:00 UTC after `kaizen install`. It calls `kaizen eval --baseline --scheduled`. The scheduled run includes the no-kaizen arm on its first comparison and once 28 UTC calendar days have elapsed since the latest control batch, including manual and invalid batches. Between control weeks, the timer runs the candidate only if history has no baseline batch for that week. A skipped scheduled run exits 0 and emits `[]` with `--json`.
+
 After successfully publishing a release, retro runs the baseline on the release commit with one attempt per scenario, using the Claude eval budget left after the gate. Retro schedules the benchmark at most once per UTC ISO week. A standalone invocation can run at any time. The local summary reports each result, flags lower pass rates and increases of more than 30% in total input plus output tokens against the previous ISO week's matching scenario, and records when the budget stops the run. A dry run previews this step without calling a harness for the baseline.
 
 ## Retro gate

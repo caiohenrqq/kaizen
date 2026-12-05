@@ -2,7 +2,7 @@ mod github;
 
 use crate::{
     corrections, date,
-    eval::{EvalRow, latest_baselines, qualified_corrections},
+    eval::{EvalRow, benchmark_history, qualified_corrections},
     ledger, local,
 };
 use serde::Deserialize;
@@ -160,6 +160,7 @@ struct Report {
     weeks: Vec<Week>,
     has_github: bool,
     qualified_corrections: bool,
+    control: Option<Value>,
     has_ledger: bool,
     token_snapshots: BTreeMap<(String, String), local::Tokens>,
 }
@@ -182,6 +183,7 @@ impl Report {
                 .collect(),
             has_github: false,
             qualified_corrections: false,
+            control: None,
             has_ledger: false,
             token_snapshots: BTreeMap::new(),
         })
@@ -228,7 +230,11 @@ impl Report {
                 value
             })
             .collect();
-        json!({"schema_version": 4, "weeks": weeks})
+        let mut report = json!({"schema_version": 4, "weeks": weeks});
+        if let Some(control) = &self.control {
+            report["control"] = control.clone();
+        }
+        report
     }
 }
 
@@ -323,7 +329,9 @@ pub(crate) fn report(
     report.has_ledger = local::read_lines(&checkout.join(ledger::PATH), false, |line| {
         count_rule(&mut report, line)
     })?;
-    for (day, rows) in latest_baselines(state)? {
+    let benchmarks = benchmark_history(state, today)?;
+    report.control = control_stats(&benchmarks.control);
+    for (day, rows) in benchmarks.baselines {
         if let Some(week) = report.week_mut(day) {
             week.baseline = rows;
         }
@@ -427,6 +435,80 @@ fn baseline_stats(rows: &[EvalRow]) -> Option<Value> {
     }))
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "reporting input overhead as a percentage"
+)]
+fn control_stats(rows: &[EvalRow]) -> Option<Value> {
+    let date = &rows.first()?.date;
+    let counts = |candidate| {
+        let arm = rows
+            .iter()
+            .filter(move |row| row.is_candidate() == candidate);
+        json!({
+            "passed": arm.clone().filter(|row| row.passed() == Some(true)).count(),
+            "scenarios": arm.clone().count(),
+            "invalid": arm.filter(|row| !row.fully_valid()).count(),
+        })
+    };
+    let (pairs, remainder) = rows.as_chunks::<2>();
+    let overhead = (remainder.is_empty()
+        && pairs.iter().all(|pair| {
+            pair[0].is_candidate()
+                && !pair[1].is_candidate()
+                && pair[0].scenario == pair[1].scenario
+                && pair[0].runs == pair[1].runs
+                && pair
+                    .iter()
+                    .all(|row| row.fully_valid() && row.input_tokens > 0)
+        }))
+    .then(|| {
+        let (kaizen, none) = pairs.iter().fold((0.0, 0.0), |(kaizen, none), pair| {
+            (
+                kaizen + pair[0].input_tokens as f64,
+                none + pair[1].input_tokens as f64,
+            )
+        });
+        100.0 * (kaizen - none) / none
+    });
+    Some(json!({
+        "date": date,
+        "kaizen": counts(true),
+        "none": counts(false),
+        "input_token_overhead_percent": overhead,
+    }))
+}
+
+fn print_control(control: &Value) {
+    let Some(date) = control["date"].as_str() else {
+        return;
+    };
+    let arm = |key: &str| {
+        let arm = &control[key];
+        let invalid = arm["invalid"].as_u64().unwrap_or_default();
+        let qualifier = if invalid > 0 {
+            format!(" ({invalid} invalid)")
+        } else {
+            String::new()
+        };
+        format!(
+            "{key} {}/{} passed{qualifier}",
+            arm["passed"], arm["scenarios"]
+        )
+    };
+    let overhead = control["input_token_overhead_percent"]
+        .as_f64()
+        .map_or_else(
+            || "input token overhead unavailable".into(),
+            |percent| format!("{percent:+.1}% kaizen input tokens"),
+        );
+    println!(
+        "  Control {date}  {} vs. {}, {overhead}",
+        arm("kaizen"),
+        arm("none")
+    );
+}
+
 fn print_table(report: &Value) {
     let Some(weeks) = report["weeks"].as_array() else {
         return;
@@ -449,7 +531,7 @@ fn print_table(report: &Value) {
         "Reverts",
         "Closed"
     );
-    for week in weeks {
+    for (index, week) in weeks.iter().enumerate() {
         let label = week["week"].as_str().unwrap_or_default();
         let github = &week["github"];
         print_local(label, &week["local"]);
@@ -495,6 +577,9 @@ fn print_table(report: &Value) {
                 .as_f64()
                 .map_or_else(|| "-".into(), |rate| format!("{:.1}%", rate * 100.0));
             println!("  Baseline {pass} pass, {tokens:.1} tokens and ${cost:.4} per run");
+        }
+        if index + 1 == weeks.len() {
+            print_control(&report["control"]);
         }
         if let Some(counts) = week["rule_counts"].as_object() {
             for (rule, count) in counts {

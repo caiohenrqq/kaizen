@@ -151,7 +151,7 @@ pub(super) fn read(
     Ok(())
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct EvalRow {
     pub(super) trial: Option<trial::Stamp>,
     pub(super) harness: Option<String>,
@@ -161,14 +161,14 @@ pub(crate) struct EvalRow {
     kind: Kind,
     pub(super) arm: Side,
     pub(super) base_ref: Option<String>,
-    date: String,
+    pub date: String,
     rules_commit: String,
     pub scenario: String,
     pub runs: usize,
     pub(super) valid: usize,
     pub passed_items: usize,
     pub total_items: usize,
-    input_tokens: u64,
+    pub input_tokens: u64,
     cached_input_tokens: u64,
     output_tokens: u64,
     pub cost_usd: f64,
@@ -176,7 +176,11 @@ pub(crate) struct EvalRow {
 }
 
 impl EvalRow {
-    fn is_candidate(&self) -> bool {
+    pub(super) fn day(&self) -> u64 {
+        date::parse_day(&self.date).unwrap_or_default()
+    }
+
+    pub(crate) fn is_candidate(&self) -> bool {
         self.arm == Side::Candidate
     }
 
@@ -233,40 +237,60 @@ impl EvalRow {
     }
 }
 
-pub(crate) fn latest_baselines(state: &Path) -> Result<BTreeMap<u64, Vec<EvalRow>>, String> {
-    let mut weeks = BTreeMap::<_, Vec<EvalRow>>::new();
+#[derive(Default)]
+pub(crate) struct Benchmarks {
+    pub baselines: BTreeMap<u64, Vec<EvalRow>>,
+    pub control: Vec<EvalRow>,
+}
+
+pub(crate) fn benchmark_history(state: &Path, through: u64) -> Result<Benchmarks, String> {
+    let mut result = Benchmarks::default();
     read(state, |value| {
         if super::corrections::is_score(&value) {
             return Ok(());
         }
         let row: EvalRow = serde_json::from_value(value)
             .map_err(|error| format!("invalid eval history JSON ({:?})", error.classify()))?;
-        if !matches!(row.kind, Kind::Baseline) {
+        if !matches!(row.kind, Kind::Baseline | Kind::Control) {
             return Ok(());
         }
-        let day = date::parse_day(&row.date).ok_or("invalid baseline date")?;
-        if !matches!(row.arm, Side::Candidate)
+        let day = date::parse_day(&row.date).ok_or("invalid benchmark date")?;
+        if (row.kind == Kind::Baseline && !row.is_candidate())
             || row.base_ref.is_some()
             || !valid_name(&row.scenario)
             || row.runs == 0
             || row.valid > row.runs
             || row.passed_items > row.total_items
         {
-            return Err("invalid baseline row".into());
+            return Err("invalid benchmark row".into());
         }
-        let latest = weeks.entry(date::monday(day)).or_default();
-        // Each invocation appends a name-ordered batch under one lock.
-        if latest.last().is_some_and(|previous| {
+        if day > through {
+            return Ok(());
+        }
+        // Each invocation appends its name-ordered rows under one lock.
+        let starts_batch = |previous: &EvalRow| {
             row.date != previous.date
                 || row.rules_commit != previous.rules_commit
+                || row.observed_at != previous.observed_at
+                || row.kind != previous.kind
                 || row.scenario <= previous.scenario
-        }) {
-            latest.clear();
+        };
+        if row.is_candidate() {
+            let latest = result.baselines.entry(date::monday(day)).or_default();
+            if latest.last().is_some_and(&starts_batch) {
+                latest.clear();
+            }
+            latest.push(row.clone());
         }
-        latest.push(row);
+        if row.kind == Kind::Control {
+            if row.is_candidate() && result.control.last().is_some_and(starts_batch) {
+                result.control.clear();
+            }
+            result.control.push(row);
+        }
         Ok(())
     })?;
-    Ok(weeks)
+    Ok(result)
 }
 
 pub(super) fn single(values: &std::collections::BTreeSet<String>) -> Option<String> {

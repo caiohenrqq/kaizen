@@ -26,10 +26,10 @@ Commands:
   check --core-unchanged <BASE>            Validate rules and compare Core with BASE
   eval [<scenario>] [--base <ref>] [--runs <1-5>] [--json] Compare agent behavior with a base ref
   eval --corrections [--runs <1-5>] [--json] Score the correction classifier
-  eval --baseline [--control none] [--runs <1-5>] [--json] Run the weekly benchmark
+  eval --baseline [--control none | --scheduled] [--runs <1-5>] [--json] Run the weekly benchmark
   hook <EVENT>                             Capture a local hook signal from stdin
   hotfix --rule <ID> --evidence <SUMMARY>  Submit a rule trial from this checkout
-  install [--plan]                         Set up shared rules, skills, hooks, and retro timers
+  install [--plan]                         Set up shared rules, skills, hooks, and timers
   record --pr <n> --signal <key>            Record a manual change for the retro to grade
   retro [--dry-run | --daily]               Review evidence and release weekly rule changes
   stats [--weeks N] [--json]               Count weekly friction from local events and GitHub

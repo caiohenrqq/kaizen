@@ -1,6 +1,6 @@
 use super::{
     Arm, Budget, BuiltScenario, Control, Options, Scenario, Scratch, Source, at, combine, fixture,
-    history::{EvalRow, History, Kind, Side},
+    history::{EvalRow, History, Kind, Side, benchmark_history},
     load, scenario_names,
 };
 use crate::{date, local};
@@ -30,15 +30,34 @@ pub(crate) fn baseline_names(
         .then(|| selected.into_iter().map(|(name, _)| name).collect()))
 }
 
+const CONTROL_INTERVAL_DAYS: u64 = 28;
+
 pub(super) fn standalone(checkout: &Path, options: &Options) -> Result<Option<bool>, String> {
     let state = local::state_dir().ok_or("set XDG_STATE_HOME or HOME to locate eval history")?;
+    let day = date::today()?;
+    let mut control = matches!(options.control, Some(Control::NoKaizen));
+    if matches!(options.control, Some(Control::Scheduled)) {
+        let history = benchmark_history(&state, day)?;
+        control = history
+            .control
+            .first()
+            .is_none_or(|row| day.saturating_sub(row.day()) >= CONTROL_INTERVAL_DAYS);
+        if !control && history.baselines.contains_key(&date::monday(day)) {
+            if options.json {
+                println!("[]");
+            } else {
+                println!("Baseline already recorded this week.");
+            }
+            return Ok(Some(true));
+        }
+    }
     let result = run_baseline(
         checkout,
         &state,
-        date::today()?,
+        day,
         options.runs.unwrap_or(1),
         &mut Budget(f64::INFINITY),
-        matches!(options.control, Some(Control::NoKaizen)),
+        control,
     )?;
     if result.rows.is_empty() {
         return Err("no baseline scenarios".into());
