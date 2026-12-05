@@ -1,5 +1,5 @@
 use super::{command, evidence::Evidence};
-use crate::{git, scrub};
+use crate::{git, hook, scrub};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -177,6 +177,11 @@ fn claude<T: DeserializeOwned>(
         &label,
         prompt.as_bytes(),
     )?;
+    let envelope = serde_json::from_slice(&output.stdout);
+    // Retro disables its hooks and Claude's transcript persistence.
+    if let Ok(envelope) = &envelope {
+        let _ = hook::record_retro_usage(cwd, envelope);
+    }
     if !output.status.success() {
         // The error stays local, but scrub it and keep one short line in case it echoes the prompt.
         let detail = String::from_utf8_lossy(&output.stderr);
@@ -188,8 +193,7 @@ fn claude<T: DeserializeOwned>(
         return Err(format!("{label} failed ({}){detail}", output.status));
     }
     // Claude's error and result strings may include prompt excerpts.
-    let mut envelope: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|_| format!("{label} returned invalid JSON"))?;
+    let mut envelope = envelope.map_err(|_| format!("{label} returned invalid JSON"))?;
     if envelope["is_error"] != false || envelope["subtype"] != "success" {
         return Err(format!("{label} did not complete successfully"));
     }

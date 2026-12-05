@@ -167,6 +167,28 @@ fn event_fields(
     }))
 }
 
+pub(crate) fn record_retro_usage(cwd: &Path, result: &Value) -> Option<()> {
+    let session = result["session_id"]
+        .as_str()
+        .filter(|id| valid_session_id(id))?;
+    let tokens = local::Tokens::from_claude(&result["usage"])?;
+    let mut record = event_fields(
+        SystemTime::now(),
+        Harness::Claude,
+        "SessionEnd",
+        session,
+        cwd,
+    )?;
+    record["signal"] = json!("session_usage");
+    record["retro"] = json!(true);
+    record["delegated"] = json!(true);
+    record["tokens"] = json!(tokens);
+    let dir = local::state_dir()?;
+    local::create_state(&dir).ok()?;
+    let log = local::lock_event_log(&dir).ok()?;
+    local::append_event(&log, &record, &mut Vec::new()).ok()
+}
+
 fn session_tokens(
     harness: Harness,
     data: &Value,

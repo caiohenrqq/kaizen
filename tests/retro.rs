@@ -944,3 +944,26 @@ fn reclaims_the_interrupted_worktree_before_resuming_publish() {
     assert_eq!(f.publish_state()["tag_pushed"], true);
     f.assert_clean();
 }
+
+#[test]
+fn captures_retro_model_usage_with_hooks_disabled() {
+    let fixture = Fixture::new();
+    fixture.evidence();
+    success(fixture.retro("tokens", &["--dry-run"]));
+
+    let log = fs::read_to_string(fixture.state.join("events.jsonl")).unwrap();
+    assert!(!log.contains("example private reply"));
+    let usage: Vec<_> = log
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|event| event["signal"] == "session_usage")
+        .collect();
+    assert_eq!(usage.len(), 2);
+    for (event, input, output) in [(&usage[0], 15, 2), (&usage[1], 14, 4)] {
+        assert_eq!(event["harness"], "claude");
+        assert_eq!(event["delegated"], true);
+        assert_eq!(event["retro"], true);
+        assert_eq!(event["tokens"]["input"], input);
+        assert_eq!(event["tokens"]["output"], output);
+    }
+}
