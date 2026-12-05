@@ -14,6 +14,35 @@ printf '%s\n' "$model" >> "$FIXTURE_ROOT/models"
 prompt=$(cat)
 case "$model" in
     sonnet)
+        skeletons=$(printf '%s\n' "$prompt" | sed -n '/^<skeleton-data>$/,/^<\/skeleton-data>$/p' | sed '1d;$d')
+        if [ -n "$skeletons" ]; then
+            if [ "$RETRO_CASE" = batching ]; then
+                [ "$(printf '%s' "$prompt" | wc -c)" -le 150000 ]
+                printf '%s\n' "$skeletons" | jq -e 'length' >> "$FIXTURE_ROOT/miner-batches"
+                echo '{"is_error":false,"subtype":"success","structured_output":{"items":[]}}'
+                exit
+            fi
+            printf '%s\n' "$skeletons" > "$FIXTURE_ROOT/miner-input.json"
+            printf '%s\n' "$skeletons" |
+                jq '
+                    {items: map(
+                        if (.session | startswith("claude-")) then
+                            [{session, kind: "correction", lines: [1, 8], summary: "Prefer the reusable test helper.", rule_id: "CODE-002", path: "rules/AGENTS.md"},
+                             {session, kind: "mistake", lines: [1, 2], summary: "This cause was deleted.", path: "rules/deleted.rs"},
+                             {session, kind: "effort", lines: [1, 1], summary: ("Keep " + $ENV.FIXTURE_SECRET + ".")},
+                             {session, kind: "effort", lines: [1, 1], summary: "Use the shared fixture pasted for the next run."},
+                             {session, kind: "mistake", lines: [4, 4], summary: "Check command failures before retrying!"},
+                             {session, kind: "correction", lines: [4, 5], summary: "This came from tool output."}]
+                        else
+                            [{session, kind: "effort", lines: [1, 4], summary: "Reuse established validation fixtures.", rule_id: "CODE-002"},
+                             {session, kind: "mistake", lines: [2, 3], summary: "Check command failures before retrying."}]
+                        end
+                    ) | add}
+                    | {is_error: false, subtype: "success", structured_output: ., session_id: "sample-retro-miner",
+                       usage: {input_tokens: 13, output_tokens: 5}}
+                '
+            exit
+        fi
         [ "$RETRO_CASE" != invalid-json ] || { echo 'not json'; exit; }
         printf '%s\n' "$prompt" | sed -n '/^<event-data>$/,/^<\/event-data>$/p' | sed '1d;$d' |
             jq -e 'all(.[]; .signal != "vote")' >/dev/null
@@ -45,11 +74,17 @@ case "$model" in
         printf '%s\n' "$prompt" | sed -n '/^<editor-data>$/,/^<\/editor-data>$/p' | sed '1d;$d' |
             jq --arg mode "$RETRO_CASE" '
                 if any(.new_lessons[]; has("summary") or has("project")) then error("private model notes in editor input") else . end |
-                [.new_lessons[].hash] as $hashes |
+                (if $mode == "mining" then [.mined[].hash] else [.new_lessons[].hash] end) as $hashes |
+                if $mode == "mining" and (
+                    (.mined | length) != 2 or
+                    (any(.mined[]; .kind == "correction" and .sessions == 2 and .tool_calls == 3 and .tokens == 30 and .rule_id == "CODE-002") | not) or
+                    (any(.mined[]; .kind == "mistake" and .sessions == 2 and .tool_calls == 1 and .tokens == 0) | not) or
+                    any(.mined[]; has("path") or has("lines") or has("session"))
+                ) then error("unexpected mined evidence") else . end |
                 {op:"add", id:"CODE-003", text:"Reuse the common helper.",
                  evidence:$hashes, reason:"The same friction occurred twice."} as $add |
                 {operations: (
-                    if $mode == "happy" or $mode == "scan-failure" or $mode == "release-failure" or $mode == "historical-id" or $mode == "base-change" or $mode == "tag-failure" or $mode == "release-merged" or $mode == "retro-merged" or $mode == "pr-created" or $mode == "pull-failure" or $mode == "behind" or $mode == "tag-ack-lost" then [$add]
+                    if $mode == "happy" or $mode == "mining" or $mode == "scan-failure" or $mode == "release-failure" or $mode == "historical-id" or $mode == "base-change" or $mode == "tag-failure" or $mode == "release-merged" or $mode == "retro-merged" or $mode == "pr-created" or $mode == "pull-failure" or $mode == "behind" or $mode == "tag-ack-lost" then [$add]
                     elif $mode == "eval-budget" then [$add, ($add | .id = "CODE-004")]
                     elif ($mode | startswith("text:")) then [$add | .text=($mode | ltrimstr("text:"))]
                     elif $mode == "copied-rule" then [$add | .text="Avoid USED only, as synthetic evidence in rules."]

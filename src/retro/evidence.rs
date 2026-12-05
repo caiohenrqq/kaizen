@@ -1,8 +1,9 @@
 use super::{command, model};
-use crate::{date, git, ledger, scrub, stats};
+use crate::{date, git, hook, ledger, scrub, stats};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(super) struct Event {
     pub day: u64,
@@ -11,10 +12,18 @@ pub(super) struct Event {
     pub snippet: Option<String>,
 }
 
+pub(super) struct Session {
+    pub harness: hook::Harness,
+    pub id: String,
+    pub ended: SystemTime,
+    pub cwd: Option<PathBuf>,
+}
+
 pub(super) struct Evidence {
     pub events: BTreeMap<String, Event>,
     pub trend: Value,
     pub sessions: Vec<(u64, String)>,
+    pub transcripts: BTreeMap<String, Session>,
     pub friction: BTreeMap<String, u64>,
     pub votes: Vec<(u64, String, i64)>,
     private: BTreeSet<String>,
@@ -37,6 +46,7 @@ impl Evidence {
             events: BTreeMap::new(),
             trend: Value::Null,
             sessions: Vec::new(),
+            transcripts: BTreeMap::new(),
             friction: BTreeMap::new(),
             votes: Vec::new(),
             private: BTreeSet::new(),
@@ -60,10 +70,7 @@ impl Evidence {
         event: &Value,
     ) -> Result<(), String> {
         if let Some(snippet) = event["snippet"].as_str() {
-            let lower = snippet.to_lowercase();
-            let words: Vec<_> = words(&lower).collect();
-            self.phrases
-                .extend(words.windows(5).map(|phrase| phrase.join(" ")));
+            self.protect_text(snippet);
         }
         let signal = event["signal"].as_str().ok_or("missing event signal")?;
         let timestamp = event["timestamp"]
@@ -99,6 +106,13 @@ impl Evidence {
                 .push((timestamp, format!("{harness}:{}", session.unwrap_or(line))));
         }
         let candidate = days.contains(&day);
+        if candidate
+            && signal == "session_end"
+            && event["delegated"] != true
+            && let Some(id) = session.filter(|id| hook::valid_session_id(id))
+        {
+            self.observe_session(event, id, timestamp);
+        }
         let friction = timestamp >= earliest
             && matches!(signal, "correction" | "failure_loop")
             && event["delegated"] != true;
@@ -118,6 +132,48 @@ impl Evidence {
             });
         }
         Ok(())
+    }
+
+    fn observe_session(&mut self, event: &Value, id: &str, timestamp: u64) {
+        let harness = match event["harness"].as_str() {
+            Some("claude") => hook::Harness::Claude,
+            Some("codex") => hook::Harness::Codex,
+            _ => return,
+        };
+        let Some(ended) = UNIX_EPOCH.checked_add(Duration::from_millis(timestamp)) else {
+            return;
+        };
+        let key = format!("{}-{id}", harness.name());
+        self.private.insert(key.to_lowercase());
+        let cwd = event["cwd"]
+            .as_str()
+            .map(Path::new)
+            .filter(|path| path.is_absolute());
+        if let Some(previous) = self.transcripts.get_mut(&key) {
+            if previous.ended <= ended {
+                previous.ended = ended;
+                if let Some(cwd) = cwd {
+                    previous.cwd = Some(cwd.into());
+                }
+            }
+        } else {
+            self.transcripts.insert(
+                key,
+                Session {
+                    harness,
+                    id: id.into(),
+                    ended,
+                    cwd: cwd.map(Path::to_owned),
+                },
+            );
+        }
+    }
+
+    pub fn protect_text(&mut self, text: &str) {
+        let lower = text.to_lowercase();
+        let words: Vec<_> = words(&lower).collect();
+        self.phrases
+            .extend(words.windows(5).map(|phrase| phrase.join(" ")));
     }
 
     pub fn public_text(&self, text: &str, limit: usize) -> bool {

@@ -1,0 +1,290 @@
+use super::{
+    command,
+    evidence::{self, Evidence},
+    model::{self, Finding, FindingKind},
+    private_write,
+    rules::Rules,
+};
+use crate::{
+    hook::Harness,
+    local,
+    transcript::{self, Skeleton},
+};
+use serde::Serialize;
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+const BATCH_BYTES: usize = 150_000;
+const RETENTION: Duration = Duration::from_hours(35 * 24);
+
+pub(super) fn prune(state: &Path) -> Result<(), String> {
+    let files = match fs::read_dir(state.join("skeletons")) {
+        Ok(files) => files,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("cannot list skeletons: {error}")),
+    };
+    let cutoff = SystemTime::now() - RETENTION;
+    for file in files {
+        let file =
+            file.map_err(|error| format!("cannot read skeleton directory entry: {error}"))?;
+        let path = file.path();
+        if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| matches!(ext, "txt" | "tmp"))
+        {
+            let metadata = fs::symlink_metadata(&path)
+                .map_err(|error| format!("cannot stat skeleton: {error}"))?;
+            if metadata.is_file()
+                && metadata
+                    .modified()
+                    .map_err(|error| format!("cannot read skeleton age: {error}"))?
+                    < cutoff
+            {
+                fs::remove_file(path).map_err(|error| format!("cannot prune skeleton: {error}"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub(super) struct Combined {
+    pub hash: String,
+    pub kind: FindingKind,
+    pub summary: String,
+    pub rule_id: Option<String>,
+    pub sessions: usize,
+    pub tool_calls: u64,
+    pub tokens: u64,
+}
+
+struct Source {
+    skeleton: Skeleton,
+    checkout: Option<PathBuf>,
+}
+
+pub(super) fn mine(
+    cwd: &Path,
+    state: &Path,
+    program: &str,
+    rules: &Rules,
+    evidence: &mut Evidence,
+    seen: &BTreeSet<&str>,
+) -> Result<Vec<Combined>, String> {
+    let mut sources = BTreeMap::new();
+    let mut findings = Vec::new();
+    let dir = state.join("skeletons");
+    let mut batch = BTreeMap::new();
+    let overhead = program.len() + rules.shared.len() + 80;
+    let mut bytes = overhead;
+    let mut checkouts = BTreeMap::new();
+    for (key, session) in &evidence.transcripts {
+        let path = match session.harness {
+            Harness::Claude => transcript::claude_transcript(&session.id),
+            Harness::Codex => transcript::codex_rollout(&session.id, session.ended),
+        };
+        let Some(path) = path else { continue };
+        let skeleton = match Skeleton::read(&path, session.harness) {
+            Ok(skeleton) => skeleton,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("cannot read session transcript: {error}")),
+        };
+        let text = skeleton.render();
+        if text.is_empty() {
+            continue;
+        }
+        if sources.is_empty() {
+            local::create_state(&dir)
+                .map_err(|error| format!("cannot create skeleton directory: {error}"))?;
+        }
+        private_write(&dir.join(format!("{key}.txt")), &text)?;
+        let entry = model::enclosed_json(&json!({"session": key, "skeleton": text}));
+        let size = entry.len() + 1;
+        if bytes + size > BATCH_BYTES && !batch.is_empty() {
+            run_batch(cwd, program, &rules.shared, &mut batch, &mut findings)?;
+            bytes = overhead;
+        }
+        bytes += size;
+        batch.insert(key.as_str(), entry);
+        let checkout = session.cwd.as_deref().and_then(|path| {
+            checkouts
+                .entry(path)
+                .or_insert_with(|| checkout(path))
+                .clone()
+        });
+        sources.insert(key.clone(), Source { skeleton, checkout });
+    }
+    if !batch.is_empty() {
+        run_batch(cwd, program, &rules.shared, &mut batch, &mut findings)?;
+    }
+    for source in sources.values() {
+        for line in source.skeleton.text_lines() {
+            evidence.protect_text(line);
+        }
+    }
+    let known_rules: BTreeSet<_> = rules.ids().collect();
+    let mut valid = Vec::new();
+    for item in findings {
+        let source = &sources[&item.session];
+        let Some(cost) = source
+            .skeleton
+            .cost(item.lines, item.kind == FindingKind::Correction)
+        else {
+            continue;
+        };
+        if evidence.public_text(&item.summary, 120)
+            && item
+                .rule_id
+                .as_deref()
+                .is_none_or(|id| known_rules.contains(id))
+            && item
+                .path
+                .as_deref()
+                .is_none_or(|path| live_path(source.checkout.as_deref(), Path::new(path)))
+        {
+            valid.push((item, cost));
+        }
+    }
+    combine(cwd, valid, seen)
+}
+
+fn run_batch(
+    cwd: &Path,
+    program: &str,
+    rules: &str,
+    batch: &mut BTreeMap<&str, String>,
+    findings: &mut Vec<Finding>,
+) -> Result<(), String> {
+    let input = batch
+        .values()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(",");
+    let returned = model::miner(cwd, program, rules, &input)?;
+    findings.extend(
+        returned
+            .into_iter()
+            .filter(|item| batch.contains_key(item.session.as_str())),
+    );
+    batch.clear();
+    Ok(())
+}
+
+fn checkout(cwd: &Path) -> Option<PathBuf> {
+    let output = command("git", cwd)
+        .args(["rev-parse", "--show-toplevel"])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(
+        Path::new(std::ffi::OsStr::from_bytes(
+            output.stdout.strip_suffix(b"\n")?,
+        ))
+        .to_owned(),
+    )
+}
+
+fn live_path(checkout: Option<&Path>, path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+        && checkout.is_none_or(|root| root.join(path).is_file())
+}
+
+fn representative(parent: &mut [usize], mut index: usize) -> usize {
+    while index != parent[index] {
+        parent[index] = parent[parent[index]];
+        index = parent[index];
+    }
+    index
+}
+
+fn keys(item: &Finding) -> (&str, [usize; 2], FindingKind, &str, Option<&str>) {
+    (
+        &item.session,
+        item.lines,
+        item.kind,
+        &item.summary,
+        item.rule_id.as_deref(),
+    )
+}
+
+fn combine(
+    cwd: &Path,
+    mut valid: Vec<(Finding, (u64, u64))>,
+    seen: &BTreeSet<&str>,
+) -> Result<Vec<Combined>, String> {
+    valid.sort_unstable_by(|(left, _), (right, _)| keys(left).cmp(&keys(right)));
+    valid.dedup_by(|(left, _), (right, _)| keys(left) == keys(right));
+    let mut parent: Vec<_> = (0..valid.len()).collect();
+    let mut rules = BTreeMap::new();
+    let mut summaries = BTreeMap::new();
+    for (index, (item, _)) in valid.iter().enumerate() {
+        let summary = item
+            .summary
+            .to_lowercase()
+            .split(|ch: char| !ch.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let rule_match = item
+            .rule_id
+            .as_deref()
+            .and_then(|id| rules.insert(id, index));
+        for other in [rule_match, summaries.insert(summary, index)]
+            .into_iter()
+            .flatten()
+        {
+            let left = representative(&mut parent, other);
+            let right = representative(&mut parent, index);
+            parent[left.max(right)] = left.min(right);
+        }
+    }
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    for (index, item) in valid.iter().enumerate() {
+        groups
+            .entry(representative(&mut parent, index))
+            .or_default()
+            .push(item);
+    }
+    let mut combined = Vec::new();
+    for group in groups.into_values() {
+        let mut sessions = BTreeSet::new();
+        let (mut tool_calls, mut tokens) = (0_u64, 0_u64);
+        let mut kind = FindingKind::Effort;
+        let mut rule_id = None;
+        for (item, (tools, count)) in &group {
+            sessions.insert(&item.session);
+            kind = kind.max(item.kind);
+            rule_id = rule_id.or(item.rule_id.as_ref());
+            tool_calls = tool_calls.saturating_add(*tools);
+            tokens = tokens.saturating_add(*count);
+        }
+        let citations: Vec<_> = group.iter().map(|(item, _)| keys(item)).collect();
+        let hash = evidence::hash(cwd, &format!("mined\n{}", json!(citations)))?;
+        if !seen.contains(hash.as_str()) {
+            combined.push(Combined {
+                hash,
+                kind,
+                summary: group[0].0.summary.clone(),
+                rule_id: rule_id.cloned(),
+                sessions: sessions.len(),
+                tool_calls,
+                tokens,
+            });
+        }
+    }
+    Ok(combined)
+}

@@ -1,5 +1,6 @@
 mod eval_gate;
 mod evidence;
+mod mining;
 mod model;
 mod publish;
 mod rules;
@@ -35,6 +36,7 @@ pub(crate) fn run(dry: bool) -> Result<(), String> {
         }
     };
     let result = (|| {
+        mining::prune(&state)?;
         week = publish::pending_week(&state, &week)?;
         let mut checkout = Checkout::prepare(&root, &state, &week)?;
         let result = execute(&mut checkout, &state, today, &week, dry, &mut summary);
@@ -252,7 +254,7 @@ fn plan(
         u64::try_from(date::since_epoch()?.as_millis()).map_err(|_| "retro timestamp overflow")?;
     let trials = rules::trials(cwd, base, &before.shared)?;
     let since = since(cwd, base, today)?;
-    let evidence = Evidence::collect(
+    let mut evidence = Evidence::collect(
         cwd,
         state,
         today,
@@ -263,38 +265,20 @@ fn plan(
     summary.trend(&evidence.trend);
     let program = fs::read_to_string(cwd.join(PROGRAM))
         .map_err(|error| format!("cannot read retro program: {error}"))?;
-    let (librarian, editor) = program
-        .split_once("## Editor\n")
-        .ok_or("retro program needs an Editor part")?;
+    let (librarian, mining_program, editor) = program_sections(&program)?;
     let mut public_ledger = public_before.clone();
     let mut private_ledger = private_before.clone();
     let classified = classify(cwd, librarian, &rules, &evidence)?;
-    let mut lessons = Vec::new();
-    for entry in &classified {
-        let event = &evidence.events[&entry.hash];
-        let row = ledger::Row {
-            day: event.day,
-            hash: &entry.hash,
-            verdict: entry.verdict.label(),
-            rule: entry.rule_id.as_deref().unwrap_or_default(),
-            summary: entry.verdict.label(),
-        };
-        if let Some(project) = &entry.project {
-            summary
-                .projects
-                .entry(project.clone())
-                .or_default()
-                .push(entry.summary.clone());
-            row.append(&mut private_ledger)?;
-            continue;
-        }
-        if entry.verdict == model::Verdict::NewLesson {
-            lessons.push(entry);
-        }
-        summary.count(entry);
-        row.append(&mut public_ledger)?;
-        rows.push(row);
-    }
+    let mined = mining::mine(cwd, state, mining_program, &rules, &mut evidence, &seen)?;
+    summary.mined(&mined, today, &mut public_ledger)?;
+    let lessons = record_classifications(
+        &classified,
+        &evidence,
+        &mut rows,
+        &mut public_ledger,
+        &mut private_ledger,
+        summary,
+    )?;
     let judges = rules::judge(trials, &mut rules, now, week, &evidence, &rows)?;
     let (due, _) = rules.due(today)?;
     let proposals = propose(
@@ -302,10 +286,14 @@ fn plan(
         editor,
         &rules,
         &judges,
-        classified.is_empty() && due.is_empty(),
-        &editor_input(&due, &judges, &lessons, today, &evidence),
+        classified.is_empty() && mined.is_empty() && due.is_empty(),
+        &editor_input(&due, &judges, &lessons, &mined, today, &evidence),
     )?;
-    let lesson_hashes = lessons.iter().map(|entry| entry.hash.as_str()).collect();
+    let lesson_hashes = lessons
+        .iter()
+        .map(|entry| entry.hash.as_str())
+        .chain(mined.iter().map(|item| item.hash.as_str()))
+        .collect();
     let edit = Edit::new(&rules, &due, today);
     let previews =
         rules.validate_proposals(&proposals, &lesson_hashes, &evidence, &judges, &edit)?;
@@ -340,6 +328,53 @@ fn plan(
         private_before,
         private_ledger,
     })
+}
+
+fn record_classifications<'a>(
+    classified: &'a [model::Classification],
+    evidence: &Evidence,
+    rows: &mut Vec<ledger::Row<'a>>,
+    public_ledger: &mut String,
+    private_ledger: &mut String,
+    summary: &mut Summary,
+) -> Result<Vec<&'a model::Classification>, String> {
+    let mut lessons = Vec::new();
+    for entry in classified {
+        let event = &evidence.events[&entry.hash];
+        let row = ledger::Row {
+            day: event.day,
+            hash: &entry.hash,
+            verdict: entry.verdict.label(),
+            rule: entry.rule_id.as_deref().unwrap_or_default(),
+            summary: entry.verdict.label(),
+        };
+        if let Some(project) = &entry.project {
+            summary
+                .projects
+                .entry(project.clone())
+                .or_default()
+                .push(entry.summary.clone());
+            row.append(private_ledger)?;
+            continue;
+        }
+        if entry.verdict == model::Verdict::NewLesson {
+            lessons.push(entry);
+        }
+        summary.count(entry);
+        row.append(public_ledger)?;
+        rows.push(row);
+    }
+    Ok(lessons)
+}
+
+fn program_sections(program: &str) -> Result<(&str, &str, &str), String> {
+    let (librarian, other) = program
+        .split_once("## Miner\n")
+        .ok_or("retro program needs a Miner part")?;
+    let (miner, editor) = other
+        .split_once("## Editor\n")
+        .ok_or("retro program needs an Editor part")?;
+    Ok((librarian, miner, editor))
 }
 
 fn seen_hashes<'a>(rows: &[ledger::Row<'a>]) -> Result<BTreeSet<&'a str>, String> {
@@ -395,6 +430,7 @@ fn editor_input(
     due: &[String],
     judges: &[rules::Judgment],
     lessons: &[&model::Classification],
+    mined: &[mining::Combined],
     today: u64,
     evidence: &Evidence,
 ) -> Value {
@@ -409,7 +445,7 @@ fn editor_input(
         json!({"hash": entry.hash, "rule_id": entry.rule_id, "signal": event.signal, "snippet": event.snippet})
     }).collect();
     json!({
-        "new_lessons": lessons,
+        "new_lessons": lessons, "mined": mined,
         "verdicts": judges.iter().map(rules::Judgment::json).collect::<Vec<_>>(),
         "due": due, "today": date::iso_date(today), "weekly_votes": votes
     })
@@ -503,6 +539,32 @@ struct Summary {
 }
 
 impl Summary {
+    fn mined(
+        &mut self,
+        mined: &[mining::Combined],
+        today: u64,
+        public_ledger: &mut String,
+    ) -> Result<(), String> {
+        for item in mined {
+            ledger::Row {
+                day: today,
+                hash: &item.hash,
+                verdict: item.kind.ledger_label(),
+                rule: item.rule_id.as_deref().unwrap_or_default(),
+                summary: &item.summary,
+            }
+            .append(public_ledger)?;
+            let count = item.sessions;
+            let tool_calls = item.tool_calls;
+            let tokens = item.tokens;
+            self.public.push(format!(
+                "- {} ({count} sessions, {tool_calls} tool calls, {tokens} tokens)",
+                item.summary
+            ));
+        }
+        Ok(())
+    }
+
     fn count(&mut self, entry: &model::Classification) {
         *self.counts.entry(entry.verdict).or_default() += 1;
         self.model_notes
