@@ -41,32 +41,67 @@ impl<'a> Checkout<'a> {
             return Err("an open retro PR already exists".into());
         }
         let path = state.join(format!("worktree-{week}-{}", std::process::id()));
-        git::output(
-            command("git", root)
-                .args(["worktree", "add", "-b", &branch])
-                .arg(&path)
-                .arg(&base),
-            "git worktree add for retro",
-        )?;
-        Ok(Self {
+        if path.symlink_metadata().is_ok() {
+            return Err("retro worktree path already exists".into());
+        }
+        git_at(root, &["branch", &branch, &base])?;
+        let checkout = Self {
             path,
             base,
             origin,
             root,
             state,
-            branches: vec![branch],
-        })
+            branches: vec![branch.clone()],
+        };
+        let result = git::output(
+            command("git", root)
+                .args(["worktree", "add", "--"])
+                .arg(&checkout.path)
+                .arg(&branch),
+            "git worktree add for retro",
+        );
+        if let Err(error) = result {
+            return match checkout.clean() {
+                Ok(()) => Err(error),
+                Err(cleanup) => Err(format!("{error}. Cleanup failed: {cleanup}")),
+            };
+        }
+        Ok(checkout)
     }
 
     pub fn clean(self) -> Result<(), String> {
-        git::output(
-            command("git", self.root)
-                .args(["worktree", "remove", "--force", "--"])
-                .arg(&self.path),
-            "git worktree remove for retro",
-        )?;
+        let mut errors = Vec::new();
+        if let Err(error) = self.remove_worktree() {
+            errors.push(error);
+        }
         for branch in self.branches {
-            git_at(self.root, &["branch", "-D", "--", &branch])?;
+            if let Err(error) = git_at(self.root, &["branch", "-D", "--", &branch]) {
+                errors.push(error);
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join(". "))
+        }
+    }
+
+    fn remove_worktree(&self) -> Result<(), String> {
+        let path = self.path.to_str().ok_or("invalid retro worktree path")?;
+        let worktrees = git_at(self.root, &["worktree", "list", "--porcelain", "-z"])?;
+        if worktrees
+            .split('\0')
+            .any(|field| field.strip_prefix("worktree ") == Some(path))
+        {
+            git::output(
+                command("git", self.root)
+                    .args(["worktree", "remove", "--force", "--"])
+                    .arg(&self.path),
+                "git worktree remove for retro",
+            )?;
+        } else if self.path.exists() {
+            fs::remove_dir_all(&self.path)
+                .map_err(|error| format!("cannot remove partial retro worktree: {error}"))?;
         }
         Ok(())
     }
@@ -201,8 +236,9 @@ impl<'a> Checkout<'a> {
         {
             return Err("an open release PR already exists".into());
         }
-        git_at(&self.path, &["switch", "--create", &branch])?;
+        git_at(&self.path, &["branch", &branch, &base])?;
         self.branches.push(branch.clone());
+        git_at(&self.path, &["switch", "--", &branch])?;
         let files = [(MANIFEST, manifest.as_str()), (LOCK, lock.as_str())];
         for (path, contents) in files {
             stage(&self.path, path, contents)?;
