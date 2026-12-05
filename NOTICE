@@ -39,6 +39,7 @@ Source: https://github.com/mattpocock/skills
 Upstream commit: 6f7f7831a625f040a8e06a0e7954826b87ce775a
 
 - `skills/productivity/writing-for-agents` → `skills/writing-for-agents` (adapted into a short guide with linked references)
+- `skills/productivity/grilling` → `skills/grilling` (adapted to look up facts inline before escalating research)
 
 MIT License
 
