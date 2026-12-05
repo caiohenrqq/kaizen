@@ -1,6 +1,6 @@
 date	hash	kind	target	signal	status	source	baseline	result
-2026-12-05	pr-48	change	release labels run on every PR	ci_failed_prs	open	manual		
+2026-12-05	pr-48	change	release labels run on every PR	ci_failed_prs	open	manual	4	
 2026-12-05	pr-52	change	editor skips lessons covered by skills	editor proposes lessons covered by skills	open	manual		
 2026-12-05	pr-56	change	review skill cut false alarms 2/2 vs 0/2	CODE-006	open	manual		
-2026-12-05	pr-61	change	PR 61	VERIFY-004	open	hotfix		
-2026-12-05	pr-62	change	PR 62	PREF-005	open	hotfix		
+2026-12-05	pr-61	change	check current docs before relying on memory	VERIFY-004	open	hotfix		
+2026-12-05	pr-62	change	push back on owner claims with evidence	PREF-005	open	hotfix		
