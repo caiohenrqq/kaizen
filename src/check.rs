@@ -1,7 +1,7 @@
+use crate::date::{parse_day, today};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) const RULES: &str = "rules/AGENTS.md";
 const MAX_LINES: usize = 150;
@@ -24,15 +24,8 @@ pub(crate) fn read(path: &Path) -> Result<String, String> {
         .map_err(|error| format!("{}: cannot read rules: {error}", path.display()))
 }
 
-pub(crate) fn since_epoch() -> Result<std::time::Duration, String> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| format!("cannot determine today's date: {error}"))
-}
-
 pub(crate) fn validate_file(path: &Path, contents: &str) -> Result<(), String> {
-    let today = days_before_year(1970) + since_epoch()?.as_secs() / 86_400;
-    validate(contents, today).map_err(|error| format!("{}:{error}", path.display()))
+    validate(contents, today()?).map_err(|error| format!("{}:{error}", path.display()))
 }
 
 pub(crate) fn core_unchanged(base: &str, current: &str) -> Result<(), String> {
@@ -131,7 +124,7 @@ fn check_rule(line: &str, today: u64) -> Result<&str, String> {
     }
     let date = fields
         .next()
-        .and_then(review_day)
+        .and_then(parse_day)
         .ok_or("missing or invalid review-by date (expected YYYY-MM-DD)")?;
     if date < today {
         return Err("review-by date is in the past".into());
@@ -159,45 +152,6 @@ pub(crate) fn valid_id(id: &str) -> bool {
         && number.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-fn review_day(date: &str) -> Option<u64> {
-    let (year, rest) = date.split_once('-')?;
-    let (month, day) = rest.split_once('-')?;
-    let year = decimal(year, 4)?.into();
-    let month = usize::from(decimal(month, 2)?.checked_sub(1)?);
-    let day = u64::from(decimal(day, 2)?);
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let month_lengths = [
-        31,
-        if leap { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    if year == 0 || day == 0 || day > *month_lengths.get(month)? {
-        return None;
-    }
-    Some(days_before_year(year) + month_lengths[..month].iter().sum::<u64>() + day - 1)
-}
-
-fn decimal(value: &str, digits: usize) -> Option<u16> {
-    if value.len() != digits || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    value.parse().ok()
-}
-
-fn days_before_year(year: u64) -> u64 {
-    let complete_years = year - 1;
-    365 * complete_years + complete_years / 4 - complete_years / 100 + complete_years / 400
-}
-
 fn check_sentences(text: &str, words: &mut usize, limit: usize, kind: &str) -> Result<(), String> {
     for word in text.split_whitespace() {
         *words += 1;
@@ -220,7 +174,7 @@ mod tests {
     const RULE: &str = "- CODE-001 | active | 2026-12-04 | Use the existing type.";
 
     fn today() -> u64 {
-        review_day("2026-12-04").unwrap()
+        parse_day("2026-12-04").unwrap()
     }
 
     #[test]
@@ -295,14 +249,14 @@ mod tests {
 
     #[test]
     fn uses_gregorian_dates() {
-        assert!(review_day("1900-02-29").is_none());
+        assert!(parse_day("1900-02-29").is_none());
         assert_eq!(
-            review_day("2000-02-29").map(|day| day + 1),
-            review_day("2000-03-01")
+            parse_day("2000-02-29").map(|day| day + 1),
+            parse_day("2000-03-01")
         );
         assert_eq!(
-            review_day("2027-01-01"),
-            review_day("2026-12-31").map(|day| day + 1)
+            parse_day("2027-01-01"),
+            parse_day("2026-12-31").map(|day| day + 1)
         );
     }
 

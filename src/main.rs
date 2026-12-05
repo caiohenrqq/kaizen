@@ -1,8 +1,10 @@
 mod check;
+mod date;
 mod git;
 mod hook;
 mod hotfix;
 mod install;
+mod local;
 mod scrub;
 
 use std::env;
