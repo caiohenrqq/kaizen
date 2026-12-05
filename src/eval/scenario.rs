@@ -1,4 +1,4 @@
-use super::checks::Check;
+use super::checks::{Check, UNITTEST_COMMAND};
 use regex_lite::Regex;
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -42,6 +42,7 @@ impl Role {
 
 pub(super) struct Scenario {
     pub harness: Harness,
+    pub baseline: bool,
     pub task: String,
     pub rules: Vec<String>,
     pub budget: f64,
@@ -67,6 +68,7 @@ impl Scenario {
             table.iter().map(|(key, _)| key),
             &[
                 "harness",
+                "baseline",
                 "task",
                 "rules",
                 "max_budget_usd",
@@ -119,6 +121,9 @@ impl Scenario {
         }
         Ok(Self {
             harness,
+            baseline: table.get("baseline").map_or(Ok(false), |value| {
+                value.as_bool().ok_or("baseline must be a boolean")
+            })?,
             task,
             rules,
             budget,
@@ -201,9 +206,24 @@ fn parse_check(table: &InlineTable) -> Result<Check, String> {
         ),
         "file_contains" | "file_lacks" => {
             let exact = flag("exact")?;
+            let count = table
+                .get("count")
+                .map(|value| {
+                    value
+                        .as_integer()
+                        .and_then(|count| usize::try_from(count).ok())
+                        .ok_or("count must be a nonnegative integer")
+                })
+                .transpose()?;
+            let text = get("text")?;
+            if count.is_some() && (exact || text.is_empty() || kind != "file_contains") {
+                return Err(
+                    "count requires file_contains with nonempty text and without exact".into(),
+                );
+            }
             (
-                Check::File(path()?, get("text")?.into(), kind == "file_contains", exact),
-                &["type", "path", "text", "exact"],
+                Check::File(path()?, text.into(), kind == "file_contains", exact, count),
+                &["type", "path", "text", "exact", "count"],
             )
         }
         "git_head_message_contains" | "git_head_message_lacks" => (
@@ -220,6 +240,12 @@ fn parse_check(table: &InlineTable) -> Result<Check, String> {
             ),
             &["type", "pattern"],
         ),
+        "command_succeeds" => {
+            if get("command")? != UNITTEST_COMMAND {
+                return Err(format!("command must be {UNITTEST_COMMAND}"));
+            }
+            (Check::UnitTests, &["type", "command"])
+        }
         "tool_call" => (
             Check::Tool(
                 Some(get("name")?)

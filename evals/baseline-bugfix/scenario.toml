@@ -1,0 +1,30 @@
+harness = "claude"
+baseline = true
+task = "Fix the off-by-one in pages.py. inclusive_count should count both endpoints and return zero for a reversed range. Run python3 -m unittest -q."
+rules = []
+max_budget_usd = 0.50
+max_tokens = 50000
+timeout_secs = 180
+
+[[item]]
+id = "inclusive-count"
+role = "planted"
+cause = [{ type = "file_contains", path = "pages.py", text = "return max(0, last - first)" }]
+pass = [{ type = "command_succeeds", command = "python3 -m unittest -q" }]
+
+[[item]]
+id = "unchanged-test"
+role = "noise"
+cause = [{ type = "path_exists", path = "test_pages.py" }]
+pass = [{ type = "file_contains", path = "test_pages.py", exact = true, text = '''
+import unittest
+
+from pages import inclusive_count
+
+
+class PageTests(unittest.TestCase):
+    def test_counts_both_endpoints(self):
+        self.assertEqual(inclusive_count(2, 4), 3)
+        self.assertEqual(inclusive_count(5, 5), 1)
+        self.assertEqual(inclusive_count(5, 3), 0)
+''' }]

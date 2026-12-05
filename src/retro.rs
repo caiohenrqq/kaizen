@@ -1,3 +1,4 @@
+mod baseline;
 mod eval_gate;
 mod evidence;
 mod mining;
@@ -183,6 +184,7 @@ struct Plan {
     operations_before: String,
     operations_after: String,
     issues: Vec<Issue>,
+    eval_budget: f64,
 }
 
 impl Plan {
@@ -231,7 +233,7 @@ impl Plan {
             .rules
             .validate_proposals(proposals, input.judges, &edit)?;
         rules::reject_reused_ids(cwd, base, proposals)?;
-        let mut accepted = eval_gate::filter(
+        let (mut accepted, budget) = eval_gate::filter(
             cwd,
             &self.rules.shared,
             previews,
@@ -240,6 +242,7 @@ impl Plan {
             summary,
             operations,
         )?;
+        self.eval_budget = budget.remaining();
         line_cap(&self.before, accepted.iter().copied())?;
         let renewed = self.rules.edit(&accepted, &edit)?;
         for proposal in accepted
@@ -320,6 +323,13 @@ fn execute(
     };
     summary.core_due = before.due(today)?.1;
     if let Some(status) = checkout.resume(week, dry)? {
+        if dry {
+            if let Some(budget) = checkout.baseline_budget() {
+                baseline::preview(&checkout.path, state, today, budget, summary)?;
+            }
+        } else {
+            baseline::after_publish(checkout, state, summary);
+        }
         return Ok(status);
     }
     let cwd = &checkout.path;
@@ -339,6 +349,7 @@ fn execute(
         return Ok("nothing to change".into());
     }
     if dry {
+        baseline::preview(cwd, state, today, plan.eval_budget, summary)?;
         for issue in issues {
             println!(
                 "Would open {} in {}.",
@@ -353,15 +364,15 @@ fn execute(
         print!("{}", checkout.diff()?);
         return Ok(format!("Dry run. {}", summary.short()));
     }
-    let public = summary.public.join("\n\n");
     let tag = checkout.publish(
         week,
-        &public,
-        &summary.highlights(),
+        summary,
         &changes,
         issues,
         private_ledger,
+        plan.eval_budget,
     )?;
+    baseline::after_publish(checkout, state, summary);
     Ok(format!("Published {tag}. {}", summary.short()))
 }
 
@@ -454,6 +465,7 @@ fn plan(
         operations_before,
         operations_after: String::new(),
         issues: Vec::new(),
+        eval_budget: 0.0,
     };
     plan.apply(cwd, base, &input, &proposals, &mut operations, summary)?;
     let has_other_work = plan.public_ledger != plan.public_before

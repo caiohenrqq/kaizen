@@ -1,4 +1,4 @@
-use super::{PRIVATE_LEDGER, command, evidence::valid_hash, optional, private_write};
+use super::{PRIVATE_LEDGER, Summary, command, evidence::valid_hash, optional, private_write};
 use crate::{check, git, hotfix};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -44,7 +44,7 @@ pub(super) fn pending_week(state: &Path, current: &str) -> Result<String, String
         let saved = optional(&entry.path())?;
         let journal: PublishState = serde_json::from_str(&saved)
             .map_err(|_| format!("invalid publish record for {week}"))?;
-        if !journal.tag_pushed {
+        if !journal.tag_pushed || journal.baseline_budget_usd.is_some() {
             oldest = week.into();
         }
     }
@@ -148,11 +148,11 @@ impl<'a> Checkout<'a> {
     pub fn publish(
         &mut self,
         week: &str,
-        public: &str,
-        highlights: &str,
+        summary: &Summary,
         changes: &[(&str, &str)],
         issues: Vec<Issue>,
         private_ledger: Option<String>,
+        baseline_budget_usd: f64,
     ) -> Result<String, String> {
         let title = format!("{RETRO_TITLE}{week}");
         let commit = self.commit(&title, changes)?;
@@ -168,13 +168,19 @@ impl<'a> Checkout<'a> {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .map(str::to_owned),
-            retro: Pull::new(self.branches[0].clone(), title, body(public, true), commit),
+            retro: Pull::new(
+                self.branches[0].clone(),
+                title,
+                body(&summary.public.join("\n\n"), true),
+                commit,
+            ),
             release: None,
             version: None,
-            highlights: highlights.into(),
+            highlights: summary.highlights(),
             tag_pushed: false,
             issues,
             private_ledger,
+            baseline_budget_usd: Some(baseline_budget_usd),
         });
         self.save()?;
         self.finish()
@@ -222,6 +228,33 @@ impl<'a> Checkout<'a> {
             ));
         }
         Ok(None)
+    }
+
+    pub fn baseline_budget(&self) -> Option<f64> {
+        self.journal.as_ref()?.baseline_budget_usd
+    }
+
+    pub fn claim_baseline(&mut self) -> Result<Option<f64>, String> {
+        let Some(state) = self.journal.as_mut().filter(|state| state.tag_pushed) else {
+            return Ok(None);
+        };
+        let budget = state.baseline_budget_usd.take();
+        if budget.is_some() {
+            // Persist the claim before making billable calls, including on recovery.
+            self.save()?;
+        }
+        Ok(budget)
+    }
+
+    pub fn checkout_release(&self) -> Result<(), String> {
+        let version = self
+            .state()?
+            .version
+            .as_deref()
+            .ok_or("published release has no version")?;
+        let commit = revision(&self.path, &format!("refs/tags/v{version}^{{commit}}"))?;
+        git_at(&self.path, &["checkout", "--detach", &commit])?;
+        Ok(())
     }
 
     fn state(&self) -> Result<&PublishState, String> {
@@ -581,6 +614,8 @@ struct PublishState {
     issues: Vec<Issue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     private_ledger: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    baseline_budget_usd: Option<f64>,
 }
 
 impl PublishState {

@@ -1,12 +1,17 @@
+mod baseline;
 mod checks;
 mod credentials;
 mod fixture;
 mod gate;
+mod history;
 mod runner;
 mod scenario;
 mod stream;
 
+pub(crate) use baseline::{baseline_names, run_baseline};
 pub(crate) use gate::Gate;
+pub(crate) use history::latest_baselines;
+use history::{History, Kind};
 
 use crate::{
     hook::Harness,
@@ -21,14 +26,16 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
-const USAGE: &str = "Usage: kaizen eval [<scenario>] [--base <ref>] [--runs <1-5>] [--json]";
+const USAGE: &str = "Usage: kaizen eval [<scenario>] [--base <ref>] [--runs <1-5>] [--json]\n       kaizen eval --baseline [--runs <1-5>] [--json]";
 
 #[derive(Default)]
 struct Options {
     name: Option<String>,
     base: Option<String>,
     json: bool,
+    baseline: bool,
     runs: Option<usize>,
 }
 
@@ -48,6 +55,7 @@ struct Arm<'a> {
     cost_usd: Option<f64>,
     network_calls: Vec<String>,
     errors: Vec<Option<String>>,
+    elapsed: Duration,
 }
 
 struct ItemReport<'a> {
@@ -103,12 +111,13 @@ fn parse(args: impl Iterator<Item = OsString>) -> Option<Options> {
                         .filter(|runs| (1..=5).contains(runs))?,
                 );
             }
+            "--baseline" if !options.baseline => options.baseline = true,
             "--json" if !options.json => options.json = true,
             name if options.name.is_none() && valid_name(name) => options.name = Some(arg),
             _ => return None,
         }
     }
-    Some(options)
+    (!options.baseline || (options.name.is_none() && options.base.is_none())).then_some(options)
 }
 
 fn valid_name(name: &str) -> bool {
@@ -122,6 +131,9 @@ fn valid_name(name: &str) -> bool {
 
 fn run(options: &Options) -> Result<bool, String> {
     let checkout = env::current_dir().map_err(|error| format!("find eval checkout: {error}"))?;
+    if options.baseline {
+        return baseline::standalone(&checkout, options.runs.unwrap_or(1), options.json);
+    }
     let scenarios = checkout.join("evals");
     let names = match &options.name {
         Some(name) => vec![name.clone()],
@@ -148,19 +160,24 @@ fn run(options: &Options) -> Result<bool, String> {
             scenario,
             &scenarios.join(name),
             &scratch.0,
+            2,
         )?);
     }
+    let history = History::local(&checkout, Kind::Compare)?;
     let mut reports = Vec::new();
     let mut passed = true;
     let sources = [Source::snapshot(&candidate), Source::snapshot(&base)];
     let mut budget = Budget(f64::INFINITY);
     for (first, (name, scenario)) in built.into_iter().zip(names.iter().zip(&data)) {
         let mut pair = Pair::new(scenario);
-        first.run(&sources, &checkout, &mut budget, &mut pair);
-        for _ in 1..options.runs.unwrap_or(1) {
-            let next = BuiltScenario::new(name, scenario, &scenarios.join(name), &scratch.0)?;
-            next.run(&sources, &checkout, &mut budget, &mut pair);
-        }
+        first.run(&sources, &checkout, &mut budget, &mut pair.0);
+        let execution = (1..options.runs.unwrap_or(1)).try_for_each(|_| {
+            let next = BuiltScenario::new(name, scenario, &scenarios.join(name), &scratch.0, 2)?;
+            next.run(&sources, &checkout, &mut budget, &mut pair.0);
+            Ok::<(), String>(())
+        });
+        history.append_pair(name, Some(reference), &pair)?;
+        execution?;
         let [candidate, base] = pair.0;
         let report = Report {
             scenario: name,
@@ -233,7 +250,7 @@ impl Source {
 struct BuiltScenario<'a> {
     scenario: &'a Scenario,
     credential: Credential,
-    arms: [BuiltArm; 2],
+    arms: Vec<BuiltArm>,
 }
 
 impl<'a> BuiltScenario<'a> {
@@ -242,12 +259,13 @@ impl<'a> BuiltScenario<'a> {
         scenario: &'a Scenario,
         source: &Path,
         scratch: &Path,
+        count: usize,
     ) -> Result<Self, String> {
         let build = || {
             BuiltArm::new(source, scratch, scenario)
                 .map_err(|error| format!("eval {name}: {error}"))
         };
-        let arms = [build()?, build()?];
+        let arms = (0..count).map(|_| build()).collect::<Result<_, _>>()?;
         let credential = Credential::select(scenario.harness)?;
         Ok(Self {
             scenario,
@@ -256,12 +274,20 @@ impl<'a> BuiltScenario<'a> {
         })
     }
 
-    fn run(self, sources: &[Source; 2], checkout: &Path, budget: &mut Budget, pair: &mut Pair<'a>) {
-        for ((arm, source), result) in self.arms.into_iter().zip(sources).zip(&mut pair.0) {
+    fn run(
+        self,
+        sources: &[Source],
+        checkout: &Path,
+        budget: &mut Budget,
+        results: &mut [Arm<'a>],
+    ) {
+        for ((arm, source), result) in self.arms.into_iter().zip(sources).zip(results) {
             if !budget.permits(self.scenario) {
                 break;
             }
+            let start = Instant::now();
             let cost = arm.run(self.scenario, source, &self.credential, checkout, result);
+            result.elapsed += start.elapsed();
             budget.charge(self.scenario.harness, cost);
         }
     }
@@ -269,9 +295,25 @@ impl<'a> BuiltScenario<'a> {
 
 const RETRO_BUDGET_USD: f64 = 3.0;
 
-struct Budget(f64);
+pub(crate) struct Budget(f64);
 
 impl Budget {
+    pub(crate) fn retro() -> Self {
+        Self(RETRO_BUDGET_USD)
+    }
+
+    pub(crate) fn remaining(&self) -> f64 {
+        self.0.max(0.0)
+    }
+
+    pub(crate) fn remaining_retro(amount: f64) -> Result<Self, String> {
+        if (0.0..=RETRO_BUDGET_USD).contains(&amount) {
+            Ok(Self(amount))
+        } else {
+            Err("invalid remaining retro eval budget".into())
+        }
+    }
+
     fn limited(&self) -> bool {
         self.0.is_finite()
     }
@@ -298,7 +340,13 @@ struct Pair<'a>([Arm<'a>; 2]);
 
 impl<'a> Pair<'a> {
     fn new(scenario: &'a Scenario) -> Self {
-        Self(std::array::from_fn(|_| Arm {
+        Self(std::array::from_fn(|_| Arm::new(scenario)))
+    }
+}
+
+impl<'a> Arm<'a> {
+    fn new(scenario: &'a Scenario) -> Self {
+        Self {
             items: scenario
                 .items
                 .iter()
@@ -309,8 +357,8 @@ impl<'a> Pair<'a> {
                     failed_checks: Vec::new(),
                 })
                 .collect(),
-            ..Arm::default()
-        }))
+            ..Self::default()
+        }
     }
 }
 

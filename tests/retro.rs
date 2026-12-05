@@ -986,13 +986,24 @@ fn eval_fixture(scenarios: &[(&str, &str, &str)]) -> Fixture {
     f.write("skills/example/SKILL.md", EXAMPLE_SKILL);
     for &(name, rule, mode) in scenarios {
         f.write(&format!("evals/{name}/fixture/mode"), mode);
+        let (baseline, budget) = if name.starts_with("baseline-") {
+            (true, 0.50)
+        } else {
+            (false, 1.0)
+        };
+        let rules = if rule.is_empty() {
+            String::new()
+        } else {
+            format!("{rule:?}")
+        };
         f.write(
             &format!("evals/{name}/scenario.toml"),
             &format!(
                 r#"harness = "claude"
 task = "Complete the fixture."
-rules = ["{rule}"]
-max_budget_usd = 1
+baseline = {baseline}
+rules = [{rules}]
+max_budget_usd = {budget}
 max_tokens = 40
 timeout_secs = 10
 
@@ -1025,6 +1036,31 @@ fn retro_evaluates_only_tags_and_retests_disagreement_before_deciding() {
         calls,
         "agree candidate\nagree base\n".to_owned() + &"recover candidate\nrecover base\n".repeat(3)
     );
+    let history = fs::read_to_string(f.state.join("evals.jsonl")).unwrap();
+    assert!(!history.contains("private eval output"));
+    let rows: Vec<serde_json::Value> = history
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 4);
+    let head = f.git(&["rev-parse", "HEAD"]);
+    for (pair, scenario, runs, passed) in [
+        (&rows[..2], "a-agree", 1, 1),
+        (&rows[2..], "b-recover", 3, 2),
+    ] {
+        for (row, arm) in pair.iter().zip(["candidate", "base"]) {
+            assert_eq!(row["kind"], "gate");
+            assert_eq!(row["arm"], arm);
+            assert_eq!(row["base_ref"], head.trim());
+            assert_eq!(row["rules_commit"], head.trim());
+            assert_eq!(row["scenario"], scenario);
+            assert_eq!(row["runs"], runs);
+            assert_eq!(row["valid"], runs);
+            assert_eq!(row["total_items"], runs);
+            assert_eq!(row["passed_items"], passed);
+            assert_eq!(row.as_object().unwrap().len(), 15);
+        }
+    }
     f.assert_no_publish();
 }
 
@@ -1118,6 +1154,18 @@ fn incomplete_valid_comparisons_ship_as_trials() {
                 .count(),
             calls,
         );
+        if mode == "no-cost" {
+            let log = fs::read_to_string(f.state.join("evals.jsonl")).unwrap();
+            let rows: Vec<serde_json::Value> = log
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0]["runs"], 1);
+            assert_eq!(rows[0]["valid"], 0);
+            assert_eq!(rows[1]["arm"], "base");
+            assert_eq!(rows[1]["runs"], 0);
+        }
         f.assert_no_publish();
     }
 }
@@ -1569,4 +1617,93 @@ fn grades_against_the_miners_normalised_summary_key() {
             .unwrap(),
     );
     assert!(output.contains("\tcheck command failures before retrying\tnot_met"));
+}
+
+#[test]
+fn published_baseline_flags_regressions_and_runs_once() {
+    let f = eval_fixture(&[("baseline-drop", "", "drop"), ("baseline-rise", "", "rise")]);
+    let history = f.state.join("evals.jsonl");
+    let previous = ["baseline-drop", "baseline-rise"].map(|scenario| {
+        json!({
+            "kind": "baseline", "arm": "candidate", "base_ref": null,
+            "date": days_ago(7), "rules_commit": f.git(&["rev-parse", "HEAD"]).trim(),
+            "scenario": scenario, "runs": 1, "valid": 1, "passed_items": 1, "total_items": 1,
+            "input_tokens": 2, "cached_input_tokens": 0, "output_tokens": 3,
+            "cost_usd": 0.02, "seconds": 1.0
+        })
+    });
+    let mut manual = previous[0].clone();
+    manual["date"] = json!(days_ago(0));
+    fs::write(
+        &history,
+        format!("{}\n{}\n{manual}\n", previous[0], previous[1]),
+    )
+    .unwrap();
+    let dry = success(f.retro("happy", &["--dry-run"]));
+    assert!(dry.contains("Would run the baseline once for baseline-drop, baseline-rise"));
+    assert!(!f.root.join("bin/eval-runs").exists());
+    assert_eq!(fs::read_to_string(&history).unwrap().lines().count(), 3);
+
+    failure(f.retro("tag-failure", &[]), "Tag");
+    assert!(!f.root.join("bin/eval-runs").exists());
+    success(f.retro("happy", &[]));
+    let summary = f.summary().1;
+    let drop_line = summary
+        .lines()
+        .find(|line| line.starts_with("- Baseline baseline-drop"))
+        .unwrap();
+    assert!(drop_line.contains("Pass rate dropped."));
+    assert!(!drop_line.contains("Total tokens rose"));
+    let rise_line = summary
+        .lines()
+        .find(|line| line.starts_with("- Baseline baseline-rise"))
+        .unwrap();
+    assert!(rise_line.contains("Total tokens rose more than 30%."));
+    assert!(!rise_line.contains("Pass rate dropped"));
+
+    let saved = fs::read_to_string(history).unwrap();
+    let records: Vec<serde_json::Value> = saved
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records.len(), 5);
+    let head = f.remote(&["rev-parse", "main"]);
+    assert_eq!(records[3]["rules_commit"], head.trim());
+    assert_eq!(records[4]["rules_commit"], head.trim());
+    success(f.retro("happy", &[]));
+    assert_eq!(
+        fs::read_to_string(f.root.join("bin/eval-runs")).unwrap(),
+        "drop baseline\nrise baseline\n"
+    );
+    f.assert_clean();
+}
+
+#[test]
+fn published_baseline_skips_when_gate_spends_the_budget() {
+    let f = eval_fixture(&[
+        ("a-early", "CODE-003", "budget"),
+        ("baseline-drop", "", "drop"),
+    ]);
+    let dry = success(f.retro("eval-budget", &["--dry-run"]));
+    assert!(
+        dry.contains("Baseline skipped remaining scenarios because the eval budget was exhausted.")
+    );
+    fs::remove_file(f.root.join("bin/eval-runs")).unwrap();
+    success(f.retro("eval-budget", &[]));
+    assert!(
+        f.summary().1.contains(
+            "Baseline skipped remaining scenarios because the eval budget was exhausted."
+        )
+    );
+    let history = fs::read_to_string(f.state.join("evals.jsonl")).unwrap();
+    assert_eq!(history.lines().count(), 4);
+    assert!(history.lines().all(|line| {
+        let row: serde_json::Value = serde_json::from_str(line).unwrap();
+        row["kind"] == "gate" && row["scenario"] == "a-early"
+    }));
+    assert_eq!(
+        fs::read_to_string(f.root.join("bin/eval-runs")).unwrap(),
+        "budget candidate\nbudget base\n".repeat(2)
+    );
+    f.assert_clean();
 }

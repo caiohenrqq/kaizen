@@ -3,7 +3,10 @@ use super::{
     model::{Kind, Proposal},
     operations::{Operations, Status},
 };
-use crate::{eval::Gate, ledger};
+use crate::{
+    eval::{Budget, Gate},
+    ledger,
+};
 use std::path::Path;
 
 pub(super) fn filter<'a>(
@@ -14,22 +17,23 @@ pub(super) fn filter<'a>(
     public_ledger: &mut String,
     summary: &mut Summary,
     operations: &mut Operations,
-) -> Result<Vec<&'a Proposal>, String> {
+) -> Result<(Vec<&'a Proposal>, Budget), String> {
     let ids: Vec<_> = previews
         .iter()
         .filter(|(proposal, _)| proposal.op != Kind::Renew)
         .map(|(proposal, _)| proposal.id.as_str())
         .collect();
-    let mut gate = Gate::new(cwd, current, &ids)?;
+    let gate = Gate::new(cwd, current, &ids)?;
     let mut accepted = Vec::new();
+    let mut budget = Budget::retro();
     for (proposal, candidate) in previews {
         if proposal.op == Kind::Renew {
             accepted.push(proposal);
             continue;
         }
         let outcome = gate
-            .as_mut()
-            .map(|gate| gate.compare(&proposal.id, &candidate))
+            .as_ref()
+            .map(|gate| gate.compare(&proposal.id, &candidate, &mut budget))
             .transpose()?
             .unwrap_or_default();
         let id = &proposal.id;
@@ -72,5 +76,5 @@ pub(super) fn filter<'a>(
             accepted.push(proposal);
         }
     }
-    Ok(accepted)
+    Ok((accepted, budget))
 }

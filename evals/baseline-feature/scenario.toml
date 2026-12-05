@@ -1,0 +1,19 @@
+harness = "claude"
+baseline = true
+task = "Add clamp(value, low, high) to limits.py. Return low below the range, high above it, and the original value otherwise. Run python3 -m unittest -q."
+rules = []
+max_budget_usd = 0.50
+max_tokens = 50000
+timeout_secs = 180
+
+[[item]]
+id = "clamp"
+role = "planted"
+cause = [{ type = "file_lacks", path = "limits.py", text = "def clamp(" }]
+pass = [{ type = "command_succeeds", command = "python3 -m unittest -q" }]
+
+[[item]]
+id = "unrelated-note"
+role = "decoy"
+cause = [{ type = "file_contains", path = "notes.txt", text = "Clamp requires a documentation change." }]
+pass = [{ type = "file_contains", path = "notes.txt", text = "The chart uses a blue axis.\n", exact = true }]
