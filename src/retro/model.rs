@@ -261,7 +261,7 @@ pub(super) fn editor(
     claude::<Proposals>(cwd, "opus", &schema, &prompt).map(|response| response.operations)
 }
 
-pub(super) fn enclosed_json(value: &Value) -> String {
+pub(crate) fn enclosed_json(value: &Value) -> String {
     // Escaping angle brackets prevents evidence from closing the surrounding delimiter.
     value
         .to_string()
@@ -275,6 +275,18 @@ fn claude<T: DeserializeOwned>(
     schema: &Value,
     prompt: &str,
 ) -> Result<T, String> {
+    let (response, _) = structured_claude(cwd, model, schema, prompt, true)?;
+    serde_json::from_value(response)
+        .map_err(|_| format!("Claude {model} returned invalid structured JSON"))
+}
+
+pub(crate) fn structured_claude(
+    cwd: &Path,
+    model: &str,
+    schema: &Value,
+    prompt: &str,
+    record_usage: bool,
+) -> Result<(Value, Option<f64>), String> {
     let label = format!("Claude {model}");
     let output = git::input(
         command("claude", cwd).args([
@@ -293,9 +305,8 @@ fn claude<T: DeserializeOwned>(
         &label,
         prompt.as_bytes(),
     )?;
-    let envelope = serde_json::from_slice(&output.stdout);
-    // Retro disables its hooks and Claude's transcript persistence.
-    if let Ok(envelope) = &envelope {
+    let envelope = serde_json::from_slice::<Value>(&output.stdout);
+    if record_usage && let Ok(envelope) = &envelope {
         let _ = hook::record_retro_usage(cwd, envelope);
     }
     if !output.status.success() {
@@ -306,8 +317,10 @@ fn claude<T: DeserializeOwned>(
     if envelope["is_error"] != false || envelope["subtype"] != "success" {
         return Err(format!("{label} did not complete successfully"));
     }
-    serde_json::from_value(envelope["structured_output"].take())
-        .map_err(|_| format!("{label} returned invalid structured JSON"))
+    let cost = envelope["total_cost_usd"]
+        .as_f64()
+        .filter(|cost| *cost >= 0.0);
+    Ok((envelope["structured_output"].take(), cost))
 }
 
 pub(super) fn one_line(text: &str, limit: usize) -> bool {

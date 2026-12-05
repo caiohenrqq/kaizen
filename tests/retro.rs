@@ -1619,7 +1619,7 @@ fn batches_skeletons_within_the_miner_input_budget() {
         let mut file = File::create(projects.join(format!("{id}.jsonl"))).unwrap();
         for number in 0..160 {
             let mut entry = prompt.clone();
-            entry["uuid"] = json!(format!("prompt-{number}"));
+            entry["uuid"] = json!(format!("prompt-{session}-{number}"));
             writeln!(file, "{entry}").unwrap();
         }
         f.log(&json!({"timestamp":unix_time_ms(), "signal":"session_end",
@@ -2130,4 +2130,141 @@ fn published_baseline_skips_when_gate_spends_the_budget() {
         "budget candidate\nbudget base\n".repeat(2)
     );
     f.assert_clean();
+}
+
+#[test]
+fn scores_and_deduplicates_corrections_before_using_them_in_friction() {
+    let f = Fixture::new();
+    let stats = || {
+        let output = f
+            .cmd(env!("CARGO_BIN_EXE_kaizen"))
+            .current_dir(&f.repo)
+            .args(["stats", "--weeks", "1", "--json"])
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_str(&success(output)).unwrap();
+        report["weeks"][0].clone()
+    };
+    let labels = f.state.join("labels");
+    fs::create_dir(&labels).unwrap();
+    fs::write(labels.join("corrections.jsonl"),
+        "{\"text\":\"Rejeito esta cor.\",\"correction\":true}\n{\"text\":\"Choose a color.\",\"correction\":false}\n").unwrap();
+    let eval = || {
+        success(
+            f.cmd(env!("CARGO_BIN_EXE_kaizen"))
+                .current_dir(&f.repo)
+                .env("RETRO_CASE", "correction-classifier")
+                .args(["eval", "--corrections"])
+                .output()
+                .unwrap(),
+        )
+    };
+    let score = eval();
+    assert!(score.contains("Precision 1.000"));
+    assert!(score.contains("Recall 1.000"));
+    assert!(score.contains("Cost $0.0123"));
+
+    let codex_home = correction_sessions(&f);
+    let retro = |args: &[&str]| {
+        success(
+            f.retro_command("correction-classifier", args)
+                .env("CODEX_HOME", &codex_home)
+                .output()
+                .unwrap(),
+        )
+    };
+    retro(&["--dry-run"]);
+    assert!(stats()["local"]["classifier_corrections"].is_null());
+    let failed = f
+        .retro_command("invalid-json", &[])
+        .env("CODEX_HOME", &codex_home)
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    let week = stats();
+    assert_eq!(week["friction_per_10_sessions"], 0.0);
+    assert_eq!(week["local"]["classifier_corrections"], 1);
+    assert_eq!(week["local"]["corrections"], 1);
+
+    eval();
+    assert_eq!(
+        stats()["friction_per_10_sessions"].as_f64().unwrap(),
+        10.0 / 4.0
+    );
+    let preview = retro(&["--dry-run"]);
+    assert_eq!(preview.matches("covered\tCODE-002").count(), 2);
+    retro(&[]);
+    let all = fs::read_to_string(f.state.join("events.jsonl")).unwrap();
+    let emitted: Vec<_> = all
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|event| event["source"] == "classifier")
+        .collect();
+    assert_eq!(emitted.len(), 1);
+    assert_eq!(emitted[0]["session_id"], "original");
+    assert_eq!(emitted[0]["prompt_id"].as_str().unwrap().len(), 40);
+    assert_eq!(emitted[0]["timestamp"].as_u64().unwrap() % 86_400_000, 1);
+    assert!(!all.contains("Rejeito"));
+    let history = fs::read_to_string(f.state.join("evals.jsonl")).unwrap();
+    assert!(!history.contains("Rejeito"));
+    assert_eq!(
+        history
+            .lines()
+            .filter(|line| line.contains("\"kind\":\"corrections\""))
+            .count(),
+        2
+    );
+    let batches = fs::read_to_string(f.root.join("classifier-batches")).unwrap();
+    assert!(batches.lines().all(|batch| batch == "2"));
+    assert_eq!(batches.lines().count(), 6);
+    let skeleton = fs::read_to_string(f.state.join("skeletons/claude-original.txt")).unwrap();
+    assert_eq!(skeleton.matches("owner:").count(), 1);
+    assert!(!f.state.join("skeletons/claude-fork.txt").exists());
+    assert!(!f.state.join("skeletons/claude-resubmitted.txt").exists());
+    assert!(!f.state.join("skeletons/claude-nested.txt").exists());
+}
+
+fn correction_sessions(f: &Fixture) -> PathBuf {
+    let now = unix_time_ms();
+    let stamp = format!("{}T00:00:00.001Z", days_ago(0));
+    let prompt = json!({"type":"user", "uuid":"copied-turn", "timestamp":stamp,
+        "message":{"content":"Rejeito esta interface. Use uma lista."}});
+    let projects = f.root.join("home/.claude/projects/example");
+    fs::create_dir_all(&projects).unwrap();
+    for (session, offset, delegated) in [
+        ("original", 2, false),
+        ("fork", 1, false),
+        ("resubmitted", 0, false),
+        ("nested", 0, true),
+    ] {
+        for signal in ["session_start", "session_end"] {
+            f.log(
+                &json!({"timestamp":now-offset, "signal":signal, "harness":"claude",
+                "session_id":session, "delegated":delegated}),
+            );
+        }
+        let mut entry = prompt.clone();
+        if session == "resubmitted" {
+            entry["uuid"] = json!("resubmitted-turn");
+        } else if delegated {
+            entry["uuid"] = json!("nested-turn");
+            entry["message"]["content"] = json!("Rejeito a frase do processo filho.");
+        }
+        fs::write(
+            projects.join(format!("{session}.jsonl")),
+            format!("{entry}\n"),
+        )
+        .unwrap();
+    }
+    let codex_home = f.root.join("codex");
+    let rollouts = codex_home
+        .join("sessions")
+        .join(days_ago(0).replace('-', "/"));
+    fs::create_dir_all(&rollouts).unwrap();
+    f.log(&json!({"timestamp":now, "signal":"session_start", "harness":"codex", "session_id":"active"}));
+    fs::write(rollouts.join("rollout-fixture-active.jsonl"), format!("{}\n",
+        json!({"type":"event_msg","payload":{"type":"item_completed","started_at_ms":now,
+         "item":{"type":"UserMessage","id":"codex-turn","content":[{"type":"text","text":"Check the form."}]}}}))).unwrap();
+    f.log(&json!({"timestamp":now, "signal":"correction", "source":"hook", "harness":"claude", "session_id":"original"}));
+    codex_home
 }

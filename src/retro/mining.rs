@@ -89,13 +89,16 @@ pub(super) fn mine(
     let overhead = program.len() + rules.shared.len() + 80;
     let mut bytes = overhead;
     let mut checkouts = BTreeMap::new();
-    for (key, session) in &evidence.transcripts {
+    let mut prompts = transcript::PromptDedup::default();
+    let mut sessions: Vec<_> = evidence.transcripts.iter().collect();
+    sessions.sort_by_key(|(_, session)| session.timestamp);
+    for (key, session) in sessions {
         let path = match session.harness {
             Harness::Claude => transcript::claude_transcript(&session.id),
             Harness::Codex => transcript::codex_rollout(&session.id, session.ended),
         };
         let Some(path) = path else { continue };
-        let skeleton = match Skeleton::read(&path, session.harness) {
+        let skeleton = match Skeleton::read(&path, session.harness, &mut prompts) {
             Ok(skeleton) => skeleton,
             Err(error) if error.kind() == ErrorKind::NotFound => continue,
             Err(error) => return Err(format!("cannot read session transcript: {error}")),

@@ -18,6 +18,10 @@ The [retro program](../retro/program.md) guides Claude's proposals. Kaizen check
 
 A published retro merges through required CI and cuts a minor release. The local summary at `$XDG_STATE_HOME/kaizen/retro-<week>.md` includes project-specific lessons, upstream changes, and Core rules due for the owner's review.
 
+The weekly retro sends one batch of distinct text prompts from tracked owner sessions to Sonnet. It selects prompts by their original UTC timestamps and uses native message IDs to recognize copied history and exact scrubbed text to recognize repeated submissions in the same week. The dry run previews the classifications. Publishing appends metadata-only `correction` events with `source: "classifier"` to the local event log. Repeating the retro reuses the recorded event identities.
+
+Run `kaizen eval --corrections --runs 2` from the checkout to score the classifier. The command reads `$XDG_STATE_HOME/kaizen/labels/corrections.jsonl`, whose rows have `text` and boolean `correction` fields. It prints precision, recall, and estimated model cost per run and appends aggregate scores to the local `evals.jsonl`. Each of the two latest scores must reach 0.8 precision and 0.8 recall before classifier events contribute to friction or trial verdicts.
+
 The weekly summary reports signal quality counts. A weekly run that gathers new evidence appends a `signal_quality` event with the ISO week and counts to `$XDG_STATE_HOME/kaizen/events.jsonl`. Dry runs and daily previews show the counts in their terminal output only.
 
 ## Change ledger

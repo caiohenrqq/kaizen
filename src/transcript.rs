@@ -1,5 +1,7 @@
+mod prompt;
 mod skeleton;
 
+pub(crate) use prompt::{PromptDedup, prompts};
 pub(crate) use skeleton::Skeleton;
 
 use crate::{date, local};

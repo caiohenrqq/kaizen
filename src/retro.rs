@@ -11,6 +11,8 @@ mod upstream;
 use crate::stats::SignalQuality;
 use crate::{check, check::RULES, date, git, install, ledger, local};
 use evidence::Evidence;
+pub(crate) use evidence::hash;
+pub(crate) use model::{enclosed_json, structured_claude};
 use operations::{Operations, Status};
 pub(crate) use operations::{PATH as OPERATIONS, hotfix as record_hotfix, record};
 use publish::{Checkout, Issue, git_at};
@@ -497,14 +499,14 @@ fn plan(
     let now =
         u64::try_from(date::since_epoch()?.as_millis()).map_err(|_| "retro timestamp overflow")?;
     let trials = rules::trials(cwd, base, &before.shared)?;
-    let since = since(cwd, base, today)?;
     let mut evidence = Evidence::collect(
         cwd,
         state,
         today,
-        since,
+        since(cwd, base, today)?,
         rules::earliest(&trials, now),
         &seen,
+        mode,
     )?;
     summary.trend(&evidence.trend);
     let program = fs::read_to_string(cwd.join(PROGRAM))

@@ -1,5 +1,6 @@
 mod baseline;
 mod checks;
+mod corrections;
 mod credentials;
 mod fixture;
 mod gate;
@@ -9,6 +10,7 @@ mod scenario;
 mod stream;
 
 pub(crate) use baseline::{baseline_names, run_baseline};
+pub(crate) use corrections::qualified_corrections;
 pub(crate) use gate::Gate;
 pub(crate) use history::{EvalRow, latest_baselines};
 use history::{History, Kind};
@@ -28,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "Usage: kaizen eval [<scenario>] [--base <ref>] [--runs <1-5>] [--json]\n       kaizen eval --baseline [--runs <1-5>] [--json]";
+const USAGE: &str = "Usage: kaizen eval [<scenario>] [--base <ref>] [--runs <1-5>] [--json]\n       kaizen eval --baseline [--runs <1-5>] [--json]\n       kaizen eval --corrections [--runs <1-5>] [--json]";
 
 #[derive(Default)]
 struct Options {
@@ -36,6 +38,7 @@ struct Options {
     base: Option<String>,
     json: bool,
     baseline: bool,
+    corrections: bool,
     runs: Option<usize>,
 }
 
@@ -112,12 +115,19 @@ fn parse(args: impl Iterator<Item = OsString>) -> Option<Options> {
                 );
             }
             "--baseline" if !options.baseline => options.baseline = true,
+            "--corrections" if !options.corrections => options.corrections = true,
             "--json" if !options.json => options.json = true,
             name if options.name.is_none() && valid_name(name) => options.name = Some(arg),
             _ => return None,
         }
     }
-    (!options.baseline || (options.name.is_none() && options.base.is_none())).then_some(options)
+    if (options.baseline || options.corrections)
+        && (options.name.is_some() || options.base.is_some())
+        || options.baseline && options.corrections
+    {
+        return None;
+    }
+    Some(options)
 }
 
 fn valid_name(name: &str) -> bool {
@@ -131,6 +141,9 @@ fn valid_name(name: &str) -> bool {
 
 fn run(options: &Options) -> Result<bool, String> {
     let checkout = env::current_dir().map_err(|error| format!("find eval checkout: {error}"))?;
+    if options.corrections {
+        return corrections::run(&checkout, options.runs.unwrap_or(1), options.json);
+    }
     if options.baseline {
         return baseline::standalone(&checkout, options.runs.unwrap_or(1), options.json);
     }

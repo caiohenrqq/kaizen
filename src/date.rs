@@ -29,9 +29,18 @@ pub(crate) fn parse_utc_time(stamp: &str) -> Option<u64> {
     let (minute, second) = time.split_once(':')?;
     let hour = u64::from(decimal(hour, 2)?);
     let minute = u64::from(decimal(minute, 2)?);
+    let (second, fraction) = second.split_once('.').unwrap_or((second, ""));
     let second = u64::from(decimal(second, 2)?);
+    if !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let millis = fraction
+        .bytes()
+        .chain(std::iter::repeat(b'0'))
+        .take(3)
+        .fold(0, |value, digit| value * 10 + u64::from(digit - b'0'));
     (day >= UNIX_DAY && hour < 24 && minute < 60 && second < 60)
-        .then(|| millis_at_day(day) + (hour * 3600 + minute * 60 + second) * 1000)
+        .then(|| millis_at_day(day) + (hour * 3600 + minute * 60 + second) * 1000 + millis)
 }
 
 pub(crate) fn parse_day(date: &str) -> Option<u64> {

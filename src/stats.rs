@@ -1,8 +1,8 @@
 mod github;
 
 use crate::{
-    check, date,
-    eval::{EvalRow, latest_baselines},
+    check, corrections, date,
+    eval::{EvalRow, latest_baselines, qualified_corrections},
     ledger, local,
 };
 use serde::Deserialize;
@@ -15,6 +15,7 @@ use std::path::Path;
 struct Counts {
     sessions: u32,
     corrections: u32,
+    classifier_corrections: u32,
     failure_loops: u32,
     compactions: u32,
     tokens: Option<local::Tokens>,
@@ -24,6 +25,7 @@ struct Counts {
 enum Signal {
     SessionStart,
     Correction,
+    ClassifierCorrection,
     FailureLoop,
     Compaction,
     Usage(local::Tokens),
@@ -34,6 +36,7 @@ impl Counts {
         match signal {
             Signal::SessionStart => self.sessions += 1,
             Signal::Correction => self.corrections += 1,
+            Signal::ClassifierCorrection => self.classifier_corrections += 1,
             Signal::FailureLoop => self.failure_loops += 1,
             Signal::Compaction => self.compactions += 1,
             Signal::Usage(tokens) => self.tokens.get_or_insert_default().add(tokens),
@@ -53,6 +56,9 @@ impl Counts {
                 "compactions": rate(self.compactions),
             },
         });
+        if self.classifier_corrections > 0 {
+            counts["classifier_corrections"] = json!(self.classifier_corrections);
+        }
         if let Some(tokens) = self.tokens {
             counts["tokens"] = json!(tokens);
         }
@@ -190,6 +196,7 @@ struct Report {
     today: u64,
     weeks: Vec<Week>,
     has_github: bool,
+    qualified_corrections: bool,
     has_ledger: bool,
     token_snapshots: BTreeMap<(String, String), local::Tokens>,
 }
@@ -211,6 +218,7 @@ impl Report {
                 })
                 .collect(),
             has_github: false,
+            qualified_corrections: false,
             has_ledger: false,
             token_snapshots: BTreeMap::new(),
         })
@@ -247,9 +255,9 @@ impl Report {
                     "by_repository": grouped(&week.by_repository),
                     "github": self.has_github.then(|| week.github.json()),
                     "votes": votes,
-                    // Hook corrections stay out until signal quality shows they are accurate.
                     "friction_per_10_sessions": ratio(10.0 * (
                         f64::from(week.local.failure_loops)
+                        + f64::from(if self.qualified_corrections { week.local.classifier_corrections } else { 0 })
                         + f64::from(week.github.ci_failed_prs) + f64::from(week.github.reverts)
                     ), week.local.sessions),
                 });
@@ -307,7 +315,8 @@ pub(crate) fn run(options: &Options) -> Result<(), String> {
         Path::new("."),
         &state,
         &repos,
-        |_, _| Ok(()),
+        &[],
+        |_, _, _| Ok(()),
     )?;
     if options.json {
         println!("{output}");
@@ -323,24 +332,39 @@ pub(crate) fn report(
     checkout: &Path,
     state: &Path,
     repos: &BTreeSet<(String, String)>,
-    mut observe: impl FnMut(&str, &Value) -> Result<(), String>,
+    pending: &[corrections::Correction],
+    mut observe: impl FnMut(&str, &Value, bool) -> Result<(), String>,
 ) -> Result<Value, String> {
     let mut report = Report::new(today, weeks)?;
-    local::read_lines(&state.join(local::EVENT_LOG), true, |line| {
-        let event: Value = serde_json::from_str(line)
-            .map_err(|error| format!("invalid event JSON ({:?})", error.classify()))?;
+    report.qualified_corrections = qualified_corrections(state)?;
+    let mut correction_ids = BTreeSet::new();
+    let mut count = |line: &str, event: &Value| {
+        if corrections::is_classifier(event)
+            && let Some(id) = event["prompt_id"].as_str()
+            && !correction_ids.insert(id.to_owned())
+        {
+            return Ok(());
+        }
         if event["signal"] == SignalQuality::SIGNAL {
             let name = event["week"]
                 .as_str()
                 .ok_or("missing signal quality week")?;
             if let Some(week) = report.weeks.iter_mut().find(|week| week.name == name) {
-                week.signal_quality = Some(SignalQuality::read(&event)?);
+                week.signal_quality = Some(SignalQuality::read(event)?);
             }
             return Ok(());
         }
-        count_event(&mut report, &event)?;
-        observe(line, &event)
+        count_event(&mut report, event)?;
+        observe(line, event, report.qualified_corrections)
+    };
+    local::read_lines(&state.join(local::EVENT_LOG), true, |line| {
+        let event: Value = serde_json::from_str(line)
+            .map_err(|error| format!("invalid event JSON ({:?})", error.classify()))?;
+        count(line, &event)
     })?;
+    for correction in pending.iter().filter(|correction| correction.new) {
+        count(&correction.event.to_string(), &correction.event)?;
+    }
     report.has_ledger = local::read_lines(&checkout.join(ledger::PATH), false, |line| {
         count_rule(&mut report, line)
     })?;
@@ -363,6 +387,7 @@ pub(crate) fn repos() -> Result<BTreeSet<(String, String)>, String> {
 fn count_event(report: &mut Report, event: &Value) -> Result<(), String> {
     let signal = match event["signal"].as_str().ok_or("missing event signal")? {
         "session_start" => Some(Signal::SessionStart),
+        "correction" if corrections::is_classifier(event) => Some(Signal::ClassifierCorrection),
         "correction" => Some(Signal::Correction),
         "failure_loop" => Some(Signal::FailureLoop),
         "compaction" => Some(Signal::Compaction),
