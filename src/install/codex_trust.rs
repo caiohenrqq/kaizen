@@ -1,5 +1,6 @@
 use super::hook_settings::Binding;
-use super::settings_file::{Scratch, SettingsFile, write_new};
+use super::settings_file::{SettingsFile, write_new};
+use crate::local::Scratch;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::env;
@@ -137,7 +138,8 @@ impl TrustFile {
 pub(super) fn probe(contents: &str, bindings: &[Binding]) -> Result<Option<Vec<String>>, String> {
     // Codex computes the normalized hash. Ask its inventory in an isolated home
     // before publishing settings, without starting a thread or running any hooks.
-    let scratch = Scratch::new(&env::temp_dir())?;
+    let temp = env::temp_dir();
+    let scratch = Scratch::new(&temp).map_err(|error| super::path_error(&temp, &error))?;
     let hooks_path = scratch.0.join("hooks.json");
     write_new(&hooks_path, contents)?;
     write_new(

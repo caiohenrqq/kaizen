@@ -1,10 +1,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::env;
-use std::fs::{DirBuilder, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(crate) const EVENT_LOG: &str = "events.jsonl";
 
@@ -112,4 +113,31 @@ fn local_dir(variable: &str, fallback: &str) -> Option<PathBuf> {
             let home = PathBuf::from(env::var_os("HOME")?);
             home.is_absolute().then(|| home.join(fallback))
         })
+}
+
+pub(crate) struct Scratch(pub PathBuf);
+
+impl Scratch {
+    pub fn new(parent: &Path) -> io::Result<Self> {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let parent = parent.canonicalize()?;
+        loop {
+            let path = parent.join(format!(
+                ".kaizen-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }

@@ -1,9 +1,9 @@
 use super::{check_parent, conflict, create_parent, missing_component, path_error};
-use std::fs::{self, DirBuilder, OpenOptions};
+use crate::local::Scratch;
+use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) struct SettingsFile {
     pub path: PathBuf,
@@ -45,7 +45,7 @@ impl SettingsFile {
             .path
             .parent()
             .ok_or("Settings file must have a parent directory.")?;
-        let scratch = Scratch::new(parent)?;
+        let scratch = Scratch::new(parent).map_err(|error| path_error(parent, &error))?;
         let temporary = scratch.0.join("replacement");
         let metadata = fs::metadata(&self.path);
         write_new(&temporary, contents)?;
@@ -91,33 +91,4 @@ pub(super) fn write_new(path: &Path, contents: &str) -> Result<(), String> {
         .open(path)
         .and_then(|mut file| file.write_all(contents.as_bytes()))
         .map_err(|error| path_error(path, &error))
-}
-
-pub(super) struct Scratch(pub PathBuf);
-
-impl Scratch {
-    pub fn new(parent: &Path) -> Result<Self, String> {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let parent = parent
-            .canonicalize()
-            .map_err(|error| path_error(parent, &error))?;
-        loop {
-            let path = parent.join(format!(
-                ".kaizen-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            match DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => return Ok(Self(path)),
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => (),
-                Err(error) => return Err(path_error(&path, &error)),
-            }
-        }
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
