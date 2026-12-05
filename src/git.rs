@@ -1,4 +1,4 @@
-use std::process::Command;
+use std::process::{Command, Output};
 
 pub(crate) fn run(args: &[&str]) -> Result<String, String> {
     output(Command::new("git").args(args), &format!("git {}", args[0]))
@@ -8,14 +8,50 @@ pub(crate) fn output(command: &mut Command, label: &str) -> Result<String, Strin
     let output = command
         .output()
         .map_err(|error| format!("{label}: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "{label} failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
+    ensure_success(command, label, &output)?;
     String::from_utf8(output.stdout).map_err(|error| format!("{label}: {error}"))
+}
+
+pub(crate) fn ensure_success(
+    command: &Command,
+    label: &str,
+    output: &Output,
+) -> Result<(), String> {
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut error = format!("{label} failed ({})", output.status);
+    let detail = if command.get_program() == "gh" {
+        without_gh_hints(&stderr)
+    } else {
+        stderr.into_owned()
+    };
+    if !detail.trim().is_empty() {
+        error.push_str(": ");
+        error.push_str(detail.trim());
+    }
+    Err(error)
+}
+
+fn without_gh_hints(stderr: &str) -> String {
+    let mut detail = String::new();
+    let mut lines = stderr.lines().peekable();
+    while let Some(line) = lines.next() {
+        if line.starts_with("hint:") {
+            // gh has no hint opt-out. Its event hint adds a command and indented bullets.
+            if lines
+                .next_if(|line| line.starts_with("    gh event listen "))
+                .is_some()
+            {
+                while lines.next_if(|line| line.starts_with("  - ")).is_some() {}
+            }
+        } else {
+            detail.push_str(line);
+            detail.push('\n');
+        }
+    }
+    detail
 }
 
 pub(crate) fn rules(revision: &str) -> Result<String, String> {
@@ -34,11 +70,7 @@ pub(crate) fn gh() -> Command {
     command
 }
 
-pub(crate) fn input(
-    command: &mut Command,
-    label: &str,
-    input: &[u8],
-) -> Result<std::process::Output, String> {
+pub(crate) fn input(command: &mut Command, label: &str, input: &[u8]) -> Result<Output, String> {
     use std::io::Write;
     use std::process::Stdio;
 
