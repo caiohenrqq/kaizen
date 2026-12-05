@@ -420,3 +420,55 @@ fn counts_only_new_usage_when_a_session_ends_again() {
     assert_eq!(report["weeks"][1]["local"]["tokens"]["input"], 100);
     assert_eq!(report["weeks"][1]["local"]["tokens"]["output"], 50);
 }
+
+#[test]
+fn reports_latest_baseline_batch_per_week() {
+    let fixture = Fixture::new();
+    let mut log = fs::File::create(fixture.root.join("state/kaizen/evals.jsonl")).unwrap();
+    for (week, scenario, runs, valid, passed, total, input, output, cost) in [
+        (1, "a", 1, 0, 0, 0, 10, 2, 0.25),
+        (0, "a", 1, 1, 0, 1, 150, 30, 0.50),
+        (0, "b", 1, 1, 0, 1, 110, 30, 0.50),
+        (0, "a", 3, 1, 1, 2, 50, 10, 0.25),
+        (0, "b", 1, 1, 2, 2, 15, 5, 0.25),
+    ] {
+        let line = json!({
+            "kind": "baseline", "arm": "candidate", "base_ref": null,
+            "date": fixture.date(week, "+%F"), "rules_commit": "0".repeat(40),
+            "scenario": scenario, "runs": runs, "valid": valid, "passed_items": passed,
+            "total_items": total, "input_tokens": input, "cached_input_tokens": 5,
+            "output_tokens": output, "cost_usd": cost, "seconds": 1.0,
+        });
+        writeln!(log, "{line}").unwrap();
+    }
+    for (week, kind, arm) in [(0, "compare", "candidate"), (2, "gate", "base")] {
+        let line = json!({
+            "kind": kind, "arm": arm, "base_ref": "main",
+            "date": fixture.date(week, "+%F"), "rules_commit": "0".repeat(40),
+            "scenario": "a", "runs": 1, "valid": 1, "passed_items": 0,
+            "total_items": 1, "input_tokens": 100, "cached_input_tokens": 0,
+            "output_tokens": 10, "cost_usd": 0.50, "seconds": 1.0,
+        });
+        writeln!(log, "{line}").unwrap();
+    }
+    let output = fixture.run(&["--weeks", "3", "--json"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let weeks = report["weeks"].as_array().unwrap();
+    assert!(weeks[0].get("baseline").is_none());
+    assert_eq!(
+        weeks[1]["baseline"],
+        json!({"pass_rate": null, "mean_tokens": 12.0, "mean_cost_usd": 0.25})
+    );
+    assert_eq!(
+        weeks[2]["baseline"],
+        json!({"pass_rate": 0.75, "mean_tokens": 20.0, "mean_cost_usd": 0.125})
+    );
+
+    let output = fixture.run(&["--weeks", "3"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(text.matches("Baseline ").count(), 2);
+    assert!(text.contains("Baseline - pass, 12.0 tokens and $0.2500 per run"));
+    assert!(text.contains("Baseline 75.0% pass, 20.0 tokens and $0.1250 per run"));
+}
