@@ -21,6 +21,7 @@ Write each rule as `- ID | status | YYYY-MM-DD | instruction`. Start section des
 - PREF-002 | active | 2027-03-04 | Apply market-standard defaults during grill sessions. Record delegated defaults. Summarize them at the end.
 - PREF-003 | active | 2027-03-04 | Pause grill sessions for substantive choices and legal, factual, or business decisions that need the owner.
 - PREF-004 | active | 2027-03-04 | Use medium Codex reasoning effort by default. Reserve high effort for concrete risks or an explicit quality request.
+- PREF-005 | trial | 2027-03-04 | Check owner claims against evidence too. Push back with evidence and act on the better option. Ask first when it could break something.
 
 ## Rules
 
