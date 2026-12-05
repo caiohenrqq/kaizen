@@ -69,6 +69,7 @@ pub(super) fn changes(cwd: &Path) -> Result<Vec<String>, String> {
             paths
                 .into_iter()
                 .zip(counts)
+                .filter(|&(_, count)| count > 0)
                 .map(|(path, count)| format!("{repo} {path} — changed upstream: {count} commits")),
         );
     }
