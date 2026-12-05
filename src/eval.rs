@@ -13,7 +13,7 @@ mod trial;
 pub(crate) use baseline::{baseline_names, run_baseline};
 pub(crate) use corrections::qualified_corrections;
 pub(crate) use gate::Gate;
-pub(crate) use history::{EvalRow, latest_baselines};
+pub(crate) use history::{EvalRow, benchmark_history};
 use history::{History, Kind};
 pub(crate) use trial::{ResultPair, TrialHistory, rule_hash};
 
@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "Usage: kaizen eval [<scenario>] [--base <ref>] [--runs <1-5>] [--json]\n       kaizen eval --baseline [--control none] [--runs <1-5>] [--json]\n       kaizen eval --corrections [--runs <1-5>] [--json]";
+const USAGE: &str = "Usage: kaizen eval [<scenario>] [--base <ref>] [--runs <1-5>] [--json]\n       kaizen eval --baseline [--control none | --scheduled] [--runs <1-5>] [--json]\n       kaizen eval --corrections [--runs <1-5>] [--json]";
 
 #[derive(Default)]
 struct Options {
@@ -47,6 +47,7 @@ struct Options {
 
 enum Control {
     NoKaizen,
+    Scheduled,
 }
 
 struct Report<'a> {
@@ -128,6 +129,9 @@ fn parse(args: impl Iterator<Item = OsString>) -> Option<Options> {
             }
             "--control" if options.control.is_none() && args.next()?.ok()? == "none" => {
                 options.control = Some(Control::NoKaizen);
+            }
+            "--scheduled" if options.control.is_none() => {
+                options.control = Some(Control::Scheduled);
             }
             "--baseline" if !options.baseline => options.baseline = true,
             "--corrections" if !options.corrections => options.corrections = true,

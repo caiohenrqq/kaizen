@@ -54,7 +54,7 @@ case "$2" in
         shift 3
         for unit do
             case "$unit" in
-                kaizen-retro.timer|kaizen-retro-daily.timer) ;;
+                kaizen-retro.timer|kaizen-retro-daily.timer|kaizen-baseline.timer) ;;
                 *) exit 2 ;;
             esac
             if [ "$action" = enable ]; then
@@ -514,7 +514,7 @@ fn refuses_to_replace_malformed_settings() {
 }
 
 #[test]
-fn plans_and_installs_both_retro_timers() {
+fn plans_and_installs_retro_and_baseline_timers() {
     let fixture = Fixture::new();
     let units = fixture.home.join(".config/systemd/user");
     let service = units.join("kaizen-retro.service");
@@ -526,6 +526,7 @@ fn plans_and_installs_both_retro_timers() {
     assert!(plan.contains("kaizen-retro.timer (Fri *-*-* 17:00:00, persistent)"));
     assert!(plan.contains("kaizen-retro-daily.service"));
     assert!(plan.contains("kaizen-retro-daily.timer (*-*-* 18:00:00, persistent)"));
+    assert!(plan.contains("kaizen-baseline.timer (Sat *-*-* 17:00:00 UTC, persistent)"));
     assert!(!units.exists());
     assert!(!fixture.home.join("systemctl.log").exists());
 
@@ -555,12 +556,22 @@ fn plans_and_installs_both_retro_timers() {
             .unwrap()
             .contains("OnCalendar=*-*-* 18:00:00\nPersistent=true\n")
     );
+    assert!(
+        fs::read_to_string(units.join("kaizen-baseline.service"))
+            .unwrap()
+            .contains("ExecStart=%h/.local/bin/kaizen eval --baseline --scheduled\n")
+    );
+    assert!(
+        fs::read_to_string(units.join("kaizen-baseline.timer"))
+            .unwrap()
+            .contains("OnCalendar=Sat *-*-* 17:00:00 UTC\nPersistent=true\n")
+    );
     assert!(success(fixture.install(&[])).contains("No changes"));
     let calls = fs::read_to_string(fixture.home.join("systemctl.log")).unwrap();
     assert_eq!(calls.matches("--user daemon-reload").count(), 1);
     assert_eq!(
         calls
-            .matches("--user enable --now kaizen-retro.timer kaizen-retro-daily.timer")
+            .matches("--user enable --now kaizen-retro.timer kaizen-retro-daily.timer kaizen-baseline.timer")
             .count(),
         1
     );
@@ -585,6 +596,8 @@ fn installs_timer_in_the_xdg_config_home() {
             "kaizen-retro.timer",
             "kaizen-retro-daily.service",
             "kaizen-retro-daily.timer",
+            "kaizen-baseline.service",
+            "kaizen-baseline.timer",
         ] {
             assert_eq!(units.join(unit).is_file(), args.is_empty());
         }

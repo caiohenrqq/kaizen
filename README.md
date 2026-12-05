@@ -25,10 +25,10 @@ Commands:
   check --core-unchanged <BASE>            Validate rules and compare Core with BASE
   eval [<scenario>] [--base <ref>] [--runs <1-5>] [--json] Compare agent behavior with a base ref
   eval --corrections [--runs <1-5>] [--json] Score the correction classifier
-  eval --baseline [--control none] [--runs <1-5>] [--json] Run the weekly benchmark
+  eval --baseline [--control none | --scheduled] [--runs <1-5>] [--json] Run the weekly benchmark
   hook <EVENT>                             Capture a local hook signal from stdin
   hotfix --rule <ID> --evidence <SUMMARY>  Submit a rule trial from this checkout
-  install [--plan]                         Set up shared rules, skills, hooks, and retro timers
+  install [--plan]                         Set up shared rules, skills, hooks, and timers
   record --pr <n> --signal <key>            Record a manual change for the retro to grade
   retro [--dry-run | --daily]               Review evidence and release weekly rule changes
   stats [--weeks N] [--json]               Count weekly friction from local events and GitHub
@@ -119,7 +119,7 @@ See the [stats reference](docs/stats.md) for setup, counting rules, and output f
 
 ### Retro
 
-`kaizen install` enables two persistent systemd user timers. The Friday timer publishes at 17:00 local time. The daily timer previews at 18:00 local time and skips Friday.
+`kaizen install` enables three persistent systemd user timers. The Friday timer publishes at 17:00 local time. The daily timer previews at 18:00 local time and skips Friday. The baseline timer runs Saturdays at 17:00 UTC and includes the no-kaizen control every four weeks.
 
 Run `kaizen retro --daily` from the checkout root for a local preview that skips eval scenarios. It keeps the seven newest summaries at `$XDG_STATE_HOME/kaizen/retro-daily-<date>.md` and sends a desktop notification only on failure. Run `kaizen retro --dry-run` to preview the weekly diff with the eval gate. See the [retro reference](docs/retro.md) for setup, outputs, and publishing.
 

@@ -14,7 +14,9 @@ Token usage appears in the week of the session end, retro model call, or eval ar
 
 The hook records session end even when usage is unavailable. It streams Claude transcripts and skips lines longer than 4 MiB. It reads the last 4 MiB of a Codex rollout. For Codex it looks in the current date and the session ID's creation date when the ID embeds one, including adjacent dates for timezone differences. The table shows a dash for groups without recorded usage. Kaizen's retro calls appear as `claude-retro`. Eval arm usage appears as `claude-eval` or `codex-eval`. Both count toward repository token totals.
 
-The Baseline row uses the last batch of `kind: "baseline"` rows in `evals.jsonl` in each UTC ISO week. It shows passed items divided by item attempts in valid runs, plus mean tokens and mean USD cost per scenario attempt. Total tokens add input and output and include cached input once. A batch stopped by the budget covers the scenarios it attempted. The pass rate is unavailable when every attempt was invalid. Weeks without a batch omit the text row. Compare and gate usage still appears in the eval harness groups. See [the weekly benchmark](evals.md#weekly-baseline).
+The Baseline row uses the candidate rows from the last `baseline` or `control` batch in `evals.jsonl` in each UTC ISO week. It shows passed items divided by item attempts in valid runs, plus mean tokens and mean USD cost per scenario attempt. Total tokens add input and output and include cached input once. A batch stopped by the budget covers the scenarios it attempted. The pass rate is unavailable when every attempt was invalid. Weeks without a batch omit the text row. Compare and gate usage still appears in the eval harness groups. See [the weekly benchmark](evals.md#weekly-baseline).
+
+The Control row shows the date and scenario pass counts for the latest no-kaizen comparison, even if it predates the selected weeks. A scenario passes when every run is valid and every item passes. The row identifies scenarios that had invalid runs in either arm. Input-token overhead is the percentage difference between kaizen input tokens and no-kaizen input tokens, relative to no-kaizen. It uses total input including cached input and is unavailable if any pair has invalid runs or missing input usage.
 
 For GitHub counts, sign in with `gh` and set `repos = ["owner/name", ...]` in your local `$XDG_CONFIG_HOME/kaizen/config.toml` (default `~/.config/kaizen/config.toml`). Keep the config outside the checkout. Without the file, stats prints a hint to stderr and reports local friction. An empty array also disables GitHub counts.
 
@@ -32,7 +34,7 @@ Use the event's UTC date (`YYYY-MM-DD`), a stable hash of the event, its verdict
 
 ## JSON schema version 4
 
-`--json` writes one object with integer `schema_version: 4` and an ordered `weeks` array. A weekly object has these fields.
+`--json` writes one object with integer `schema_version: 4` and an ordered `weeks` array. When a comparison exists, the top-level `control` object includes its UTC `date`, `kaizen` and `none` objects with integer `passed`, `scenarios`, and `invalid` counts, and a number or null for `input_token_overhead_percent`. A weekly object has these fields.
 
 | Field | Value |
 | --- | --- |

@@ -9,24 +9,31 @@ struct Schedule {
     name: &'static str,
     description: &'static str,
     calendar: &'static str,
-    args: &'static str,
+    command: &'static str,
 }
 
 const FRIDAY: Schedule = Schedule {
     name: "kaizen-retro.timer",
     description: "Kaizen Friday retro",
     calendar: "Fri *-*-* 17:00:00",
-    args: "",
+    command: "retro",
 };
 
 const DAILY: Schedule = Schedule {
     name: "kaizen-retro-daily.timer",
     description: "Kaizen daily retro",
     calendar: "*-*-* 18:00:00",
-    args: " --daily",
+    command: "retro --daily",
 };
 
-pub(super) struct Timers([Timer; 2]);
+const BASELINE: Schedule = Schedule {
+    name: "kaizen-baseline.timer",
+    description: "Kaizen weekly baseline",
+    calendar: "Sat *-*-* 17:00:00 UTC",
+    command: "eval --baseline --scheduled",
+};
+
+pub(super) struct Timers([Timer; 3]);
 
 impl Timers {
     pub(super) fn prepare(checkout: &Path) -> Result<Self, String> {
@@ -41,6 +48,7 @@ impl Timers {
         Ok(Self([
             Timer::prepare(&dir, &checkout, &FRIDAY)?,
             Timer::prepare(&dir, &checkout, &DAILY)?,
+            Timer::prepare(&dir, &checkout, &BASELINE)?,
         ]))
     }
 
@@ -79,10 +87,10 @@ impl Timer {
             name,
             description,
             calendar,
-            args,
+            command,
         } = *schedule;
         let service = format!(
-            "[Unit]\nDescription={description}\n\n[Service]\nType=oneshot\nWorkingDirectory={checkout}\nExecStart=%h/.local/bin/kaizen retro{args}\n"
+            "[Unit]\nDescription={description}\n\n[Service]\nType=oneshot\nWorkingDirectory={checkout}\nExecStart=%h/.local/bin/kaizen {command}\n"
         );
         let timer = format!(
             "[Unit]\nDescription=Run the {description}\n\n[Timer]\nOnCalendar={calendar}\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
