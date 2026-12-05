@@ -8,6 +8,7 @@ mod publish;
 mod rules;
 mod upstream;
 
+use crate::stats::SignalQuality;
 use crate::{check, check::RULES, date, git, install, ledger, local};
 use evidence::Evidence;
 use operations::{Operations, Status};
@@ -98,7 +99,7 @@ fn run_with_summary(mode: Mode) -> Result<(), String> {
         .as_deref()
         .map_or_else(|error| format!("Failed: {error}"), str::to_owned);
     let label = daily_day.as_deref().unwrap_or(&week);
-    let full = summary.render(label, &short, true);
+    let full = summary.render(label, &short, true, mode == Mode::Publish);
     let saved = if let Some(day) = &daily_day {
         let path = state.join(format!("{DAILY_PREFIX}{day}.md"));
         private_write(&path, &full).and_then(|()| prune_daily(&state))
@@ -106,7 +107,7 @@ fn run_with_summary(mode: Mode) -> Result<(), String> {
         save_summary(&state.join(format!("retro-{week}.md")), &full)
     };
     if mode != Mode::Publish {
-        print!("{}", summary.render(label, &short, false));
+        print!("{}", summary.render(label, &short, false, true));
     }
     if mode != Mode::Daily {
         notify(
@@ -423,6 +424,11 @@ fn execute(
     let cwd = &checkout.path;
     let mut plan = plan(checkout, state, today, week, before, summary, mode)?;
     summary.upstream = upstream::changes(cwd)?;
+    if mode == Mode::Publish
+        && let Some(quality) = summary.signal_quality
+    {
+        quality.record(state, week)?;
+    }
     let issues = std::mem::take(&mut plan.issues);
     let private_ledger = (mode == Mode::Publish && plan.private_before != plan.private_ledger)
         .then(|| std::mem::take(&mut plan.private_ledger));
@@ -507,7 +513,8 @@ fn plan(
     let mut public_ledger = public_before.clone();
     let mut private_ledger = private_before.clone();
     let classified = classify(cwd, librarian, &rules, &evidence)?;
-    let mined = mining::mine(cwd, state, mining_program, &rules, &mut evidence, &seen)?;
+    let (mined, quality) = mining::mine(cwd, state, mining_program, &rules, &mut evidence, &seen)?;
+    summary.signal_quality = Some(evidence.add_signal_quality(quality)?);
     summary.mined(&mined, today, &mut public_ledger)?;
     record_classifications(
         &classified,
@@ -918,6 +925,7 @@ fn since(cwd: &Path, base: &str, today: u64) -> Result<u64, String> {
 
 #[derive(Default)]
 struct Summary {
+    signal_quality: Option<SignalQuality>,
     public: Vec<String>,
     local: Vec<String>,
     projects: BTreeMap<String, Vec<String>>,
@@ -1053,8 +1061,17 @@ impl Summary {
         highlights.join("\n")
     }
 
-    fn render(&self, week: &str, status: &str, include_model_notes: bool) -> String {
+    fn render(
+        &self,
+        week: &str,
+        status: &str,
+        include_model_notes: bool,
+        show_quality: bool,
+    ) -> String {
         let mut full = vec![format!("# Kaizen retro {week}"), status.into()];
+        if show_quality && let Some(quality) = self.signal_quality {
+            full.push(quality.line());
+        }
         full.extend(self.public.iter().cloned());
         full.extend(self.local.iter().cloned());
         if include_model_notes {

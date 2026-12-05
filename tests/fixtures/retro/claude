@@ -24,9 +24,15 @@ case "$model" in
             fi
             printf '%s\n' "$skeletons" > "$FIXTURE_ROOT/miner-input.json"
             printf '%s\n' "$skeletons" |
-                jq '
+                jq --arg mode "$RETRO_CASE" '
                     {items: map(
-                        if (.session | startswith("claude-")) then
+                        if $mode == "signal-quality" then
+                            if (.session | endswith("memory")) then
+                                [{session, kind: "mistake", lines: [1, 1], summary: "Apply the stored helper rule.", memory_miss: true}]
+                            else
+                                [{session, kind: "correction", lines: [1, 1], summary: "Prefer the reusable test helper."}]
+                            end
+                        elif (.session | startswith("claude-")) then
                             [{session, kind: "correction", lines: [1, 8], summary: "Prefer the reusable test helper.", rule_id: "CODE-002", path: "rules/AGENTS.md"},
                              {session, kind: "mistake", lines: [1, 2], summary: "This cause was deleted.", path: "rules/deleted.rs"},
                              {session, kind: "effort", lines: [1, 1], summary: ("Keep " + $ENV.FIXTURE_SECRET + ".")},
@@ -37,7 +43,7 @@ case "$model" in
                             [{session, kind: "effort", lines: [1, 4], summary: "Reuse established validation fixtures.", rule_id: "CODE-002"},
                              {session, kind: "mistake", lines: [2, 3], summary: "Check command failures before retrying."}]
                         end
-                    ) | add}
+                    ) | add | map({memory_miss: false} + .)}
                     | {is_error: false, subtype: "success", structured_output: ., session_id: "sample-retro-miner",
                        usage: {input_tokens: 13, output_tokens: 5}}
                 '

@@ -203,6 +203,15 @@ impl Fixture {
         writeln!(log, "{record}").unwrap();
     }
 
+    fn signal_quality_events(&self) -> Vec<serde_json::Value> {
+        fs::read_to_string(self.state.join("events.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|event| event["signal"] == "signal_quality")
+            .collect()
+    }
+
     fn tagged(&self, age: u64, offset: u64, signal: &str, verdict: &str, rule: &str) -> String {
         self.log_event(age, offset, signal, "sample");
         let log = fs::read_to_string(self.state.join("events.jsonl")).unwrap();
@@ -1342,6 +1351,156 @@ fn mining_codex(f: &Fixture, session: &str) -> PathBuf {
         writeln!(rollout, "{entry}").unwrap();
     }
     codex_home
+}
+
+#[test]
+fn reports_weekly_signal_quality_and_keeps_preview_counts_ephemeral() {
+    let f = Fixture::new();
+    let projects = f.root.join("home/.claude/projects/example");
+    fs::create_dir_all(&projects).unwrap();
+    let now = unix_time_ms();
+    for (session, signals) in [
+        ("hook-only", &["session_start", "correction"][..]),
+        ("mined-only", &["session_start", "session_end"]),
+        ("overlap", &["session_start", "correction", "session_end"]),
+        ("memory", &["session_start", "session_end"]),
+    ] {
+        for signal in signals {
+            f.log(&json!({"timestamp":now, "signal":signal, "harness":"claude", "session_id":session}));
+        }
+        fs::write(
+            projects.join(format!("{session}.jsonl")),
+            "{\"type\":\"user\",\"message\":{\"content\":\"The project rules already say to reuse the helper.\"}}\n",
+        ).unwrap();
+    }
+    for (timestamp, harness, delegated) in [
+        (now, "claude", true),
+        (now - 7 * 86_400_000, "claude", false),
+        (now, "codex", false),
+    ] {
+        f.log(
+            &json!({"timestamp":timestamp, "signal":"correction", "harness":harness,
+                      "session_id":"mined-only", "delegated":delegated}),
+        );
+    }
+    let signals = [
+        "hook_corrections_per_10",
+        "mined_corrections_per_10",
+        "memory_misses_per_10",
+    ];
+    for (index, signal) in signals.iter().enumerate() {
+        success(
+            f.cmd(env!("CARGO_BIN_EXE_kaizen"))
+                .current_dir(&f.repo)
+                .env("XDG_CONFIG_HOME", "")
+                .args(["record", "--baseline", "10", "--signal", signal, "--pr"])
+                .arg((index + 1).to_string())
+                .output()
+                .unwrap(),
+        );
+    }
+    let operations = fs::read_to_string(f.repo.join(OPERATIONS)).unwrap();
+    f.write(OPERATIONS, &operations.replace(&days_ago(0), &days_ago(7)));
+    f.commit("Record signal quality targets", &days_ago(7));
+    let retro = |args: &[&str]| {
+        success(
+            f.retro_command("signal-quality", args)
+                .env("XDG_CONFIG_HOME", "")
+                .output()
+                .unwrap(),
+        )
+    };
+    let stats = |args: &[&str]| {
+        success(
+            f.cmd(env!("CARGO_BIN_EXE_kaizen"))
+                .current_dir(&f.repo)
+                .env("XDG_CONFIG_HOME", "")
+                .args(["stats", "--weeks", "2"])
+                .args(args)
+                .output()
+                .unwrap(),
+        )
+    };
+    let report = || serde_json::from_str::<serde_json::Value>(&stats(&["--json"])).unwrap();
+    let label = "Signal quality (hook corrections / mined corrections / overlap / memory misses)";
+    let row = format!("{label}  3 / 2 / 1 / 1");
+    assert!(retro(&["--dry-run"]).contains(&row));
+    assert!(!f.summary().1.contains(label));
+    assert!(success(f.daily("signal-quality", "2027-03-01")).contains(&row));
+    let daily = f.state.join("retro-daily-2027-03-01.md");
+    assert!(!fs::read_to_string(daily).unwrap().contains(label));
+    assert!(report()["weeks"][1].get("signal_quality").is_none());
+    assert_eq!(f.signal_quality_events(), [] as [serde_json::Value; 0]);
+
+    retro(&[]);
+    let operations = f.remote(&["show", &format!("main:{OPERATIONS}")]);
+    for (signal, result) in signals.into_iter().zip(["7.5", "5", "2.5"]) {
+        assert!(operations.contains(&format!("\t{signal}\tmet\tmanual\t10\t{result}")));
+    }
+    retro(&[]);
+    assert!(retro(&["--dry-run"]).contains("Already published"));
+    let report = report();
+    assert!(report["weeks"][0].get("signal_quality").is_none());
+    assert_eq!(
+        report["weeks"][1]["signal_quality"],
+        json!({
+            "hook_corrections": 3, "mined_corrections": 2, "overlap": 1, "memory_misses": 1,
+            "hook_corrections_per_10": 7.5, "mined_corrections_per_10": 5.0, "memory_misses_per_10": 2.5,
+        })
+    );
+    assert_eq!(stats(&[]).matches(&row).count(), 1);
+    let weekly = f.state.join(format!(
+        "retro-{}.md",
+        report["weeks"][1]["week"].as_str().unwrap()
+    ));
+    assert_eq!(fs::read_to_string(weekly).unwrap().matches(&row).count(), 1);
+}
+
+#[test]
+fn a_fresh_retro_supersedes_an_earlier_event_for_the_same_week() {
+    let f = Fixture::new();
+    let run = || {
+        success(
+            f.retro_command("signal-quality", &[])
+                .env("XDG_CONFIG_HOME", "")
+                .output()
+                .unwrap(),
+        )
+    };
+    f.log_event(0, 0, "correction", "project-marker");
+    run();
+    f.log_event(0, 1, "session_start", "sample");
+    f.log_event(0, 2, "correction", "sample");
+    run();
+    run();
+    let events = f.signal_quality_events();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["hook_corrections"], 1);
+    let week = events[0]["week"].as_str().unwrap();
+    assert_eq!(
+        events[1],
+        json!({
+            "signal": "signal_quality", "week": week,
+            "hook_corrections": 2, "mined_corrections": 0, "overlap": 0, "memory_misses": 0,
+        })
+    );
+
+    fs::write(f.state.join(format!("retro-{week}.md")), "Signal quality (hook corrections / mined corrections / overlap / memory misses)  99 / 99 / 99 / 99\n").unwrap();
+    let output = success(
+        f.cmd(env!("CARGO_BIN_EXE_kaizen"))
+            .current_dir(&f.repo)
+            .env("XDG_CONFIG_HOME", "")
+            .args(["stats", "--weeks", "1", "--json"])
+            .output()
+            .unwrap(),
+    );
+    let report: serde_json::Value = serde_json::from_str(&output).unwrap();
+    let current = &report["weeks"][0];
+    assert_eq!(current["week"], week);
+    assert_eq!(current["signal_quality"]["hook_corrections"], 2);
+    assert_eq!(current["local"]["sessions"], 1);
+    assert_eq!(current["local"]["corrections"], 2);
+    assert_eq!(current["friction_per_10_sessions"], 20.0);
 }
 
 #[test]

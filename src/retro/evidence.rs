@@ -1,5 +1,8 @@
 use super::{command, model};
-use crate::{date, git, hook, ledger, local, scrub, stats};
+use crate::{
+    date, git, hook, ledger, local, scrub,
+    stats::{self, SignalQuality},
+};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -27,6 +30,8 @@ pub(super) struct Evidence {
     pub trend: Value,
     pub sessions: Vec<(u64, String)>,
     pub transcripts: BTreeMap<String, Session>,
+    pub correction_sessions: BTreeSet<String>,
+    pub week_start: u64,
     pub friction: BTreeMap<String, u64>,
     pub votes: Vec<(u64, String, i64)>,
     private: BTreeSet<String>,
@@ -46,6 +51,7 @@ impl Evidence {
     ) -> Result<Self, String> {
         let repos = stats::repos()?;
         let mut evidence = Self::new(cwd, &repos)?;
+        evidence.week_start = date::monday(today);
         evidence.trend = stats::report(today, 4, cwd, state, &repos, |line, event| {
             evidence.observe(cwd, since..=today, earliest, seen, line, event)
         })?;
@@ -61,6 +67,8 @@ impl Evidence {
             trend: Value::Null,
             sessions: Vec::new(),
             transcripts: BTreeMap::new(),
+            correction_sessions: BTreeSet::new(),
+            week_start: 0,
             friction: BTreeMap::new(),
             votes: Vec::new(),
             private: BTreeSet::new(),
@@ -81,6 +89,25 @@ impl Evidence {
             Ok(())
         })?;
         Ok(evidence)
+    }
+
+    pub fn add_signal_quality(
+        &mut self,
+        mut quality: SignalQuality,
+    ) -> Result<SignalQuality, String> {
+        let current = self.trend["weeks"]
+            .as_array_mut()
+            .and_then(|weeks| weeks.last_mut())
+            .ok_or("missing current week in retro stats")?;
+        let count = |key: &str| {
+            current["local"][key]
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or_else(|| format!("invalid {key} count in retro stats"))
+        };
+        quality.hook_corrections = count("corrections")?;
+        current["signal_quality"] = quality.json(count("sessions")?);
+        Ok(quality)
     }
 
     fn protect_event(&mut self, event: &Value) {
@@ -126,6 +153,16 @@ impl Evidence {
         let day = date::day_from_millis(timestamp);
         let project = event["repo"].as_str();
         let session = event["session_id"].as_str();
+        let current_week = (self.week_start..=*days.end()).contains(&day);
+        if current_week
+            && signal == "correction"
+            && event["delegated"] != true
+            && event["retro"] != true
+            && event["eval"] != true
+            && let Some((harness, id)) = event["harness"].as_str().zip(session)
+        {
+            self.correction_sessions.insert(format!("{harness}-{id}"));
+        }
         if signal == "session_start" && timestamp >= earliest && event["delegated"] != true {
             let harness = event["harness"].as_str().ok_or("missing session harness")?;
             // Older stats inputs may have a session start without an ID.
@@ -133,7 +170,7 @@ impl Evidence {
                 .push((timestamp, format!("{harness}:{}", session.unwrap_or(line))));
         }
         let candidate = days.contains(&day);
-        if candidate
+        if (candidate || current_week)
             && signal == "session_end"
             && event["delegated"] != true
             && let Some(id) = session.filter(|id| hook::valid_session_id(id))
