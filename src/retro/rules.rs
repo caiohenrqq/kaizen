@@ -264,6 +264,49 @@ impl Rules {
     }
 }
 
+pub(super) fn reject_reused_ids(
+    cwd: &Path,
+    base: &str,
+    proposals: &[Proposal],
+) -> Result<(), String> {
+    let added: BTreeSet<_> = proposals
+        .iter()
+        .filter(|entry| entry.op == Kind::Add)
+        .map(|entry| entry.id.as_str())
+        .collect();
+    if added.is_empty() {
+        return Ok(());
+    }
+    let diff = super::git_at(
+        cwd,
+        &[
+            "log",
+            "--first-parent",
+            "--format=",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "-p",
+            "-U0",
+            base,
+            "--",
+            RULES,
+            PROBATION,
+        ],
+    )?;
+    for id in diff
+        .lines()
+        .filter_map(|line| line.strip_prefix(['+', '-']).and_then(rule_id))
+    {
+        if added.contains(id) {
+            return Err(format!(
+                "{id} already appears in rule history. Use an unused ID."
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) struct Trial {
     id: String,
     changed: u64,

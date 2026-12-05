@@ -299,6 +299,7 @@ fn plan(
     let lesson_hashes = lessons.iter().map(|entry| entry.hash.as_str()).collect();
     let (edited, renewed) =
         rules.edit(&proposals, &lesson_hashes, &evidence, &due, &judges, today)?;
+    rules::reject_reused_ids(cwd, base, &proposals)?;
     summary.rules(edited, &renewed, &owner, &judges);
     let has_other_work = public_ledger != public_before
         || rules.shared != before.shared
