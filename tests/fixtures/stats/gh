@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+[ "$1" = api ] && [ "$2" = graphql ] && [ "$GH_PROMPT_DISABLED" = 1 ]
+case "$*" in
+  *cursor=commit-next*)
+    printf '%s\n' '{"data":{"node":{"commits":{"pageInfo":{"hasNextPage":false},"nodes":[{"commit":{"messageHeadline":"fixup! feat: add sample"}}]}}}}'
+    echo commits >> calls
+    ;;
+  *cursor=suite-next*)
+    printf '%s\n' '{"data":{"node":{"checkSuites":{"pageInfo":{"hasNextPage":false},"nodes":[{"conclusion":"TIMED_OUT"}]}}}}'
+    echo suites >> calls
+    ;;
+  *prCursor=pr-next*historyCursor=history-next*)
+    cat github-next.json
+    echo next >> calls
+    ;;
+  *owner=sample-owner*name=sample-repo*since=*prs=true*history=true*)
+    cat github.json
+    echo initial >> calls
+    ;;
+  *) exit 1 ;;
+esac

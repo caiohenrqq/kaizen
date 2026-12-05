@@ -1,0 +1,7 @@
+{"timestamp":1609113600000,"harness":"claude","signal":"session_start","repo":"sample-repo"}
+{"timestamp":1609113601000,"harness":"codex","signal":"session_start","repo":null}
+{"timestamp":1609113602000,"harness":"claude","signal":"correction","repo":"sample-repo"}
+{"timestamp":1609113603000,"harness":"claude","signal":"failure_loop","repo":"sample-repo"}
+{"timestamp":1609113604000,"harness":"codex","signal":"compaction","repo":null}
+{"timestamp":1609113605000,"harness":"codex","signal":"session_end","repo":null}
+{"timestamp":1610323200000,"harness":"claude","signal":"correction","repo":"sample-repo"}

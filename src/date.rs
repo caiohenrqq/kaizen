@@ -13,6 +13,10 @@ pub(crate) fn today() -> Result<u64, String> {
     Ok(UNIX_DAY + since_epoch()?.as_secs() / SECONDS_PER_DAY)
 }
 
+pub(crate) fn day_from_millis(timestamp: u64) -> u64 {
+    UNIX_DAY + timestamp / (SECONDS_PER_DAY * 1000)
+}
+
 pub(crate) fn parse_day(date: &str) -> Option<u64> {
     let (year, rest) = date.split_once('-')?;
     let (month, day) = rest.split_once('-')?;
@@ -54,4 +58,64 @@ fn month_lengths(year: u64) -> [u64; 12] {
         30,
         31,
     ]
+}
+
+pub(crate) fn monday(day: u64) -> u64 {
+    // The ordinal starts on Monday, 0001-01-01.
+    day - day % 7
+}
+
+pub(crate) fn iso_week(day: u64) -> String {
+    // The Thursday determines the ISO week-year.
+    let monday = monday(day);
+    let year = year_of(monday + 3);
+    let week = (monday + 3 - days_before_year(year)) / 7 + 1;
+    format!("{year:04}-W{week:02}")
+}
+
+pub(crate) fn iso_date(day: u64) -> String {
+    let year = year_of(day);
+    let mut offset = day - days_before_year(year);
+    let mut month = 1;
+    for length in month_lengths(year) {
+        if offset < length {
+            break;
+        }
+        offset -= length;
+        month += 1;
+    }
+    format!("{year:04}-{month:02}-{:02}", offset + 1)
+}
+
+fn year_of(day: u64) -> u64 {
+    // A Gregorian 400-year cycle has exactly 146,097 days.
+    let mut year = 1 + day / 146_097 * 400 + day % 146_097 / 366;
+    while day >= days_before_year(year + 1) {
+        year += 1;
+    }
+    year
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{day_from_millis, iso_date, iso_week, monday, parse_day};
+
+    #[test]
+    fn iso_weeks_follow_the_thursday_across_year_boundaries() {
+        for (date, week, start) in [
+            ("2018-12-31", "2019-W01", "2018-12-31"),
+            ("2020-12-28", "2020-W53", "2020-12-28"),
+            ("2021-01-03", "2020-W53", "2020-12-28"),
+            ("2021-01-04", "2021-W01", "2021-01-04"),
+            ("2022-01-01", "2021-W52", "2021-12-27"),
+            ("2000-02-29", "2000-W09", "2000-02-28"),
+            ("1970-01-01", "1970-W01", "1969-12-29"),
+        ] {
+            let day = parse_day(date).unwrap();
+            assert_eq!(iso_week(day), week);
+            assert_eq!(iso_date(monday(day)), start);
+            assert_eq!(iso_date(day), date);
+        }
+        assert_eq!(day_from_millis(0), parse_day("1970-01-01").unwrap());
+    }
 }

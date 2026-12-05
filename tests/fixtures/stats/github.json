@@ -1,0 +1,73 @@
+{
+  "data": {
+    "repository": {
+      "pullRequests": {
+        "pageInfo": {"hasNextPage": true, "endCursor": "pr-next"},
+        "nodes": [
+          {
+            "id": "merged",
+            "updatedAt": "@CURRENT@",
+            "mergedAt": "@TWO_WEEKS_AGO@",
+            "closedAt": "@TWO_WEEKS_AGO@",
+            "commits": {
+              "pageInfo": {"hasNextPage": true, "endCursor": "commit-next"},
+              "nodes": [
+                {"commit": {
+                  "id": "first-commit",
+                  "messageHeadline": "feat: add sample",
+                  "status": {"state": "SUCCESS"},
+                  "checkSuites": {
+                    "pageInfo": {"hasNextPage": false},
+                    "nodes": [
+                      {
+                        "conclusion": "SUCCESS",
+                        "checkRuns": {"nodes": [{"conclusion": "FAILURE"}]}
+                      }
+                    ]
+                  }
+                }},
+                {"commit": {
+                  "id": "head-commit",
+                  "messageHeadline": "fix(cli)!: repair sample",
+                  "status": {"state": "SUCCESS"},
+                  "checkSuites": null
+                }}
+              ]
+            }
+          },
+          {
+            "id": "unmerged",
+            "updatedAt": "@CURRENT@",
+            "mergedAt": null,
+            "closedAt": "@CURRENT@",
+            "commits": {
+              "pageInfo": {"hasNextPage": false},
+              "nodes": [
+                {"commit": {
+                  "id": "closed-head",
+                  "messageHeadline": "fix: another sample",
+                  "status": null,
+                  "checkSuites": {
+                    "pageInfo": {"hasNextPage": true, "endCursor": "suite-next"},
+                    "nodes": [{"conclusion": "SUCCESS", "checkRuns": {"nodes": []}}]
+                  }
+                }}
+              ]
+            }
+          }
+        ]
+      },
+      "defaultBranchRef": {
+        "target": {
+          "history": {
+            "pageInfo": {"hasNextPage": true, "endCursor": "history-next"},
+            "nodes": [
+              {"committedDate": "@CURRENT@", "messageHeadline": "Revert \"add sample\""},
+              {"committedDate": "@CURRENT@", "messageHeadline": "feat: keep example"}
+            ]
+          }
+        }
+      }
+    }
+  }
+}
