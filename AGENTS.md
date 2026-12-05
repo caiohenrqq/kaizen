@@ -9,6 +9,16 @@ This repository is public.
 - Share evidence only as counts and redacted one-line summaries.
 - Send project-specific lessons to their own project.
 
+## Evidence first
+
+Kaizen improves agent work from evidence, not ideas.
+
+1. **Measure.** Before changing a rule, skill or the tool, record how the work goes today with a number from `kaizen stats`, an eval or the event log. If nothing measures it, add the measurement first.
+2. **Change one thing.** Name the number it should move.
+3. **Verify.** Compare the same number after the change. Keep the change if it improved, and revert it if it didn't.
+
+Keep evidence collection safe, fast and in one place. Store it under `$XDG_STATE_HOME/kaizen` or in this repository's ledgers. Before adding a new evidence source, check that no existing one already holds the fact.
+
 ## Code
 
 - Keep each fact in one place. Read shared rules, lists and types from their source.
