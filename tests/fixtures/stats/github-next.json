@@ -6,6 +6,7 @@
         "nodes": [
           {
             "id": "force-pushed",
+            "title": "feat: add sample",
             "updatedAt": "@CURRENT@",
             "mergedAt": "@CURRENT@",
             "closedAt": "@CURRENT@",

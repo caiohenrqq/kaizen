@@ -15,7 +15,7 @@ query($owner: String!, $name: String!, $since: GitTimestamp!, $prs: Boolean!,
         orderBy: {field: UPDATED_AT, direction: DESC}) @include(if: $prs) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        id updatedAt mergedAt closedAt
+        id title updatedAt mergedAt closedAt
         commits(first: 25) {
           pageInfo { hasNextPage endCursor }
           nodes { commit { messageHeadline ...Checks } }
@@ -243,7 +243,7 @@ fn count_prs(
 
 fn count_pr(week: &mut Week, pr: &Value, merged: bool) -> Result<(), String> {
     let mut failed = false;
-    let mut fixes = 0;
+    let mut fixes = 0_u32;
     let mut extra;
     let mut commits = &pr["commits"];
     loop {
@@ -270,7 +270,8 @@ fn count_pr(week: &mut Week, pr: &Value, merged: bool) -> Result<(), String> {
     week.github.ci_failed_prs += u32::from(failed || failed_before_force_push(pr)?);
     if merged {
         week.github.merged_prs += 1;
-        week.github.fixup_commits += fixes;
+        let original_fix = u32::from(conventional_type(field(pr, "title")?, "fix"));
+        week.github.fixup_commits += fixes.saturating_sub(original_fix);
     } else {
         week.github.closed_unmerged_prs += 1;
     }
@@ -420,4 +421,44 @@ fn day(object: &Value, key: &str) -> Result<u64, String> {
         .split_once('T')
         .and_then(|(day, _)| date::parse_day(day))
         .ok_or_else(|| format!("invalid GitHub {key} timestamp"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Week, count_pr};
+    use serde_json::{Value, json};
+
+    fn fix_pr_rework(subjects: &[&str]) -> u32 {
+        let commits: Vec<_> = subjects
+            .iter()
+            .map(|subject| json!({"commit": {"messageHeadline": subject, "checkSuites": null}}))
+            .collect();
+        let page = |nodes: Vec<Value>| json!({"pageInfo": {"hasNextPage": false}, "nodes": nodes});
+        let pr = json!({
+            "title": "fix(cli)!: repair sample",
+            "commits": page(commits),
+            "timelineItems": page(vec![]),
+        });
+        let mut week = Week::default();
+        count_pr(&mut week, &pr, true).unwrap();
+        week.github.fixup_commits
+    }
+
+    #[test]
+    fn fix_pr_with_one_fix_commit_has_no_rework() {
+        assert_eq!(fix_pr_rework(&["fix: repair sample"]), 0);
+    }
+
+    #[test]
+    fn fix_pr_with_fixup_counts_one_rework_round() {
+        assert_eq!(
+            fix_pr_rework(&["fix: repair sample", "fixup! fix: repair sample"]),
+            1
+        );
+    }
+
+    #[test]
+    fn fix_pr_rework_has_a_zero_floor() {
+        assert_eq!(fix_pr_rework(&["repair sample"]), 0);
+    }
 }
