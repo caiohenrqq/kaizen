@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -30,6 +30,15 @@ impl Fixture {
         let home = root.join("home");
         let repo = root.join("checkout");
         fs::create_dir(&home).unwrap();
+        let bin = root.join("bin");
+        fs::create_dir(&bin).unwrap();
+        for program in ["git", "env"] {
+            let source = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                .map(|dir| dir.join(program))
+                .find(|path| path.is_file())
+                .unwrap();
+            symlink(source, bin.join(program)).unwrap();
+        }
         fs::create_dir_all(repo.join("rules")).unwrap();
         fs::write(repo.join("rules/AGENTS.md"), "Shared rules\n").unwrap();
         Self { root, home, repo }
@@ -39,6 +48,8 @@ impl Fixture {
         let mut command = Command::new(program);
         command
             .env("HOME", &self.home)
+            .env("XDG_DATA_HOME", self.home.join(".local/share"))
+            .env("TMPDIR", &self.root)
             .env("CODEX_HOME", self.root.join("account"))
             .env("GIT_CONFIG_GLOBAL", self.root.join("gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -48,7 +59,11 @@ impl Fixture {
 
     fn installer(&self, options: &[&str]) -> Command {
         let mut command = self.command(env!("CARGO_BIN_EXE_kaizen"));
-        command.arg("install").args(options).current_dir(&self.repo);
+        command
+            .arg("install")
+            .args(options)
+            .current_dir(&self.repo)
+            .env("PATH", self.root.join("bin"));
         command
     }
 
@@ -335,4 +350,138 @@ fn rejects_paths_outside_the_pin_before_writing() {
         );
     }
     assert!(fs::read_dir(&fixture.home).unwrap().next().is_none());
+}
+
+const EVENTS: [(&str, &str); 4] = [
+    ("SessionStart", "session_start:1:0"),
+    ("UserPromptSubmit", "user_prompt_submit:0:0"),
+    ("PreCompact", "pre_compact:0:0"),
+    ("SessionEnd", "session_end:0:0"),
+];
+
+fn fake_codex(fixture: &Fixture, hook_exe: &Path, fake_hash: &str) {
+    let bin = fixture.root.join("bin/codex");
+    let items: Vec<_> = EVENTS
+        .iter()
+        .map(|(event, key)| {
+            serde_json::json!({
+                "key": format!("PROBE/hooks.json:{key}"),
+                "sourcePath": "PROBE/hooks.json",
+                "handlerType": "command",
+                "command": format!("'{}' hook codex:{event}", hook_exe.display()),
+                "currentHash": fake_hash,
+            })
+        })
+        .collect();
+    let response = serde_json::json!({"id":2, "result":{"data":[{"hooks":items}]}});
+    let shell_json = response
+        .to_string()
+        .replace('\'', "'\\''")
+        .replace("PROBE", "'\"$CODEX_HOME\"'");
+    fs::write(&bin, format!("#!/bin/sh\n[ \"$1\" = app-server ] || exit 2\nread -r first\nread -r ready\nread -r request\ncase \"$request\" in *hooks/list*) ;; *) exit 3 ;; esac\nprintf '%s\\n' '{shell_json}'\n")).unwrap();
+    fs::set_permissions(bin, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn merges_existing_hooks_and_trust_without_reformatting_or_duplicating() {
+    let fixture = Fixture::new();
+    let claude = fixture.home.join(".claude/settings.json");
+    let codex = fixture.home.join(".codex/hooks.json");
+    let config = fixture.home.join(".codex/config.toml");
+    let mut directories = vec![fixture.home.join(".codex")];
+    for name in ["sample-a", "sample-b"] {
+        let account = fixture
+            .home
+            .join(".local/share/codex-cli-accounts")
+            .join(name);
+        fs::create_dir_all(&account).unwrap();
+        symlink(&codex, account.join("hooks.json")).unwrap();
+        symlink(&config, account.join("config.toml")).unwrap();
+        directories.push(account);
+    }
+    let foreign = r#"{ "hooks" : [{"type":"command","command":"printf sample"}] }"#;
+    let claude_original = format!(
+        "{{\n\t\"z\" : [1,  2],\n\t\"hooks\" : {{\"SessionStart\" : [{foreign}]}},\n\t\"a\":true\n}}\n"
+    );
+    let codex_original = format!(
+        "{{\n    \"hooks\": {{\n        \"SessionStart\": [\n            {foreign}\n        ]\n    }}\n}}\n"
+    );
+    let config_original = "# Settings\n[hooks.state]\n\"sample:session_start:0:0\" = { enabled = false } # Keep this\n";
+    fs::create_dir_all(claude.parent().unwrap()).unwrap();
+    fs::create_dir_all(codex.parent().unwrap()).unwrap();
+    fs::write(&claude, &claude_original).unwrap();
+    fs::write(&codex, &codex_original).unwrap();
+    fs::write(&config, config_original).unwrap();
+
+    let hook_exe = fixture.home.join(".local/bin/kaizen");
+    let fake_hash = format!("sha256:{}", "0".repeat(64));
+    fake_codex(&fixture, &hook_exe, &fake_hash);
+
+    let plan = success(fixture.install(&["--plan"]));
+    assert!(plan.contains("Merge hooks"));
+    assert!(plan.contains("Record Codex hook trust"));
+    assert_eq!(fs::read_to_string(&claude).unwrap(), claude_original);
+    assert_eq!(fs::read_to_string(&codex).unwrap(), codex_original);
+    assert_eq!(fs::read_to_string(&config).unwrap(), config_original);
+    assert!(!hook_exe.exists());
+    assert!(!claude.with_added_extension("kaizen.bak").exists());
+
+    success(fixture.install(&[]));
+    for (target, original) in [
+        (&claude, claude_original.as_str()),
+        (&codex, codex_original.as_str()),
+        (&config, config_original),
+    ] {
+        assert_eq!(
+            fs::read_to_string(target.with_added_extension("kaizen.bak")).unwrap(),
+            original
+        );
+    }
+    let merged_claude = fs::read_to_string(&claude).unwrap();
+    let merged_codex = fs::read_to_string(&codex).unwrap();
+    let merged_config = fs::read_to_string(&config).unwrap();
+    assert!(merged_claude.contains(foreign));
+    assert!(merged_claude.contains("\n\t\"z\" : [1,  2],\n\t\"hooks\" : "));
+    assert!(merged_claude.contains("\n\t\"a\":true\n"));
+    assert!(merged_codex.contains(foreign));
+    assert!(merged_config.starts_with(config_original));
+    let settings: serde_json::Value = serde_json::from_str(&merged_claude).unwrap();
+    let hooks = &settings["hooks"];
+    assert_eq!(hooks["PostToolUse"][0]["matcher"], "Bash");
+    assert_eq!(hooks["PostToolUseFailure"][0]["matcher"], "Bash");
+    let config = merged_config.parse::<toml_edit::DocumentMut>().unwrap();
+    for directory in &directories {
+        for (_, key) in EVENTS {
+            let expected = format!("{}:{key}", directory.join("hooks.json").display());
+            assert_eq!(
+                config["hooks"]["state"][&expected]["trusted_hash"].as_str(),
+                Some(fake_hash.as_str())
+            );
+        }
+        if *directory != fixture.home.join(".codex") {
+            assert!(directory.join("config.toml").is_symlink());
+            assert!(directory.join("hooks.json").is_symlink());
+        }
+    }
+    assert_eq!(config["hooks"]["state"].as_table().unwrap().len(), 13);
+    assert!(success(fixture.install(&[])).contains("No changes"));
+    assert_eq!(fs::read_to_string(&claude).unwrap(), merged_claude);
+    assert_eq!(fs::read_to_string(&codex).unwrap(), merged_codex);
+    assert_eq!(
+        fs::read_to_string(fixture.home.join(".codex/config.toml")).unwrap(),
+        merged_config
+    );
+}
+
+#[test]
+fn refuses_to_replace_malformed_settings() {
+    let fixture = Fixture::new();
+    let settings = fixture.home.join(".claude/settings.json");
+    fs::create_dir(settings.parent().unwrap()).unwrap();
+    fs::write(&settings, r#"{"hooks":[]}"#).unwrap();
+    let output = fixture.install(&[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(fs::read_to_string(&settings).unwrap(), r#"{"hooks":[]}"#);
+    assert!(!fixture.home.join(".codex").exists());
+    assert!(!fixture.home.join(".local/bin/kaizen").exists());
 }

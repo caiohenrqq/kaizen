@@ -1,3 +1,8 @@
+mod codex_trust;
+mod hook_settings;
+mod hooks;
+mod settings_file;
+
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -81,10 +86,8 @@ pub(crate) fn run(plan: bool) -> Result<(), String> {
             pending.push(link);
         }
     }
-    if pending.is_empty() && checkouts.is_empty() {
-        println!("Already installed. No changes.");
-        return Ok(());
-    }
+    let hooks = hooks::Hooks::prepare(&home)?;
+    let links_or_skills = !pending.is_empty() || !checkouts.is_empty();
     for checkout in checkouts {
         println!(
             "Fetch {}@{} into {}",
@@ -110,6 +113,9 @@ pub(crate) fn run(plan: bool) -> Result<(), String> {
         if !plan {
             link.create()?;
         }
+    }
+    if !hooks.run(plan)? && !links_or_skills {
+        println!("Already installed. No changes.");
     }
     Ok(())
 }

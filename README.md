@@ -24,7 +24,7 @@ Commands:
   check --core-unchanged <BASE>            Validate rules and compare Core with BASE
   hook <EVENT>                             Capture a local hook signal from stdin
   hotfix --rule <ID> --evidence <SUMMARY>  Submit a rule trial from this checkout
-  install [--plan]                         Set up shared rules and skills from the current checkout
+  install [--plan]                         Set up shared rules, skills, and capture hooks
 
 Options:
   -h, --help     Print help
@@ -41,9 +41,10 @@ Kaizen (改善) is Japanese for continuous improvement. The planned Friday retro
 
 ## Features
 
-- **CLI:** a dependency-free Rust CLI with `--help` and `--version`, built as a static Linux binary.
+- **CLI:** a Rust CLI with `--help` and `--version`, built as a static Linux binary.
 - **Shared rules and skills:** links one validated rules file and the checkout's skills into Claude Code and Codex. Preview changes with `install --plan`.
-- **Local evidence:** hook capture with secret scrubbing, friction counters and rule hotfixes backed by evidence (planned).
+- **Local evidence:** hook capture with secret scrubbing. Friction counters are planned.
+- **Rule hotfixes:** submit evidence-backed rule changes as trials through pull requests.
 - **Friday retro:** reviews results, reverts harmful changes and puts doubtful rules on probation (planned).
 
 ## Requirements
@@ -85,6 +86,10 @@ The CLI reads its version from Cargo. The release workflow builds the same execu
 
 `kaizen install` links `rules/AGENTS.md` into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`. It links local skills into `~/.claude/skills` and `~/.agents/skills`. Running it again skips links and upstream skills already installed.
 
+The installer links the running executable at `~/.local/bin/kaizen`. Keep the source binary at its installed path. It adds command hooks to `~/.claude/settings.json` and `~/.codex/hooks.json` and saves a `.kaizen.bak` beside each existing settings file on the first change. With Codex on `PATH`, it queries the CLI for the hook hashes and records trust for the shared home and existing account homes under `$XDG_DATA_HOME/codex-cli-accounts` (default `~/.local/share/codex-cli-accounts`).
+
+Agent settings call `kaizen hook <harness>:<event>`. Each captured signal appends one JSON line to `$XDG_STATE_HOME/kaizen/events.jsonl` (default `~/.local/state/kaizen/events.jsonl`). The timestamp is Unix time in milliseconds, and the repo is the Git toplevel basename or null outside Git. Correction snippets contain at most 200 scrubbed characters. Both harnesses record corrections, compaction, and session boundaries. Claude also records a failure loop when the same Bash command reaches three consecutive failures. A successful Bash command resets the streak. Session end clears it, and a later hook expires abandoned state after 24 hours.
+
 [`skills/upstream.txt`](skills/upstream.txt) starts empty. Each entry names a GitHub repository, a full 40-character commit SHA and a relative skill directory containing `SKILL.md`. The last path component becomes the skill name. Kaizen uses Git to fetch each pinned commit once into `~/.local/share/kaizen/upstream/<owner>/<repo>/<commit>` and links the selected directories into both user skill folders.
 
 ## FAQ
@@ -92,7 +97,7 @@ The CLI reads its version from Cargo. The release workflow builds the same execu
 <details>
 <summary><b>Does kaizen collect session data yet?</b></summary>
 
-Local event capture is planned.
+Yes. Capture runs locally and uses zero model tokens. Each hook returns silently, including when input or state is unavailable.
 
 </details>
 

@@ -9,6 +9,7 @@ Upstream commit: cceb6591722c0fc3ff70aaabe245f101d97d5ea7
 
 - `crates/ai-memory-core/src/sanitize.rs` → `src/scrub.rs` (adapted credential patterns)
 - `companions/ai-memory-client/src/scrub.rs` → `src/scrub.rs` (adapted local redaction)
+- `crates/ai-memory-cli/src/commands/codex_hook_trust.rs` → `src/install/codex_trust.rs` (adapted app-server hook inventory query)
 
 MIT License
 
