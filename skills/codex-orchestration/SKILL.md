@@ -15,7 +15,7 @@ Written from zero. Use the [codex-account launcher](https://github.com/caiohenrq
      -c 'model_reasoning_effort="medium"' "<task>"
    ```
 
-   When `HERDR_ENV=1`, read [herdr panes](references/herdr.md) and run Codex in a sibling pane instead.
+   When `HERDR_ENV=1`, read [herdr workspaces](references/herdr.md) and run Codex in the worktree's own herdr workspace instead.
 
    Implement with `--dangerously-bypass-approvals-and-sandbox`: the owner chose it so approval prompts never block a run, and it lets Codex run Docker-based checks. Nothing enforces the scope then, so every brief names the worktree and forbids commits, pushes and other agents. Use `--sandbox read-only` to inspect. Apply PREF-004 when selecting effort. Name the concrete risk when you select high. Apply AGENT-006 and AGENT-009 when choosing the model or changing verification.
 3. **Resume.** Save the session ID and the output location. If personal reaches its limit, check secondary and run `codex-account secondary exec -C "<repo>" resume "<session-id>" "<remaining task>"`. Use the same ID for review fixes under AGENT-005. For a long run, use the host's background mode with a completion notification. Work on independent tasks until the notification arrives.
