@@ -170,6 +170,21 @@ impl Fixture {
         cmd
     }
 
+    fn daily(&self, case: &str, day: &str) -> Output {
+        let date = self.root.join("bin/date");
+        fs::write(
+            &date,
+            "#!/bin/sh\n[ \"$1\" = +%F ] || exit 2\nprintf '%s\\n' \"$FIXTURE_LOCAL_DAY\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(date, fs::Permissions::from_mode(0o755)).unwrap();
+        self.retro_command(case, &["--daily"])
+            .env("FIXTURE_LOCAL_DAY", day)
+            .env("XDG_CONFIG_HOME", "")
+            .output()
+            .unwrap()
+    }
+
     fn log_event(&self, age: u64, offset: u64, signal: &str, project: &str) {
         let timestamp = (unix_time_ms() / 86_400_000 - age) * 86_400_000 + offset;
         self.log(&json!({
@@ -464,6 +479,101 @@ fn dry_run_prints_the_validated_diff_and_summary() {
     assert!(output.contains("diff --git") && output.contains("Dry run."));
     assert!(output.contains("Friction per 10 sessions"));
     f.assert_no_publish();
+}
+
+#[test]
+fn daily_previews_without_touching_weekly_state_or_running_evals() {
+    let f = eval_fixture(&[
+        ("tagged", "CODE-003", "worse"),
+        ("baseline-drop", "", "drop"),
+    ]);
+    f.log_event(0, 3, "correction", "project-marker");
+    f.write(LEDGER, HEADER);
+    f.write("retro/operations.tsv", OP_HEADER);
+    f.commit("Seed retro ledgers", &days_ago(0));
+    let weekly = success(
+        Command::new("date")
+            .args(["-u", "+retro-%G-W%V.md"])
+            .output()
+            .unwrap(),
+    );
+    let history = format!("{}\n", baseline_row(&f, "baseline-drop"));
+    let saved = [
+        (f.repo.join(LEDGER), HEADER),
+        (f.repo.join("retro/operations.tsv"), OP_HEADER),
+        (f.state.join("retro-local.tsv"), HEADER),
+        (
+            f.state.join("retro-publish-2000-W01.json"),
+            "retained journal\n",
+        ),
+        (f.state.join(weekly.trim()), "retained weekly summary\n"),
+        (f.state.join("evals.jsonl"), history.as_str()),
+        (f.state.join("baseline-retro-week"), "2000-W01"),
+    ];
+    for (path, contents) in &saved[2..] {
+        fs::write(path, contents).unwrap();
+    }
+
+    let output = success(f.daily("happy", "2026-12-03"));
+    assert!(output.contains("+- CODE-003 | trial"));
+    assert!(!output.contains("diff --git a/retro/"));
+    let summary = fs::read_to_string(f.state.join("retro-daily-2026-12-03.md")).unwrap();
+    assert!(summary.contains("Daily preview skipped eval scenarios."));
+    assert!(summary.contains("Keep the local test."));
+    for (path, contents) in saved {
+        assert_eq!(fs::read_to_string(path).unwrap(), contents);
+    }
+    assert!(!f.root.join("bin/eval-runs").exists());
+    assert!(!f.root.join("notification").exists());
+
+    let output = success(f.daily("check", "2026-12-03"));
+    assert!(output.contains("Would open check: helper-check"));
+    assert!(!f.root.join("issue-body.md").exists());
+    assert!(!f.root.join("notification").exists());
+    f.assert_no_publish();
+}
+
+#[test]
+fn daily_retains_the_seven_newest_dated_summaries_and_notifies_on_failure() {
+    let f = Fixture::new();
+    for day in 1..=8 {
+        fs::write(
+            f.state.join(format!("retro-daily-2026-11-{day:02}.md")),
+            "old",
+        )
+        .unwrap();
+    }
+    let unrelated = f.state.join("retro-daily-notes.md");
+    fs::write(&unrelated, "notes").unwrap();
+    f.evidence();
+    failure(f.daily("invalid-id", "2026-12-03"), "existing category");
+    let notification = fs::read_to_string(f.root.join("notification")).unwrap();
+    assert_eq!(notification.lines().count(), 2);
+    assert!(notification.contains("Failed:"));
+    let summary = fs::read_to_string(f.state.join("retro-daily-2026-12-03.md")).unwrap();
+    assert!(summary.contains("Failed:"));
+    for day in 1..=8 {
+        assert_eq!(
+            f.state
+                .join(format!("retro-daily-2026-11-{day:02}.md"))
+                .exists(),
+            day >= 3
+        );
+    }
+    assert!(unrelated.is_file());
+    f.assert_no_publish();
+}
+
+#[test]
+fn daily_exits_quietly_on_local_friday() {
+    let f = Fixture::new();
+    f.evidence();
+    let output = f.daily("happy", "2026-12-04");
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    assert!(!f.state.join("retro.lock").exists());
+    assert!(!f.root.join("notification").exists());
+    assert!(!f.root.join("models").exists());
 }
 
 #[test]
@@ -1619,19 +1729,21 @@ fn grades_against_the_miners_normalised_summary_key() {
     assert!(output.contains("\tcheck command failures before retrying\tnot_met"));
 }
 
+fn baseline_row(f: &Fixture, scenario: &str) -> serde_json::Value {
+    json!({
+        "kind": "baseline", "arm": "candidate", "base_ref": null,
+        "date": days_ago(7), "rules_commit": f.git(&["rev-parse", "HEAD"]).trim(),
+        "scenario": scenario, "runs": 1, "valid": 1, "passed_items": 1, "total_items": 1,
+        "input_tokens": 2, "cached_input_tokens": 0, "output_tokens": 3,
+        "cost_usd": 0.02, "seconds": 1.0
+    })
+}
+
 #[test]
 fn published_baseline_flags_regressions_and_runs_once() {
     let f = eval_fixture(&[("baseline-drop", "", "drop"), ("baseline-rise", "", "rise")]);
     let history = f.state.join("evals.jsonl");
-    let previous = ["baseline-drop", "baseline-rise"].map(|scenario| {
-        json!({
-            "kind": "baseline", "arm": "candidate", "base_ref": null,
-            "date": days_ago(7), "rules_commit": f.git(&["rev-parse", "HEAD"]).trim(),
-            "scenario": scenario, "runs": 1, "valid": 1, "passed_items": 1, "total_items": 1,
-            "input_tokens": 2, "cached_input_tokens": 0, "output_tokens": 3,
-            "cost_usd": 0.02, "seconds": 1.0
-        })
-    });
+    let previous = ["baseline-drop", "baseline-rise"].map(|scenario| baseline_row(&f, scenario));
     let mut manual = previous[0].clone();
     manual["date"] = json!(days_ago(0));
     fs::write(

@@ -28,7 +28,7 @@ Commands:
   hook <EVENT>                             Capture a local hook signal from stdin
   hotfix --rule <ID> --evidence <SUMMARY>  Submit a rule trial from this checkout
   install [--plan]                         Set up shared rules, skills, hooks, and the timer
-  retro [--dry-run]                        Review weekly evidence and release rule changes
+  retro [--dry-run | --daily]               Review evidence and release weekly rule changes
   stats [--weeks N] [--json]               Count weekly friction from local events and GitHub
 
 Options:
@@ -101,10 +101,11 @@ fn fixed_command(
                 .ok_or_else(|| "invalid Core comparison ref".into())
                 .and_then(check::run_core)
         }
-        (Some("retro"), None, None) => retro::run(false),
-        (Some("retro"), Some(flag), None) if flag == "--dry-run" => retro::run(true),
+        (Some("retro"), None, None) => retro::run(retro::Mode::Publish),
+        (Some("retro"), Some(flag), None) if flag == "--dry-run" => retro::run(retro::Mode::DryRun),
+        (Some("retro"), Some(flag), None) if flag == "--daily" => retro::run(retro::Mode::Daily),
         (Some("retro"), Some(flag), None) if flag == "-h" || flag == "--help" => {
-            println!("Usage: kaizen retro [--dry-run]");
+            println!("Usage: kaizen retro [--dry-run | --daily]");
             Ok(())
         }
         (Some("install"), None, None) => install::run(false),
