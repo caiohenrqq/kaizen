@@ -1,4 +1,4 @@
-use super::{Arm, Pair, Scenario, Source, at, fixture, trial, valid_name, verdict};
+use super::{Arm, Pair, Scenario, Source, arm_verdict, at, fixture, trial, valid_name};
 use crate::{date, local};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -175,6 +175,14 @@ pub(crate) struct EvalRow {
 }
 
 impl EvalRow {
+    pub(crate) fn passed(&self) -> Option<bool> {
+        (self.valid > 0).then_some(self.fully_valid() && self.passed_items == self.total_items)
+    }
+
+    pub(crate) fn fully_valid(&self) -> bool {
+        self.valid > 0 && self.valid == self.runs
+    }
+
     pub(crate) fn tokens(&self) -> u64 {
         self.input_tokens.saturating_add(self.output_tokens)
     }
@@ -195,7 +203,7 @@ impl EvalRow {
         format!(
             "{} {} ({}/{} items, {}/{} valid runs, {} tokens, ${:.4}, {:.1}s)",
             self.scenario,
-            verdict(self.valid == self.runs && self.passed_items == self.total_items),
+            arm_verdict(self.passed()),
             self.passed_items,
             self.total_items,
             self.valid,

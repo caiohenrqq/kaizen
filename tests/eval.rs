@@ -240,7 +240,7 @@ fn stops_codex_on_cumulative_cap_and_cleans_failed_arms() {
     let start = Instant::now();
     let output = fixture.eval(&["capped", "--json"]);
     assert!(start.elapsed() < Duration::from_secs(10));
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
     let report = machine_report(&output);
     for arm in ["candidate", "base"] {
         let arm = &report[0][arm];
@@ -258,11 +258,11 @@ fn fails_claude_arm_above_recorded_usage_cap() {
     let fixture = Fixture::new();
     fixture.add_scenario("over-budget", &SCENARIO.replace("40", "14"), "normal");
     let output = fixture.eval(&["over-budget", "--json"]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
     let report = machine_report(&output);
     assert_eq!(report[0]["candidate"]["items"][0]["passed"], 0);
     assert_eq!(report[0]["candidate"]["items"][0]["valid"], 0);
-    assert_eq!(report[0]["candidate"]["passed"], false);
+    assert_eq!(report[0]["candidate"]["passed"], Value::Null);
     assert_eq!(
         report[0]["candidate"]["errors"][0],
         "token cap exceeded (14)"
@@ -279,7 +279,7 @@ fn times_out_and_cleans_both_arms() {
         "timeout",
     );
     let output = fixture.eval(&["slow", "--json"]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
     let report = machine_report(&output);
     assert_eq!(
         report[0]["candidate"]["errors"][0],
@@ -340,16 +340,53 @@ fn refuses_claude_login_that_may_refresh_during_an_arm() {
     fixture.claude_expiring_in(Duration::from_secs(305));
     fixture.add_scenario("soon", SCENARIO, "normal");
     let output = fixture.eval(&["soon", "--json"]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
     let report = machine_report(&output);
     for arm in ["candidate", "base"] {
-        let error = report[0][arm]["errors"][0].as_str().unwrap();
+        let arm = &report[0][arm];
+        assert_eq!(arm["passed"], Value::Null);
+        let error = arm["errors"][0].as_str().unwrap();
         assert!(error.contains("scenario timeout plus 5 minutes"), "{error}");
+        assert!(error.contains("access token expires in "), "{error}");
+        assert!(error.contains("CLAUDE_CODE_OAUTH_TOKEN"), "{error}");
+        assert!(error.contains("claude setup-token"), "{error}");
         assert!(
             error.contains("Start a normal claude session first"),
             "{error}"
         );
     }
+    let output = fixture.eval(&["soon"]);
+    assert_eq!(output.status.code(), Some(2));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("candidate invalid (1 invalid runs)"));
+    assert!(text.contains("base (main) invalid (1 invalid runs)"));
+    assert!(!text.contains("FAIL"));
+
+    fixture.add_scenario("soon", &format!("baseline = true\n{SCENARIO}"), "normal");
+    let output = fixture.eval(&["--baseline", "--json"]);
+    assert_eq!(output.status.code(), Some(2));
+    let report = machine_report(&output);
+    for row in report.as_array().unwrap() {
+        assert_eq!(row["passed"], Value::Null);
+        assert!(
+            row["errors"][0]
+                .as_str()
+                .unwrap()
+                .contains("claude setup-token")
+        );
+    }
+    let output = fixture.eval(&["--baseline"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("soon invalid")
+    );
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("claude setup-token")
+    );
     assert!(!fixture.root.join("bin/locations").exists());
 }
 
@@ -377,7 +414,7 @@ fn refuses_expired_codex_access_token_in_account_home() {
     );
     fixture.add_scenario("expired", &SCENARIO.replace("claude", "codex"), "normal");
     let output = fixture.eval(&["expired", "--json"]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
     let report = machine_report(&output);
     let error = report[0]["candidate"]["errors"][0].as_str().unwrap();
     assert!(
@@ -566,7 +603,14 @@ fn baseline_runs_candidate_only_and_appends_history() {
         .collect();
     assert_eq!(rows.len(), 4);
     let first = &rows[0];
-    assert_eq!(first, &reported[0]);
+    let mut reported_row = reported[0].clone();
+    let fields = reported_row.as_object_mut().unwrap();
+    assert_eq!(fields.remove("passed"), Some(Value::Bool(false)));
+    assert_eq!(
+        fields.remove("errors"),
+        Some(serde_json::json!([null, null]))
+    );
+    assert_eq!(first, &reported_row);
     let head = Command::new("git")
         .current_dir(&fixture.repo)
         .args(["rev-parse", "HEAD"])
