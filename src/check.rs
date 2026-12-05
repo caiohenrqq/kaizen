@@ -3,18 +3,61 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub(crate) const RULES: &str = "rules/AGENTS.md";
 const MAX_LINES: usize = 150;
 const SECTIONS: [&str; 3] = ["## Core", "## Profile", "## Rules"];
 
 pub(crate) fn run(path: &OsStr) -> Result<(), String> {
     let path = Path::new(path);
-    let contents = fs::read_to_string(path)
-        .map_err(|error| format!("{}: cannot read rules: {error}", path.display()))?;
-    let elapsed = SystemTime::now()
+    validate_file(path, &read(path)?)
+}
+
+pub(crate) fn run_core(base: &str) -> Result<(), String> {
+    let path = Path::new(RULES);
+    let contents = read(path)?;
+    validate_file(path, &contents)?;
+    core_unchanged(&crate::git::rules(base)?, &contents)
+}
+
+pub(crate) fn read(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path)
+        .map_err(|error| format!("{}: cannot read rules: {error}", path.display()))
+}
+
+pub(crate) fn since_epoch() -> Result<std::time::Duration, String> {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|error| format!("cannot determine today's date: {error}"))?;
-    let today = days_before_year(1970) + elapsed.as_secs() / 86_400;
-    validate(&contents, today).map_err(|error| format!("{}:{error}", path.display()))
+        .map_err(|error| format!("cannot determine today's date: {error}"))
+}
+
+pub(crate) fn validate_file(path: &Path, contents: &str) -> Result<(), String> {
+    let today = days_before_year(1970) + since_epoch()?.as_secs() / 86_400;
+    validate(contents, today).map_err(|error| format!("{}:{error}", path.display()))
+}
+
+pub(crate) fn core_unchanged(base: &str, current: &str) -> Result<(), String> {
+    fn core(contents: &str) -> Result<&str, String> {
+        let mut offset = 0;
+        let mut start = None;
+        for line in contents.split_inclusive('\n') {
+            if line.trim_end() == SECTIONS[0] {
+                start = Some(offset);
+            }
+            if line.trim_end() == SECTIONS[1] {
+                return start
+                    .map(|start| &contents[start..offset])
+                    .ok_or_else(|| "missing Core heading before Profile".into());
+            }
+            offset += line.len();
+        }
+        Err("missing Profile heading after Core".into())
+    }
+
+    if core(base)? == core(current)? {
+        Ok(())
+    } else {
+        Err(format!("{RULES}: only the owner may change Core"))
+    }
 }
 
 fn validate(contents: &str, today: u64) -> Result<(), String> {
@@ -74,10 +117,9 @@ fn at_line(line: usize) -> impl FnOnce(String) -> String {
 }
 
 fn check_rule(line: &str, today: u64) -> Result<&str, String> {
-    let bullet = line
-        .strip_prefix("- ")
+    let mut fields = rule_fields(line)
+        .map(|fields| fields.map(str::trim))
         .ok_or("expected a rule bullet (- ID | status | YYYY-MM-DD | instruction)")?;
-    let mut fields = bullet.splitn(4, " | ").map(str::trim);
     let id = fields
         .next()
         .filter(|id| valid_id(id))
@@ -103,7 +145,11 @@ fn check_rule(line: &str, today: u64) -> Result<&str, String> {
     Ok(id)
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn rule_fields(line: &str) -> Option<impl Iterator<Item = &str>> {
+    Some(line.strip_prefix("- ")?.splitn(4, " | "))
+}
+
+pub(crate) fn valid_id(id: &str) -> bool {
     let Some((category, number)) = id.split_once('-') else {
         return false;
     };

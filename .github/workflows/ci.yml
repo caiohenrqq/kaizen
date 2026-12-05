@@ -23,6 +23,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
@@ -36,10 +37,18 @@ jobs:
             exit 1
           fi
           size=$(wc -c < "$binary")
-          budget=477000
+          budget=525000
           echo "Binary size is $size bytes. Budget is $budget bytes."
           test "$size" -le "$budget"
-      - run: target/x86_64-unknown-linux-musl/release/kaizen check rules/AGENTS.md
+      - name: Check rules and protect Core on automated pull requests
+        env:
+          HEAD_BRANCH: ${{ github.head_ref }}
+        run: |
+          binary=target/x86_64-unknown-linux-musl/release/kaizen
+          case "$HEAD_BRANCH" in
+            fix/hotfix-*|retro/*) "$binary" check --core-unchanged HEAD^1 ;;
+            *) "$binary" check rules/AGENTS.md ;;
+          esac
       - run: cargo install --locked --version 0.22.3 cargo-deny
       - run: cargo deny check
       - run: cargo install --locked --version 0.10.1 cargo-machete

@@ -1,0 +1,431 @@
+use crate::{check, git};
+use check::RULES;
+use std::ffi::OsString;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
+
+const PR_TEMPLATE: &str = include_str!("../.github/pull_request_template.md");
+const USAGE: &str = "Usage: kaizen hotfix --rule <ID> --evidence \"<redacted one-line summary>\"";
+
+pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), String> {
+    let (mut id, mut evidence) = (None, None);
+    let mut args = args.peekable();
+    if args.next_if(|arg| arg == "-h" || arg == "--help").is_some() {
+        if args.peek().is_some() {
+            return Err(USAGE.into());
+        }
+        println!("{USAGE}");
+        return Ok(());
+    }
+    while let Some(flag) = args.next() {
+        let slot = match flag.to_str() {
+            Some("--rule") if id.is_none() => &mut id,
+            Some("--evidence") if evidence.is_none() => &mut evidence,
+            _ => return Err(USAGE.into()),
+        };
+        *slot = Some(
+            args.next()
+                .and_then(|arg| arg.into_string().ok())
+                .ok_or(USAGE)?,
+        );
+    }
+    let id = id
+        .as_deref()
+        .filter(|id| check::valid_id(id))
+        .ok_or("--rule requires a valid rule ID (expected CATEGORY-000)")?;
+    let evidence = evidence
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or("--evidence requires a redacted one-line summary")?;
+    if evidence
+        .chars()
+        .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+    {
+        return Err("--evidence requires a redacted one-line summary".into());
+    }
+    submit(id, evidence.trim())
+}
+
+fn submit(id: &str, evidence: &str) -> Result<(), String> {
+    if git::run(&["rev-parse", "--show-prefix"])? != "\n" {
+        return Err("Run kaizen hotfix from the checkout root.".into());
+    }
+    let path = Path::new(RULES);
+    let original = check::read(path)?;
+    check::validate_file(path, &original)?;
+    let head = git::run(&["rev-parse", "HEAD"])?;
+    let previous = git::rules(head.trim())?;
+    check::core_unchanged(&previous, &original)?;
+
+    git::run(&["fetch", "origin"])?;
+    let remote = git::run(&["ls-remote", "--symref", "origin", "HEAD"])?;
+    let default = remote
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("ref: refs/heads/")?
+                .strip_suffix("\tHEAD")
+        })
+        .ok_or("origin does not advertise a default branch")?;
+    let remote_ref = format!("refs/remotes/origin/{default}");
+    let base = git::run(&["rev-parse", "--verify", &remote_ref])?;
+    let base = base.trim();
+    let fresh = git::rules(base)?;
+    let updated = reconcile(id, &previous, &original, &fresh)?;
+    check::core_unchanged(&fresh, &updated)?;
+    check::validate_file(path, &updated)?;
+    if updated == fresh {
+        return Err(format!("{id} is already up to date on {default}"));
+    }
+
+    ensure_edit_unchanged(&head, &original)?;
+    let timestamp = check::since_epoch()?.as_millis();
+    let branch = format!("fix/hotfix-{}-{timestamp:x}", id.to_ascii_lowercase());
+    let title = format!("fix(rules): update {id}");
+    if title.len() > 72 {
+        return Err(format!("{id} is too long for a hotfix commit title"));
+    }
+    let origin = git::run(&["remote", "get-url", "origin"])?;
+    let commit = commit_hotfix(&branch, base, &updated, &title, evidence)?;
+    ensure_edit_unchanged(&head, &original)?;
+    println!("Saved {id} on {branch}.");
+
+    let push_ref = format!("refs/heads/{branch}");
+    // A timestamp collision must never replace a hotfix published by another checkout.
+    git::run(&[
+        "push",
+        "--no-follow-tags",
+        &format!("--force-with-lease={push_ref}:"),
+        "origin",
+        &format!("{push_ref}:{push_ref}"),
+    ])?;
+    let pr = create_pr(origin.trim_end(), default, &branch, &title, evidence)?;
+    println!("Opened {pr}");
+    git::output(
+        gh().args([
+            "pr",
+            "merge",
+            &pr,
+            "--auto",
+            "--rebase",
+            "--match-head-commit",
+            &commit,
+        ]),
+        "gh pr merge",
+    )?;
+    wait_for_merge(&pr)?;
+    update_checkout(default, base, &head, &original)
+        .map_err(|error| format!("Hotfix PR {pr} merged, but checkout update failed: {error}"))?;
+    println!("Updated {default} after the hotfix merged.");
+    Ok(())
+}
+
+fn update_checkout(default: &str, base: &str, head: &str, original: &str) -> Result<(), String> {
+    ensure_edit_unchanged(head, original)?;
+    let default_ref = format!("refs/heads/{default}");
+    let current_ref = git::run(&["rev-parse", "--symbolic-full-name", "HEAD"])?;
+    let default_worktree = git::run(&[
+        "branch",
+        "--list",
+        "--format=%(worktreepath)",
+        "--",
+        default,
+    ])?;
+    let default_in_use =
+        current_ref.trim_end() != default_ref && !default_worktree.trim_end().is_empty();
+    git::run(&["restore", "--worktree", "--", RULES])?;
+    if default_in_use {
+        // Advancing the shared branch would leave the other worktree's index behind.
+        git::run(&["switch", "--no-overwrite-ignore", "--detach", base])?;
+        println!("{default} is checked out elsewhere. This worktree will follow its tip detached.");
+    } else {
+        git::run(&["switch", "--no-overwrite-ignore", "--", default])?;
+    }
+    git::run(&["pull", "--ff-only", "origin", default])?;
+    Ok(())
+}
+
+fn ensure_edit_unchanged(head: &str, original: &str) -> Result<(), String> {
+    if git::run(&["rev-parse", "HEAD"])? != head || check::read(Path::new(RULES))? != original {
+        return Err(
+            "HEAD or the rules file changed during hotfix. Review the edit before retrying.".into(),
+        );
+    }
+    git::run(&["diff", "--cached", "--quiet", "--", RULES])
+        .map_err(|error| format!("Keep the hotfix edit unstaged: {error}"))?;
+    Ok(())
+}
+
+fn commit_hotfix(
+    branch: &str,
+    base: &str,
+    contents: &str,
+    title: &str,
+    evidence: &str,
+) -> Result<String, String> {
+    // Commit in a separate worktree so Git and hook failures leave the original edit intact.
+    let worktree = std::env::temp_dir().join(format!(
+        "kaizen-{}-{}",
+        std::process::id(),
+        branch.rsplit('/').next().ok_or("invalid hotfix branch")?
+    ));
+    git::output(
+        Command::new("git")
+            .args(["worktree", "add", "-b", branch])
+            .arg(&worktree)
+            .arg(base),
+        "git worktree add",
+    )?;
+    let result = (|| {
+        fs::write(worktree.join(RULES), contents)
+            .map_err(|error| format!("cannot write {RULES}: {error}"))?;
+        git::output(
+            Command::new("git").current_dir(&worktree).args([
+                "commit",
+                "--only",
+                "-m",
+                title,
+                "-m",
+                &format!("Evidence: {evidence}"),
+                "--",
+                RULES,
+            ]),
+            "git commit",
+        )?;
+        let commit = git::output(
+            Command::new("git")
+                .current_dir(&worktree)
+                .args(["rev-parse", "HEAD"]),
+            "git rev-parse",
+        )?;
+        let files = git::run(&[
+            "diff-tree",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            commit.trim(),
+        ])?;
+        if files != format!("{RULES}\n") || git::rules(commit.trim())? != contents {
+            return Err("the hotfix commit differs from the validated edit".into());
+        }
+        git::output(
+            Command::new("git")
+                .args(["worktree", "remove"])
+                .arg(&worktree),
+            "git worktree remove",
+        )?;
+        Ok::<_, String>(commit.trim().to_owned())
+    })();
+    result.map_err(|error| format!("{error}. Hotfix worktree: {}", worktree.display()))
+}
+
+struct Rule<'a> {
+    before: &'a str,
+    line: &'a str,
+    after: &'a str,
+}
+
+fn rule<'a>(contents: &'a str, id: &str) -> Option<Rule<'a>> {
+    let mut offset = 0;
+    for line in contents.split_inclusive('\n') {
+        let end = offset + line.len();
+        if rule_id(line) == Some(id) {
+            return Some(Rule {
+                before: &contents[..offset],
+                line,
+                after: &contents[end..],
+            });
+        }
+        offset = end;
+    }
+    None
+}
+
+fn rule_id(line: &str) -> Option<&str> {
+    check::rule_fields(line)?.next().map(str::trim)
+}
+
+fn section(before: &str) -> Option<&str> {
+    before
+        .lines()
+        .rfind(|line| line.starts_with("## "))
+        .map(str::trim_end)
+}
+
+fn reconcile(id: &str, previous: &str, original: &str, fresh: &str) -> Result<String, String> {
+    let edit = rule(original, id).ok_or_else(|| format!("no added or changed rule {id}"))?;
+    let old = rule(previous, id);
+    let only_rule_changed = match &old {
+        Some(old) => old.before == edit.before && old.after == edit.after && old.line != edit.line,
+        None if edit.after.is_empty() => {
+            previous == edit.before
+                || (!previous.ends_with('\n')
+                    && previous == edit.before.trim_end_matches(['\r', '\n']))
+        }
+        None => previous == format!("{}{}", edit.before, edit.after),
+    };
+    if !only_rule_changed {
+        return Err(format!("edit only the rule {id} before running hotfix"));
+    }
+
+    let (prefix, rest) = edit.line.split_once(" | ").ok_or("missing rule status")?;
+    let (status, suffix) = rest.split_once(" | ").ok_or("missing rule date")?;
+    let trial;
+    let line = if status.trim() == "trial" {
+        edit.line
+    } else {
+        println!("Set {id} to trial for the hotfix.");
+        trial = format!("{prefix} | trial | {suffix}");
+        &trial
+    };
+    if previous == fresh {
+        return Ok(format!("{}{line}{}", edit.before, edit.after));
+    }
+    match (old, rule(fresh, id)) {
+        (_, Some(current)) if current.line == line => Ok(fresh.to_owned()),
+        (Some(old), Some(current))
+            if old.line == current.line && section(old.before) == section(current.before) =>
+        {
+            Ok(format!("{}{line}{}", current.before, current.after))
+        }
+        (None, None) => insert_rule(fresh, edit.before, line),
+        _ => Err(format!(
+            "{id} changed on the default branch. Reapply the edit to the latest rules."
+        )),
+    }
+}
+
+fn insert_rule(fresh: &str, before: &str, line: &str) -> Result<String, String> {
+    let changed =
+        "the insertion point changed on the default branch. Reapply the edit to the latest rules.";
+    let anchor = before
+        .lines()
+        .rfind(|line| !line.trim().is_empty())
+        .ok_or("missing section before new rule")?;
+    let heading = section(before).ok_or(changed)?;
+    // Match rule anchors by ID so upstream changes to their text do not block insertion.
+    let anchor_id = rule_id(anchor);
+    let mut offset = 0;
+    let mut in_section = false;
+    let mut matches = fresh.split_inclusive('\n').filter_map(|candidate| {
+        offset += candidate.len();
+        let candidate = candidate.trim_end();
+        if candidate.starts_with("## ") {
+            in_section = candidate == heading;
+        }
+        let same_anchor = anchor_id.map_or(candidate == anchor.trim_end(), |id| {
+            rule_id(candidate) == Some(id)
+        });
+        (in_section && same_anchor).then_some(offset)
+    });
+    let offset = matches.next().ok_or(changed)?;
+    if matches.next().is_some() {
+        return Err(changed.into());
+    }
+    let (before, after) = fresh.split_at(offset);
+    let ending = if before.ends_with("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let separator = if before.ends_with('\n') { "" } else { ending };
+    let line = line.trim_end_matches(['\r', '\n']);
+    Ok(format!("{before}{separator}{line}{ending}{after}"))
+}
+
+fn gh() -> Command {
+    let mut command = Command::new("gh");
+    command.env("GH_PROMPT_DISABLED", "1");
+    command
+}
+
+fn create_pr(
+    origin: &str,
+    default: &str,
+    branch: &str,
+    title: &str,
+    evidence: &str,
+) -> Result<String, String> {
+    let body = PR_TEMPLATE
+        .replace(
+            "List the exact commands you ran and their results.",
+            "Rules validation, line cap and Core comparison passed locally.",
+        )
+        .replace(
+            "List skipped checks, why you skipped them and what risk remains.",
+            "GitHub CI and secret scanning run on this pull request.",
+        )
+        .replace("Describe any breaking changes or write `None`.", "None.")
+        .replacen(
+            "Closes #",
+            &format!("Start a rule trial.\n\nEvidence\n\n    {evidence}"),
+            1,
+        );
+    let mut child = gh()
+        .args([
+            "pr",
+            "create",
+            "--base",
+            default,
+            "--head",
+            branch,
+            "--title",
+            title,
+            "--body-file",
+            "-",
+            "--repo",
+            origin,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("gh pr create: {error}"))?;
+    let write = child
+        .stdin
+        .take()
+        .ok_or("gh pr create: missing stdin")?
+        .write_all(body.as_bytes());
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("gh pr create: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("gh pr create failed ({})", output.status));
+    }
+    write.map_err(|error| format!("cannot write PR body: {error}"))?;
+    let url =
+        String::from_utf8(output.stdout).map_err(|error| format!("invalid PR URL: {error}"))?;
+    let url = url.trim();
+    if url.is_empty() {
+        return Err("gh pr create did not return a PR URL".into());
+    }
+    Ok(url.to_owned())
+}
+
+fn wait_for_merge(pr: &str) -> Result<(), String> {
+    let status = "if .state != \"OPEN\" then .state elif .mergeStateStatus == \"DIRTY\" then \"CONFLICT\" elif any(.statusCheckRollup[]; .conclusion == \"FAILURE\" or .state == \"FAILURE\") then \"FAILED\" else \"OPEN\" end";
+    for _ in 0..360 {
+        let result = git::output(
+            gh().args([
+                "pr",
+                "view",
+                pr,
+                "--json",
+                "state,mergeStateStatus,statusCheckRollup",
+                "--jq",
+                status,
+            ]),
+            "gh pr view",
+        )?;
+        match result.trim() {
+            "MERGED" => return Ok(()),
+            "OPEN" => thread::sleep(Duration::from_secs(5)),
+            state => return Err(format!("Hotfix PR {pr} could not merge ({state}).")),
+        }
+    }
+    Err(format!(
+        "Hotfix PR {pr} is still pending. Auto-merge is enabled."
+    ))
+}

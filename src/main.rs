@@ -1,4 +1,6 @@
 mod check;
+mod git;
+mod hotfix;
 mod install;
 
 use std::env;
@@ -10,6 +12,8 @@ const HELP: &str = concat!(
 
 Commands:
   check <FILE>      Validate a shared rules file
+  check --core-unchanged <BASE>  Validate rules and compare Core with BASE
+  hotfix --rule <ID> --evidence <SUMMARY>  Submit a rule trial from this checkout
   install [--plan]  Set up shared rules and skills from the current checkout
 
 Options:
@@ -30,7 +34,15 @@ fn main() -> ExitCode {
             println!("kaizen {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        (Some("check"), Some(path), None) => check::run(path),
+        (Some("check"), Some(path), None) if path != "--core-unchanged" => check::run(path),
+        (Some("check"), Some(flag), Some(base))
+            if flag == "--core-unchanged" && args.next().is_none() =>
+        {
+            base.to_str()
+                .ok_or_else(|| "invalid Core comparison ref".into())
+                .and_then(check::run_core)
+        }
+        (Some("hotfix"), _, next) => hotfix::run(argument.into_iter().chain(next).chain(args)),
         (Some("install"), None, None) => install::run(false),
         (Some("install"), Some(flag), None) if flag == "--plan" => install::run(true),
         (Some("install"), Some(flag), None) if flag == "-h" || flag == "--help" => {
