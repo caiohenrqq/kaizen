@@ -19,18 +19,25 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      TARGET: x86_64-unknown-linux-musl
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ env.TARGET }}
+          cache-bin: false
+          cache-workspace-crates: true
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - run: cargo build --release --locked --target x86_64-unknown-linux-musl
+      - run: cargo build --release --locked --target "$TARGET"
       - name: Check the static binary and size budget
         run: |
-          binary=target/x86_64-unknown-linux-musl/release/kaizen
+          binary="target/$TARGET/release/kaizen"
           headers=$(readelf -lW "$binary")
           if grep -qw INTERP <<< "$headers"; then
             echo "The release binary requires a dynamic loader." >&2
@@ -44,7 +51,7 @@ jobs:
         env:
           HEAD_BRANCH: ${{ github.head_ref }}
         run: |
-          binary=target/x86_64-unknown-linux-musl/release/kaizen
+          binary="target/$TARGET/release/kaizen"
           case "$HEAD_BRANCH" in
             fix/hotfix-*|retro/*) "$binary" check --core-unchanged HEAD^1 ;;
             *) "$binary" check rules/AGENTS.md ;;
