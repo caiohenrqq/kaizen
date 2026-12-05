@@ -72,22 +72,32 @@ struct VoteCounts {
 
 impl Week {
     fn count_vote(&mut self, event: &Value) -> Result<(), String> {
-        if event["delegated"] == true {
+        let Some((rule, value)) = owner_vote(event)? else {
             return Ok(());
-        }
-        let rule = event["rule_id"]
-            .as_str()
-            .filter(|id| check::valid_id(id))
-            .ok_or("invalid vote rule ID")?;
-        let value = event["value"].as_i64().ok_or("invalid vote value")?;
+        };
         let counts = self.votes.entry(rule.into()).or_default();
-        match value {
-            1 => counts.up += 1,
-            -1 => counts.down += 1,
-            _ => return Err("invalid vote value".into()),
+        if value > 0 {
+            counts.up += 1;
+        } else {
+            counts.down += 1;
         }
         Ok(())
     }
+}
+
+pub(crate) fn owner_vote(event: &Value) -> Result<Option<(&str, i64)>, String> {
+    if event["delegated"] == true {
+        return Ok(None);
+    }
+    let rule = event["rule_id"]
+        .as_str()
+        .filter(|id| check::valid_id(id))
+        .ok_or("invalid vote rule ID")?;
+    let value = event["value"]
+        .as_i64()
+        .filter(|value| matches!(value, -1 | 1))
+        .ok_or("invalid vote value")?;
+    Ok(Some((rule, value)))
 }
 
 struct Report {

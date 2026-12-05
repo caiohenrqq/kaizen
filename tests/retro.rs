@@ -134,7 +134,7 @@ impl Fixture {
 
     fn commit(&self, title: &str, day: &str) {
         self.git(&["add", "."]);
-        let stamp = format!("{day}T00:00:00Z");
+        let stamp = format!("{day}T12:00:00Z");
         success(
             self.cmd("git")
                 .current_dir(&self.repo)
@@ -165,17 +165,36 @@ impl Fixture {
 
     fn log_event(&self, age: u64, offset: u64, signal: &str, project: &str) {
         let timestamp = (unix_time_ms() / 86_400_000 - age) * 86_400_000 + offset;
-        let record = json!({
+        self.log(&json!({
             "timestamp":timestamp, "signal":signal, "harness":"claude",
             "session_id":format!("test-{age}-{offset}"), "repo":project,
             "snippet":"Raw fragment used only as synthetic evidence."
-        });
+        }));
+    }
+
+    fn log(&self, record: &serde_json::Value) {
         let mut log = OpenOptions::new()
             .create(true)
             .append(true)
             .open(self.state.join("events.jsonl"))
             .unwrap();
         writeln!(log, "{record}").unwrap();
+    }
+
+    fn tagged(&self, age: u64, offset: u64, signal: &str, verdict: &str, rule: &str) -> String {
+        self.log_event(age, offset, signal, "sample");
+        let log = fs::read_to_string(self.state.join("events.jsonl")).unwrap();
+        let line = log.lines().last().unwrap();
+        let path = self.root.join("event");
+        fs::write(&path, line).unwrap();
+        let hash = self.git(&["hash-object", path.to_str().unwrap()]);
+        let day = days_ago(i64::try_from(age).unwrap());
+        format!("{day}\t{}\t{verdict}\t{rule}\t{verdict}\n", hash.trim())
+    }
+
+    fn vote(&self, age: u64, offset: u64, rule: &str, value: i32) {
+        let timestamp = (unix_time_ms() / 86_400_000 - age) * 86_400_000 + offset;
+        self.log(&json!({"signal":"vote", "timestamp":timestamp, "rule_id":rule, "value":value}));
     }
 
     fn evidence(&self) {
@@ -543,12 +562,21 @@ fn judges_old_trials_using_fixed_windows_and_restores_previous_rules() {
         f.log_event(16, index, "session_start", "sample");
         f.log_event(14, index, "session_start", "sample");
     }
-    let ledger = format!(
-        "{HEADER}{}\tbefore1\tcovered\tCODE-002\tPrior friction.\n{}\tafter2\tcovered\tCODE-003\tNew friction.\n{}\tafter3\tcovered\tCODE-004\tNew friction.\n",
-        days_ago(16),
-        days_ago(14),
-        days_ago(14)
-    );
+    let mut ledger = HEADER.to_owned();
+    for (age, offset, signal, verdict, rule) in [
+        (16, 0, "correction", "covered", "CODE-002"),
+        (14, 0, "correction", "noise", "CODE-002"),
+        (14, 1, "compaction", "covered", "CODE-002"),
+        (14, 2, "correction", "covered", "CODE-002"),
+        (14, 3, "failure_loop", "covered", "CODE-002"),
+        (15, 0, "correction", "covered", "CODE-002"),
+        (15, 43_200_000, "correction", "covered", "CODE-003"),
+        (14, 4, "failure_loop", "covered", "CODE-003"),
+        (14, 5, "correction", "covered", "CODE-004"),
+        (14, 6, "failure_loop", "covered", "CODE-004"),
+    ] {
+        ledger.push_str(&f.tagged(age, offset, signal, verdict, rule));
+    }
     f.write(LEDGER, &ledger);
     f.commit("Record tagged friction", &days_ago(0));
     let output = success(f.retro("judge", &["--dry-run"]));
@@ -557,6 +585,27 @@ fn judges_old_trials_using_fixed_windows_and_restores_previous_rules() {
     assert!(output.contains("-- CODE-004 | trial"));
     assert!(output.contains("\tkept\tCODE-002\t"));
     assert!(output.contains("\treverted\tCODE-003\t"));
+    f.assert_no_publish();
+}
+
+#[test]
+fn owner_votes_override_friction_and_use_the_merge_timestamp() {
+    let f = Fixture::new();
+    f.write(
+        RULES,
+        &format!(
+            "{}- CODE-003 | trial | 2099-01-01 | Keep the extra check.\n",
+            INITIAL.replace("CODE-002 | active", "CODE-002 | trial")
+        ),
+    );
+    f.commit("Start trials at noon", &days_ago(15));
+    f.vote(15, 43_199_999, "CODE-002", 1);
+    f.vote(15, 43_200_000, "CODE-002", -1);
+    f.vote(15, 43_200_001, "CODE-003", 1);
+    let output = success(f.retro("judge", &["--dry-run"]));
+    assert!(output.contains("\treverted\tCODE-002\t"));
+    assert!(output.contains("\tkept\tCODE-003\t"));
+    assert!(!output.contains("not_enough_data"));
     f.assert_no_publish();
 }
 

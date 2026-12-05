@@ -15,6 +15,8 @@ pub(super) struct Evidence {
     pub events: BTreeMap<String, Event>,
     pub trend: Value,
     pub sessions: Vec<(u64, String)>,
+    pub friction: BTreeMap<String, u64>,
+    pub votes: Vec<(u64, String, i64)>,
     private: BTreeSet<String>,
     phrases: BTreeSet<String>,
     email: String,
@@ -26,7 +28,7 @@ impl Evidence {
         state: &Path,
         today: u64,
         since: u64,
-        earliest_session: u64,
+        earliest: u64,
         seen: &BTreeSet<&str>,
     ) -> Result<Self, String> {
         let repos = stats::repos()?;
@@ -34,12 +36,14 @@ impl Evidence {
             events: BTreeMap::new(),
             trend: Value::Null,
             sessions: Vec::new(),
+            friction: BTreeMap::new(),
+            votes: Vec::new(),
             private: repos.iter().map(|(_, name)| name.clone()).collect(),
             phrases: BTreeSet::new(),
             email: git_email(cwd)?,
         };
         evidence.trend = stats::report(today, 4, cwd, state, &repos, |line, event| {
-            evidence.observe(cwd, since..=today, earliest_session, seen, line, event)
+            evidence.observe(cwd, since..=today, earliest, seen, line, event)
         })?;
         Ok(evidence)
     }
@@ -48,7 +52,7 @@ impl Evidence {
         &mut self,
         cwd: &Path,
         days: std::ops::RangeInclusive<u64>,
-        earliest_session: u64,
+        earliest: u64,
         seen: &BTreeSet<&str>,
         line: &str,
         event: &Value,
@@ -60,17 +64,24 @@ impl Evidence {
                 .extend(words.windows(5).map(|phrase| phrase.join(" ")));
         }
         let signal = event["signal"].as_str().ok_or("missing event signal")?;
+        let timestamp = event["timestamp"]
+            .as_u64()
+            .ok_or("invalid event timestamp")?;
+        if signal == "vote" {
+            if timestamp >= earliest
+                && let Some((id, value)) = stats::owner_vote(event)?
+            {
+                self.votes.push((timestamp, id.into(), value));
+            }
+            return Ok(());
+        }
         if !matches!(
             signal,
             "session_start" | "session_end" | "correction" | "failure_loop" | "compaction"
         ) {
             return Ok(());
         }
-        let day = date::day_from_millis(
-            event["timestamp"]
-                .as_u64()
-                .ok_or("invalid event timestamp")?,
-        );
+        let day = date::day_from_millis(timestamp);
         let project = event["repo"].as_str();
         if let Some(name) = project {
             self.private.insert(name.to_lowercase());
@@ -79,17 +90,24 @@ impl Evidence {
         if let Some(id) = session.filter(|id| id.len() >= 8) {
             self.private.insert(id.to_lowercase());
         }
-        if signal == "session_start" && (earliest_session..=*days.end()).contains(&day) {
+        if signal == "session_start" && timestamp >= earliest && event["delegated"] != true {
             let harness = event["harness"].as_str().ok_or("missing session harness")?;
             // Older stats inputs may have a session start without an ID.
             self.sessions
-                .push((day, format!("{harness}:{}", session.unwrap_or(line))));
+                .push((timestamp, format!("{harness}:{}", session.unwrap_or(line))));
         }
-        if !days.contains(&day) {
+        let candidate = days.contains(&day);
+        let friction = timestamp >= earliest
+            && matches!(signal, "correction" | "failure_loop")
+            && event["delegated"] != true;
+        if !candidate && !friction {
             return Ok(());
         }
         let hash = hash(cwd, line)?;
-        if !seen.contains(hash.as_str()) {
+        if friction {
+            self.friction.insert(hash.clone(), timestamp);
+        }
+        if candidate && !seen.contains(hash.as_str()) {
             self.events.entry(hash).or_insert_with(|| Event {
                 day,
                 signal: signal.into(),
