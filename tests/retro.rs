@@ -21,6 +21,8 @@ const INITIAL: &str = "\
 - CODE-002 | active | 2099-01-01 | Use the original helper.
 ";
 const PROGRAM: &str = include_str!("../retro/program.md");
+const EXAMPLE_SKILL: &str =
+    "---\nname: example\ndescription: 'Use the example skill.'\n---\nCurrent skill body.\n";
 
 struct Fixture {
     root: PathBuf,
@@ -677,8 +679,10 @@ fn owner_votes_override_friction_and_use_the_merge_timestamp() {
 }
 
 #[test]
-fn sends_vote_counts_to_the_editor_only() {
+fn sends_vote_counts_and_local_skill_metadata_to_the_editor() {
     let f = Fixture::new();
+    f.write("skills/example/SKILL.md", EXAMPLE_SKILL);
+    f.commit("Seed example skill", &days_ago(0));
     f.evidence();
     f.vote(0, 3, "CODE-002", 1);
     f.vote(0, 4, "CODE-002", -1);
@@ -976,7 +980,7 @@ fn eval_fixture(scenarios: &[(&str, &str, &str)]) -> Fixture {
     let path = f.root.join("bin/eval-agent");
     fs::write(&path, include_str!("fixtures/retro/eval-agent")).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-    f.write("skills/example/SKILL.md", "current skill");
+    f.write("skills/example/SKILL.md", EXAMPLE_SKILL);
     for &(name, rule, mode) in scenarios {
         f.write(&format!("evals/{name}/fixture/mode"), mode);
         f.write(
