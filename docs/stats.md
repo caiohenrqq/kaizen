@@ -2,7 +2,9 @@
 
 Run `kaizen stats [--weeks N] [--json]` to count friction without model calls. The default covers the current ISO week and the three preceding weeks. Weeks start Monday at midnight UTC and appear oldest first, including empty weeks.
 
-The local table shows session starts and each signal's count and rate per 10 sessions. Breakdowns use the session starts in each harness or repository group as their denominator. Repository groups use the Git toplevel basename captured by the hook. Friction per 10 sessions uses corrections, failure loops, CI-failed PRs and reverts.
+The local table shows session starts and each signal's count and rate per 10 sessions. Breakdowns use the session starts in each harness or repository group as their denominator. Linked worktrees use the repository name from the parent of their shared Git directory. Bare repositories use their directory name with any trailing `.git` removed. Friction per 10 sessions uses corrections, failure loops, CI-failed PRs and reverts.
+
+Codex sessions launched from Claude Code appear as `codex-delegated`. The hook marks their session start, compaction and session end events with `"delegated": true` and skips their agent-written prompts. The `all` row and its rates use local counts from direct sessions. Repository breakdowns include both direct and delegated sessions. Older event lines without the flag count as direct sessions.
 
 For GitHub counts, sign in with `gh` and set `repos = ["owner/name", ...]` in your local `$XDG_CONFIG_HOME/kaizen/config.toml` (default `~/.config/kaizen/config.toml`). Keep the config outside the checkout. Without the file, stats prints a hint to stderr and reports local friction. An empty array also disables GitHub counts.
 
@@ -25,7 +27,7 @@ Use the event's UTC date (`YYYY-MM-DD`), a stable hash of the event, its verdict
 | Field | Value |
 | --- | --- |
 | `week` | ISO week-year and week, such as `2020-W53` |
-| `local` | Counts object described below |
+| `local` | Counts for direct sessions, as shown in the `all` row |
 | `by_harness` | Map from harness name to counts object |
 | `by_repository` | Map from repository basename to counts object. The empty key represents events outside Git |
 | `github` | Object with integer `merged_prs`, `closed_unmerged_prs`, `fixup_commits` (adjusted by the proxy), `ci_failed_prs`, `reverts` and numeric or null `rework_rounds_per_merged_pr`. The object is null when GitHub counts are disabled |
