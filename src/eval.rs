@@ -10,7 +10,7 @@ mod stream;
 
 pub(crate) use baseline::{baseline_names, run_baseline};
 pub(crate) use gate::Gate;
-pub(crate) use history::latest_baselines;
+pub(crate) use history::{EvalRow, latest_baselines};
 use history::{History, Kind};
 
 use crate::{

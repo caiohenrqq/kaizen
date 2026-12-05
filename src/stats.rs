@@ -1,12 +1,14 @@
 mod github;
 
-use crate::{check, date, ledger, local};
+use crate::{
+    check, date,
+    eval::{EvalRow, latest_baselines},
+    ledger, local,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 
 #[derive(Default)]
@@ -70,6 +72,7 @@ struct Week {
     github: github::Counts,
     rule_counts: BTreeMap<String, u32>,
     votes: BTreeMap<String, VoteCounts>,
+    baseline: Vec<EvalRow>,
 }
 
 #[derive(Default)]
@@ -171,6 +174,9 @@ impl Report {
                         + f64::from(week.github.ci_failed_prs) + f64::from(week.github.reverts)
                     ), week.local.sessions),
                 });
+                if let Some(baseline) = baseline_stats(&week.baseline) {
+                    value["baseline"] = baseline;
+                }
                 if self.has_ledger {
                     value["rule_counts"] = json!(week.rule_counts);
                 }
@@ -238,15 +244,20 @@ pub(crate) fn report(
     mut observe: impl FnMut(&str, &Value) -> Result<(), String>,
 ) -> Result<Value, String> {
     let mut report = Report::new(today, weeks)?;
-    read_lines(&state.join(local::EVENT_LOG), true, |line| {
+    local::read_lines(&state.join(local::EVENT_LOG), true, |line| {
         let event: Value = serde_json::from_str(line)
             .map_err(|error| format!("invalid event JSON ({:?})", error.classify()))?;
         count_event(&mut report, &event)?;
         observe(line, &event)
     })?;
-    report.has_ledger = read_lines(&checkout.join(ledger::PATH), false, |line| {
+    report.has_ledger = local::read_lines(&checkout.join(ledger::PATH), false, |line| {
         count_rule(&mut report, line)
     })?;
+    for (day, rows) in latest_baselines(state)? {
+        if let Some(week) = report.week_mut(day) {
+            week.baseline = rows;
+        }
+    }
     report.has_github = github::collect(repos, &mut report)?;
     Ok(report.json())
 }
@@ -256,34 +267,6 @@ pub(crate) fn repos() -> Result<BTreeSet<(String, String)>, String> {
         .ok_or("set XDG_CONFIG_HOME or HOME to locate the stats config")?
         .join("config.toml");
     github::read_repos(&config)
-}
-
-fn read_lines(
-    path: &Path,
-    append_only: bool,
-    mut read: impl FnMut(&str) -> Result<(), String>,
-) -> Result<bool, String> {
-    let input = match File::open(path) {
-        Ok(input) => input,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(format!("{}: {error}", path.display())),
-    };
-    let context = |error| format!("{}: {error}", path.display());
-    if append_only {
-        // Take a snapshot boundary under the writer's lock and release it before parsing.
-        input.lock_shared().map_err(context)?;
-    }
-    let length = input.metadata().map_err(context)?.len();
-    if append_only {
-        input.unlock().map_err(context)?;
-    }
-    for (index, line) in BufReader::new(input.take(length)).lines().enumerate() {
-        let result = line
-            .map_err(|error| error.to_string())
-            .and_then(|line| read(&line));
-        result.map_err(|error| format!("{}:{}: {error}", path.display(), index + 1))?;
-    }
-    Ok(true)
 }
 
 fn count_event(report: &mut Report, event: &Value) -> Result<(), String> {
@@ -357,6 +340,26 @@ fn display_rate(value: &Value) -> String {
         .map_or_else(|| "-".into(), |number| format!("{number:.1}"))
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "reporting averages and rates as floats"
+)]
+fn baseline_stats(rows: &[EvalRow]) -> Option<Value> {
+    if rows.is_empty() {
+        return None;
+    }
+    let runs = rows.iter().map(|row| row.runs as f64).sum::<f64>();
+    let passed = rows.iter().map(|row| row.passed_items as f64).sum::<f64>();
+    let items = rows.iter().map(|row| row.total_items as f64).sum::<f64>();
+    let tokens = rows.iter().map(|row| row.tokens() as f64).sum::<f64>();
+    let cost = rows.iter().map(|row| row.cost_usd).sum::<f64>();
+    Some(json!({
+        "pass_rate": (items > 0.0).then(|| passed / items),
+        "mean_tokens": tokens / runs,
+        "mean_cost_usd": cost / runs,
+    }))
+}
+
 fn print_table(report: &Value) {
     let Some(weeks) = report["weeks"].as_array() else {
         return;
@@ -405,6 +408,16 @@ fn print_table(report: &Value) {
                     println!("{:57}  {group} {name:?}", "");
                 }
             }
+        }
+        let baseline = &week["baseline"];
+        if let (Some(tokens), Some(cost)) = (
+            baseline["mean_tokens"].as_f64(),
+            baseline["mean_cost_usd"].as_f64(),
+        ) {
+            let pass = baseline["pass_rate"]
+                .as_f64()
+                .map_or_else(|| "-".into(), |rate| format!("{:.1}%", rate * 100.0));
+            println!("  Baseline {pass} pass, {tokens:.1} tokens and ${cost:.4} per run");
         }
         if let Some(counts) = week["rule_counts"].as_object() {
             for (rule, count) in counts {
