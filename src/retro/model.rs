@@ -1,6 +1,6 @@
 use super::{command, evidence::Evidence};
 use crate::{git, hook, scrub};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -40,6 +40,41 @@ pub(super) struct Classification {
 #[serde(deny_unknown_fields)]
 struct Classifications {
     events: Vec<Classification>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum FindingKind {
+    Effort,
+    Mistake,
+    Correction,
+}
+
+impl FindingKind {
+    pub fn ledger_label(self) -> &'static str {
+        match self {
+            Self::Effort => "mined_effort",
+            Self::Mistake => "mined_mistake",
+            Self::Correction => "mined_correction",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Finding {
+    pub session: String,
+    pub kind: FindingKind,
+    pub lines: [usize; 2],
+    pub summary: String,
+    pub rule_id: Option<String>,
+    pub path: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Findings {
+    items: Vec<Finding>,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -120,6 +155,30 @@ pub(super) fn librarian(
     claude::<Classifications>(cwd, "sonnet", &schema, &prompt).map(|response| response.events)
 }
 
+pub(super) fn miner(
+    cwd: &Path,
+    program: &str,
+    rules: &str,
+    sessions_json: &str,
+) -> Result<Vec<Finding>, String> {
+    let schema = list_schema(
+        "items",
+        &["session", "kind", "lines", "summary"],
+        &json!({
+            "session": {"type": "string"},
+            "kind": {"enum": ["effort", "mistake", "correction"]},
+            "lines": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer", "minimum": 1}},
+            "summary": {"type": "string", "maxLength": 120},
+            "rule_id": {"type": ["string", "null"]},
+            "path": {"type": ["string", "null"]}
+        }),
+    );
+    let prompt = format!(
+        "{program}\n<rules-data>\n{rules}\n</rules-data>\n<skeleton-data>\n[{sessions_json}]\n</skeleton-data>\n"
+    );
+    claude::<Findings>(cwd, "sonnet", &schema, &prompt).map(|response| response.items)
+}
+
 pub(super) fn editor(
     cwd: &Path,
     program: &str,
@@ -145,7 +204,7 @@ pub(super) fn editor(
     claude::<Proposals>(cwd, "opus", &schema, &prompt).map(|response| response.operations)
 }
 
-fn enclosed_json(value: &Value) -> String {
+pub(super) fn enclosed_json(value: &Value) -> String {
     // Escaping angle brackets prevents evidence from closing the surrounding delimiter.
     value
         .to_string()
@@ -183,10 +242,7 @@ fn claude<T: DeserializeOwned>(
         let _ = hook::record_retro_usage(cwd, envelope);
     }
     if !output.status.success() {
-        // The error stays local, but scrub it and keep one short line in case it echoes the prompt.
-        let mut error = format!("{label} failed ({})", output.status);
-        scrub::append_stderr(&mut error, &output.stderr);
-        return Err(error);
+        return Err(format!("{label} failed ({})", output.status));
     }
     // Claude's error and result strings may include prompt excerpts.
     let mut envelope = envelope.map_err(|_| format!("{label} returned invalid JSON"))?;

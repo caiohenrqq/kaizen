@@ -1110,3 +1110,195 @@ fn incomplete_valid_comparisons_ship_as_trials() {
         f.assert_no_publish();
     }
 }
+
+fn mining_claude(f: &Fixture, session: &str, secret: &str) {
+    let projects = f.root.join("home/.claude/projects/example");
+    let subagents = projects.join(session).join("subagents");
+    fs::create_dir_all(&subagents).unwrap();
+    let transcript = projects.join(format!("{session}.jsonl"));
+    let mut file = File::create(&transcript).unwrap();
+    let prompt = json!({
+        "type":"user", "uuid":"prompt",
+        "message":{"content": format!("Use the shared fixture <pasted_content index=\"1\">pasted-marker</pasted_content> for the next run. <task-notification>task-marker</task-notification> <system-reminder>reminder-marker</system-reminder> <command-name>command-marker</command-name> {secret}")}
+    });
+    let call =
+        json!({"type":"tool_use","id":"call","name":"Bash","input":{"command":"check fixture"}});
+    for entry in [
+        prompt.clone(),
+        prompt,
+        json!({"type":"user","isMeta":true,"message":{"content":"meta-marker"}}),
+        json!({"type":"assistant","message":{"id":"msg","content":[call.clone()],"usage":{"input_tokens":10,"output_tokens":1}}}),
+        json!({"type":"assistant","message":{"id":"msg","content":[call],"usage":{"input_tokens":10,"output_tokens":4}}}),
+        json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call","is_error":true,"content":"output-marker"}]}}),
+    ] {
+        writeln!(file, "{entry}").unwrap();
+    }
+    writeln!(file, "oversized-marker{}", " ".repeat(4 * 1024 * 1024)).unwrap();
+    for entry in [
+        json!({"type":"system","subtype":"compact_boundary"}),
+        json!({"type":"user","message":{"content":"Survived the oversized record."}}),
+    ] {
+        writeln!(file, "{entry}").unwrap();
+    }
+    fs::write(
+        subagents.join("worker.jsonl"),
+        format!("{}\n{}\n",
+            json!({"type":"user","message":{"content":"subagent-prompt-marker"}}),
+            json!({"type":"assistant","message":{"id":"sub","content":[{"type":"tool_use","name":"Read","input":{"file_path":"fixture"}}],"usage":{"input_tokens":3,"output_tokens":2}}})
+        ),
+    ).unwrap();
+    fs::write(
+        projects.join("delegated.jsonl"),
+        "{\"type\":\"user\",\"message\":{\"content\":\"delegated-marker\"}}",
+    )
+    .unwrap();
+}
+
+fn mining_codex(f: &Fixture, session: &str) -> PathBuf {
+    let codex_home = f.root.join("codex");
+    let rollouts = codex_home.join("sessions/2021/01/01");
+    fs::create_dir_all(&rollouts).unwrap();
+    let mut rollout =
+        File::create(rollouts.join(format!("rollout-2021-01-01T00-00-00-{session}.jsonl")))
+            .unwrap();
+    let delta = json!({"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":9,"output_tokens":2}}}});
+    for entry in [
+        json!({"type":"event_msg","payload":{"type":"user_message","message":"Verifique os erros novamente."}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"injected-marker"}]}}),
+        json!({"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"exec","arguments":"{\"cmd\":\"check fixtures\"}"}}),
+        json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"exec","output":"Exit code: 1\ncodex-output-marker"}}),
+        delta.clone(),
+        delta,
+    ] {
+        writeln!(rollout, "{entry}").unwrap();
+    }
+    codex_home
+}
+
+#[test]
+fn mines_direct_transcripts_and_publishes_only_validated_findings() {
+    let f = Fixture::new();
+    let secret = format!("{}{}", "ghp_", "z".repeat(30));
+    let claude = "mining-claude";
+    let codex = "0176bb3e-7000-7000-8000-000000000001";
+    mining_claude(&f, claude, &secret);
+    let codex_home = mining_codex(&f, codex);
+    for (session, harness, delegated) in [
+        (claude, "claude", false),
+        (codex, "codex", false),
+        ("delegated", "claude", true),
+    ] {
+        let cwd = f.repo.join("rules");
+        f.log(
+            &json!({"timestamp":unix_time_ms(), "signal":"session_end","harness":harness,
+            "session_id":session, "delegated":delegated, "cwd":cwd}),
+        );
+    }
+
+    let dir = f.state.join("skeletons");
+    fs::create_dir(&dir).unwrap();
+    let stale = dir.join("stale.txt");
+    let file = File::create(&stale).unwrap();
+    file.set_modified(SystemTime::now() - std::time::Duration::from_hours(36 * 24))
+        .unwrap();
+    let retro = |args: &[&str]| {
+        success(
+            f.retro_command("mining", args)
+                .env("FIXTURE_SECRET", &secret)
+                .env("CODEX_HOME", &codex_home)
+                .output()
+                .unwrap(),
+        )
+    };
+    let dry = retro(&["--dry-run"]);
+    assert!(!stale.exists());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+    let skeleton_path = dir.join(format!("claude-{claude}.txt"));
+    assert_eq!(
+        fs::metadata(&skeleton_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let skeleton = fs::read_to_string(skeleton_path).unwrap();
+    assert_eq!(skeleton.matches(" owner: ").count(), 2);
+    assert_eq!(skeleton.matches(" tool: ").count(), 2);
+    assert!(skeleton.contains("tokens: 14\n"));
+    assert!(skeleton.contains("tokens: 5\n"));
+    assert!(skeleton.contains("error: output-marker"));
+    assert!(skeleton.contains("compact: context compacted"));
+    assert!(skeleton.contains("Survived the oversized record."));
+    assert!(skeleton.contains("[pasted]"));
+    let miner_input = fs::read_to_string(f.root.join("miner-input.json")).unwrap();
+    for marker in [
+        &secret,
+        "pasted-marker",
+        "task-marker",
+        "reminder-marker",
+        "command-marker",
+        "meta-marker",
+        "oversized-marker",
+        "subagent-prompt-marker",
+        "injected-marker",
+        "delegated-marker",
+    ] {
+        assert!(!miner_input.contains(marker), "{marker}");
+    }
+    let rollout = fs::read_to_string(dir.join(format!("codex-{codex}.txt"))).unwrap();
+    assert_eq!(rollout.matches(" owner: ").count(), 1);
+    assert_eq!(rollout.matches(" tokens: ").count(), 1);
+    assert!(rollout.contains("3 error: Exit code: 1 codex-output-marker"));
+    assert!(rollout.contains("4 tokens: 11"));
+
+    retro(&[]);
+    let ledger = f.remote(&["show", &format!("main:{LEDGER}")]);
+    let body = fs::read_to_string(f.root.join("pr-1.md")).unwrap();
+    let summary = f.summary().1;
+    for text in [&dry, &ledger, &body, &summary] {
+        assert!(text.contains("Prefer the reusable test helper."));
+        assert!(!text.contains(&secret));
+        assert!(!text.contains("This cause was deleted."));
+        assert!(!text.contains("This came from tool output."));
+        assert!(!text.contains("Use the shared fixture"));
+    }
+    assert!(ledger.contains("mined_correction\tCODE-002"));
+    assert!(
+        f.remote(&["show", "main:rules/AGENTS.md"])
+            .contains("CODE-003 | trial")
+    );
+    let log = fs::read_to_string(f.state.join("events.jsonl")).unwrap();
+    assert!(
+        log.lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .any(|event| {
+                event["session_id"] == "sample-retro-miner"
+                    && event["signal"] == "session_usage"
+                    && event["retro"] == true
+                    && event["tokens"]["input"] == 13
+                    && event["tokens"]["output"] == 5
+            })
+    );
+    f.assert_clean();
+}
+
+#[test]
+fn batches_skeletons_within_the_miner_input_budget() {
+    let f = Fixture::new();
+    let projects = f.root.join("home/.claude/projects/example");
+    fs::create_dir_all(&projects).unwrap();
+    let prompt = json!({"type":"user", "message":{"content":"sample ".repeat(50)}});
+    for session in 0..7 {
+        let id = format!("batch-{session}");
+        let mut file = File::create(projects.join(format!("{id}.jsonl"))).unwrap();
+        for number in 0..160 {
+            let mut entry = prompt.clone();
+            entry["uuid"] = json!(format!("prompt-{number}"));
+            writeln!(file, "{entry}").unwrap();
+        }
+        f.log(&json!({"timestamp":unix_time_ms(), "signal":"session_end",
+            "harness":"claude", "session_id":id}));
+    }
+    success(f.retro("batching", &["--dry-run"]));
+    assert_eq!(
+        fs::read_to_string(f.root.join("miner-batches")).unwrap(),
+        "3\n3\n1\n"
+    );
+}

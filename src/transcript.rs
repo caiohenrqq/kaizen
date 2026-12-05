@@ -1,3 +1,7 @@
+mod skeleton;
+
+pub(crate) use skeleton::Skeleton;
+
 use crate::{date, local};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -88,6 +92,17 @@ pub(crate) fn claude_tokens(path: &Path) -> Option<local::Tokens> {
                 total
             })
     })
+}
+
+pub(crate) fn claude_transcript(session: &str) -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let name = format!("{session}.jsonl");
+    fs::read_dir(home.join(".claude/projects"))
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path().join(&name))
+        .filter(|path| path.is_file())
+        .min()
 }
 
 pub(crate) fn codex_rollout(session: &str, now: SystemTime) -> Option<PathBuf> {

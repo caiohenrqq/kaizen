@@ -148,10 +148,10 @@ impl Rules {
             let hashes: BTreeSet<_> = proposal.evidence.iter().map(String::as_str).collect();
             if hashes.len() < 2 || !hashes.is_subset(lessons) {
                 return Err(format!(
-                    "{id} requires at least 2 distinct new lesson hashes"
+                    "{id} requires at least 2 distinct new lesson hashes or mined evidence hashes"
                 ));
             }
-            if !super::model::one_line(&proposal.reason, 240) {
+            if !evidence.public_text(&proposal.reason, 240) {
                 return Err(format!("{id} requires a redacted one-line reason"));
             }
             if proposal.text.is_some() != matches!(proposal.op, Kind::Add | Kind::Reword)

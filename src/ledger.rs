@@ -36,6 +36,7 @@ impl<'a> Row<'a> {
 
     pub fn is_tagged_event(&self) -> bool {
         !self.rule.is_empty()
+            && !self.verdict.starts_with("mined_")
             && !matches!(
                 self.verdict,
                 "kept" | "reverted" | "not_enough_data" | EVAL_WORSE
