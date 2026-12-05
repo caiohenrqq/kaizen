@@ -6,7 +6,7 @@ pub(crate) use skeleton::Skeleton;
 
 use crate::{date, local};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -77,23 +77,96 @@ fn claude_usage(entry: &Value) -> Option<(&str, local::Tokens)> {
         .flatten()
 }
 
-pub(crate) fn claude_tokens(path: &Path) -> Option<local::Tokens> {
+#[derive(Default)]
+pub(crate) struct Metadata {
+    pub models: BTreeSet<String>,
+    pub versions: BTreeSet<String>,
+    pub tokens: Option<local::Tokens>,
+    pub loaded_skills: BTreeMap<String, String>,
+    pub changed_skill: bool,
+}
+
+impl Metadata {
+    pub fn observe(&mut self, harness: crate::hook::Harness, entry: &Value) {
+        use crate::hook::Harness::{Claude, Codex};
+        let (model, version) = match (harness, entry["type"].as_str()) {
+            (Claude, Some("system")) if entry["subtype"] == "init" => {
+                (&entry["model"], &entry["claude_code_version"])
+            }
+            (Claude, Some("attachment")) if entry["attachment"]["type"] == "model" => (
+                &entry["attachment"]["identity"]["modelId"],
+                &entry["version"],
+            ),
+            (Claude, Some("attachment")) if entry["attachment"]["type"] == "invoked_skills" => {
+                for skill in entry["attachment"]["skills"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                {
+                    if let (Some(path), Some(content)) =
+                        (skill["path"].as_str(), skill["content"].as_str())
+                    {
+                        let hash = crate::hook::config::digest(content);
+                        self.changed_skill |= self
+                            .loaded_skills
+                            .insert(path.into(), hash.clone())
+                            .is_some_and(|previous| previous != hash);
+                    }
+                }
+                (&Value::Null, &entry["version"])
+            }
+            (Claude, _) => (&entry["message"]["model"], &entry["version"]),
+            (Codex, Some("turn_context")) => (&entry["payload"]["model"], &Value::Null),
+            (Codex, Some("session_meta")) => (&Value::Null, &entry["payload"]["cli_version"]),
+            _ => return,
+        };
+        if let Some(model) = model
+            .as_str()
+            .filter(|name| !name.is_empty() && *name != "<synthetic>")
+        {
+            self.models.insert(model.into());
+        }
+        if let Some(version) = version.as_str().filter(|version| !version.is_empty()) {
+            self.versions.insert(version.into());
+        }
+    }
+}
+
+pub(crate) fn initial_version(path: &Path, harness: crate::hook::Harness) -> Option<String> {
+    let mut metadata = Metadata::default();
+    let reader = BufReader::new(open_regular(path).ok()?).take(64 * 1024);
+    for line in reader.lines().take(8).map_while(Result::ok) {
+        if let Ok(entry) = serde_json::from_str(&line) {
+            metadata.observe(harness, &entry);
+            if let Some(version) = metadata.versions.pop_first() {
+                return Some(version);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn claude_metadata(path: &Path) -> Option<Metadata> {
+    let mut metadata = Metadata::default();
     let mut messages = HashMap::new();
     claude_entries(path, &mut |entry, _| {
+        metadata.observe(crate::hook::Harness::Claude, entry);
         if let Some((id, tokens)) = claude_usage(entry) {
             // The final block can carry a newer usage count for the same message.
             messages.insert(id.to_owned(), tokens);
         }
     })
     .ok()?;
-    (!messages.is_empty()).then(|| {
-        messages
-            .into_values()
-            .fold(local::Tokens::default(), |mut total, tokens| {
+    if !messages.is_empty() {
+        metadata.tokens = Some(messages.into_values().fold(
+            local::Tokens::default(),
+            |mut total, tokens| {
                 total.add(tokens);
                 total
-            })
-    })
+            },
+        ));
+    }
+    Some(metadata)
 }
 
 pub(crate) fn claude_transcript(session: &str) -> Option<PathBuf> {
@@ -155,13 +228,14 @@ fn codex_usage(entry: &Value) -> Option<local::Tokens> {
     })
 }
 
-pub(crate) fn codex_tokens(path: &Path) -> Option<local::Tokens> {
-    let mut latest = None;
+pub(crate) fn codex_metadata(path: &Path) -> Option<Metadata> {
+    let mut metadata = Metadata::default();
     entries(path, &mut |entry| {
+        metadata.observe(crate::hook::Harness::Codex, entry);
         if let Some(tokens) = codex_usage(entry) {
-            latest = Some(tokens);
+            metadata.tokens = Some(tokens);
         }
     })
     .ok()?;
-    latest
+    Some(metadata)
 }

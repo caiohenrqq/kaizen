@@ -4,6 +4,7 @@ use serde_json::Value;
 
 #[derive(Default)]
 pub(super) struct Events {
+    pub metadata: crate::transcript::Metadata,
     pub tokens: Option<Tokens>,
     pub cost: Option<f64>,
     pub failed: bool,
@@ -23,6 +24,7 @@ impl Events {
                 error.column()
             )
         })?;
+        self.metadata.observe(harness, &event);
         match harness {
             Harness::Claude => self.claude(&event),
             Harness::Codex => self.codex(&event),
