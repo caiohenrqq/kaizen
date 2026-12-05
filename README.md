@@ -115,8 +115,6 @@ Run `kaizen stats` to see friction and token usage across the current ISO week a
 Use `--weeks N` to change the window or `--json` to get machine-readable output.
 Stats counts local events and can include GitHub outcomes from repositories you configure.
 
-Vote on a rule by typing `+DOC-002` to support it or `-DOC-002` to oppose it in a direct Claude Code or Codex prompt. Use an uppercase rule ID and put each marker at the start of the prompt or after whitespace. You can include several votes in one prompt. The hook records each vote locally without a text snippet, and `kaizen stats` shows the weekly totals.
-
 See the [stats reference](docs/stats.md) for setup, counting rules, and output formats.
 
 ### Retro

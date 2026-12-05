@@ -405,14 +405,7 @@ impl Verdict {
     }
 }
 
-fn verdict(before: (usize, usize), after: (usize, usize), votes: i64) -> Verdict {
-    if votes != 0 {
-        return if votes < 0 {
-            Verdict::Reverted
-        } else {
-            Verdict::Kept
-        };
-    }
+fn verdict(before: (usize, usize), after: (usize, usize)) -> Verdict {
     if before.1 < MIN_SESSIONS || after.1 < MIN_SESSIONS {
         return Verdict::NotEnoughData;
     }
@@ -477,14 +470,7 @@ pub(super) fn judge(
         };
         let before = metrics(trial.changed.saturating_sub(WINDOW), trial.changed);
         let after = metrics(trial.changed, trial.changed + WINDOW);
-        let after_window = trial.changed..trial.changed + WINDOW;
-        let votes = evidence
-            .votes
-            .iter()
-            .filter(|(stamp, rule, _)| rule == id && after_window.contains(stamp))
-            .map(|(_, _, value)| value)
-            .sum();
-        let outcome = verdict(before, after, votes);
+        let outcome = verdict(before, after);
         let hash = format!("judge:{week}:{}:{id}", trial.revision);
         if rows.iter().any(|row| row.hash == hash) {
             continue;
@@ -500,12 +486,16 @@ pub(super) fn judge(
             Verdict::NotEnoughData => {}
         }
         judgments.push(Judgment {
-            kind: if trial.previous.is_some() { Kind::Reword } else { Kind::Add },
+            kind: if trial.previous.is_some() {
+                Kind::Reword
+            } else {
+                Kind::Add
+            },
             id: trial.id,
             hash,
             verdict: outcome,
             summary: format!(
-                "{} covered friction events in {} sessions before. {} in {} sessions after. Net vote {votes}.",
+                "{} covered friction events in {} sessions before. {} in {} sessions after.",
                 before.0, before.1, after.0, after.1
             ),
         });
@@ -519,13 +509,11 @@ mod tests {
 
     #[test]
     fn judges_normalized_friction_and_requires_five_sessions_per_window() {
-        assert_eq!(verdict((4, 5), (2, 5), 0), Verdict::Kept);
-        assert_eq!(verdict((4, 10), (2, 5), 0), Verdict::Kept);
-        assert_eq!(verdict((2, 10), (2, 5), 0), Verdict::Kept);
-        assert_eq!(verdict((2, 10), (3, 5), 0), Verdict::Reverted);
-        assert_eq!(verdict((4, 4), (0, 5), 0), Verdict::NotEnoughData);
-        assert_eq!(verdict((0, 5), (4, 4), 0), Verdict::NotEnoughData);
-        assert_eq!(verdict((0, 0), (0, 0), -1), Verdict::Reverted);
-        assert_eq!(verdict((0, 5), (9, 5), 1), Verdict::Kept);
+        assert_eq!(verdict((4, 5), (2, 5)), Verdict::Kept);
+        assert_eq!(verdict((4, 10), (2, 5)), Verdict::Kept);
+        assert_eq!(verdict((2, 10), (2, 5)), Verdict::Kept);
+        assert_eq!(verdict((2, 10), (3, 5)), Verdict::Reverted);
+        assert_eq!(verdict((4, 4), (0, 5)), Verdict::NotEnoughData);
+        assert_eq!(verdict((0, 5), (4, 4)), Verdict::NotEnoughData);
     }
 }

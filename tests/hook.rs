@@ -223,43 +223,22 @@ fn captures_repository_names_for_linked_worktrees_and_bare_repositories() {
 }
 
 #[test]
-fn captures_owner_votes_and_corrections_on_separate_lines() {
+fn rule_markers_only_produce_an_event_on_a_correction() {
     let fixture = Fixture::new();
     let event = "claude:UserPromptSubmit";
     let mut payload = fixture.payload(event);
-    payload["prompt"] = "+DOC-002".into();
-    fixture.hook(event, &payload);
-    payload["prompt"] = "No, use tabs. -DOC-002,\n+CODE-001\u{00a0}+DOC-002.".into();
-    fixture.hook(event, &payload);
-
-    let log = fixture.log();
-    let [single, down, other, up, correction] = log.as_slice() else {
-        panic!("expected five signals, found {}", log.len());
-    };
-    for (record, rule, value) in [
-        (single, "DOC-002", 1),
-        (down, "DOC-002", -1),
-        (other, "CODE-001", 1),
-        (up, "DOC-002", 1),
-    ] {
-        assert_eq!(record["signal"], "vote");
-        assert_eq!(record["rule_id"], rule);
-        assert_eq!(record["value"], value);
-        assert!(record.get("snippet").is_none());
-    }
-    assert_eq!(correction["signal"], "correction");
-    assert!(correction["snippet"].is_string());
-}
-
-#[test]
-fn skips_vote_marker_near_misses() {
-    let fixture = Fixture::new();
-    let event = "codex:UserPromptSubmit";
-    let mut payload = fixture.payload(event);
-    payload["prompt"] =
-        "e-mail x+DOC-002 +doc-002 -DOC-02 +DOC-0023 +DOC-002x +DOC-002-extra".into();
+    payload["prompt"] = "+DOC-002 -DOC-002".into();
     fixture.hook(event, &payload);
     assert!(!fixture.root.join("state").exists());
+
+    payload["prompt"] = "No, use tabs. -DOC-002 +DOC-002".into();
+    fixture.hook(event, &payload);
+    let log = fixture.log();
+    let [correction] = log.as_slice() else {
+        panic!("expected one correction, found {}", log.len());
+    };
+    assert_eq!(correction["signal"], "correction");
+    assert!(correction["snippet"].is_string());
 }
 
 #[test]
@@ -275,7 +254,7 @@ fn delegated_codex_skips_prompt_signals_and_keeps_lifecycle_events() {
     ] {
         let mut payload = fixture.payload(event);
         if event == "codex:UserPromptSubmit" {
-            payload["prompt"] = "No, use tabs. +DOC-002".into();
+            payload["prompt"] = "No, use tabs.".into();
         }
         fixture.hook(event, &payload);
     }
@@ -510,7 +489,7 @@ fn marks_claude_under_codex_as_delegated_and_ignores_its_prompts() {
     fixture.claudecode = true;
     let prompt = "claude:UserPromptSubmit";
     let mut payload = fixture.payload(prompt);
-    payload["prompt"] = "No, use tabs. +DOC-002".into();
+    payload["prompt"] = "No, use tabs.".into();
     fixture.hook(prompt, &payload);
     let end = "claude:SessionEnd";
     fixture.hook(end, &fixture.payload(end));
@@ -525,7 +504,7 @@ fn marks_sessions_launched_with_the_delegation_marker() {
     fixture.marked = true;
     let prompt = "codex:UserPromptSubmit";
     let mut payload = fixture.payload(prompt);
-    payload["prompt"] = "No, use tabs. +DOC-002".into();
+    payload["prompt"] = "No, use tabs.".into();
     fixture.hook(prompt, &payload);
     let end = "codex:SessionEnd";
     fixture.hook(end, &fixture.payload(end));

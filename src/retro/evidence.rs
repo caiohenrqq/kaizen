@@ -33,7 +33,6 @@ pub(super) struct Evidence {
     pub correction_sessions: BTreeSet<String>,
     pub week_start: u64,
     pub friction: BTreeMap<String, u64>,
-    pub votes: Vec<(u64, String, i64)>,
     private: BTreeSet<String>,
     configured_repos: BTreeSet<String>,
     phrases: BTreeSet<String>,
@@ -106,7 +105,6 @@ impl Evidence {
             correction_sessions: BTreeSet::new(),
             week_start: 0,
             friction: BTreeMap::new(),
-            votes: Vec::new(),
             private: BTreeSet::new(),
             configured_repos: repos.iter().map(|(_, name)| name.clone()).collect(),
             phrases: BTreeSet::new(),
@@ -169,23 +167,15 @@ impl Evidence {
     ) -> Result<(), String> {
         self.protect_event(event);
         let signal = event["signal"].as_str().ok_or("missing event signal")?;
-        let timestamp = event["timestamp"]
-            .as_u64()
-            .ok_or("invalid event timestamp")?;
-        if signal == "vote" {
-            if timestamp >= earliest
-                && let Some((id, value)) = stats::owner_vote(event)?
-            {
-                self.votes.push((timestamp, id.into(), value));
-            }
-            return Ok(());
-        }
         if !matches!(
             signal,
             "session_start" | "session_end" | "correction" | "failure_loop" | "compaction"
         ) {
             return Ok(());
         }
+        let timestamp = event["timestamp"]
+            .as_u64()
+            .ok_or("invalid event timestamp")?;
         let day = date::day_from_millis(timestamp);
         let project = event["repo"].as_str();
         let session = event["session_id"].as_str();

@@ -87,10 +87,9 @@ case "$model" in
             '
         ;;
     opus)
-        if [ "$RETRO_CASE" = editor-votes ]; then
+        if [ "$RETRO_CASE" = editor-skills ]; then
             printf '%s\n' "$prompt" | sed -n '/^<editor-data>$/,/^<\/editor-data>$/p' | sed '1d;$d' |
-                jq -e '.weekly_votes[-1].votes["CODE-002"] == {up: 1, down: 2} and
-                    .skills == [{name: "example", description: "Use the example skill."}]' >/dev/null
+                jq -e '.skills == [{name: "example", description: "Use the example skill."}]' >/dev/null
         fi
         printf '%s\n' "$prompt" | sed -n '/^<editor-data>$/,/^<\/editor-data>$/p' | sed '1d;$d' |
             jq --arg mode "$RETRO_CASE" '
