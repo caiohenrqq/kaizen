@@ -53,3 +53,4 @@ Write each rule as `- ID | status | YYYY-MM-DD | instruction`. Start section des
 - VERIFY-002 | active | 2027-03-04 | Provide a safe local build configuration when delegating UI verification. Keep verification writes off production systems.
 - VERIFY-003 | active | 2027-03-04 | Get approval on a sketch or reference before delegating a new screen layout.
 - DOC-001 | active | 2027-03-04 | Add release and CI badges only after verifying that the releases and workflows exist.
+- RULE-001 | active | 2027-03-04 | Use the kaizen-hotfix skill when evidence repeats or the owner requests a shared rule change.
