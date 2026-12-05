@@ -6,15 +6,12 @@ use std::path::Path;
 
 pub(super) fn changes(cwd: &Path) -> Result<Vec<String>, String> {
     let mut sources = BTreeMap::<(&str, String), Vec<&str>>::new();
-    let manifest = optional(&cwd.join(install::MANIFEST))?;
+    let manifest = cwd.join(install::MANIFEST);
+    let contents = optional(&manifest)?;
     let notice = optional(&cwd.join("NOTICE"))?;
-    for line in manifest
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-    {
-        let (repo, pin, path) = install::parse_pin(line).ok_or("invalid upstream skill pin")?;
-        sources.entry((repo, pin)).or_default().push(path);
+    for pin in install::manifest_pins(&manifest, &contents) {
+        let install::Pin { repo, commit, path } = pin?;
+        sources.entry((repo, commit)).or_default().push(path);
     }
     let mut repo = None;
     let mut pin = None;

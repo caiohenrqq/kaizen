@@ -19,6 +19,7 @@ const HELP: &str = concat!(
 
 Commands:
   check <FILE>                             Validate a shared rules file
+  check --skills                           Validate local skills and check upstream names
   check --core-unchanged <BASE>            Validate rules and compare Core with BASE
   hook <EVENT>                             Capture a local hook signal from stdin
   hotfix --rule <ID> --evidence <SUMMARY>  Submit a rule trial from this checkout
@@ -86,6 +87,7 @@ fn fixed_command(
             println!("kaizen {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        (Some("check"), Some(flag), None) if flag == "--skills" => check::skills::run(),
         (Some("check"), Some(path), None) if path != "--core-unchanged" => check::run(path),
         (Some("check"), Some(flag), Some(base))
             if flag == "--core-unchanged" && args.next().is_none() =>

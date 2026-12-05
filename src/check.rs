@@ -1,3 +1,5 @@
+pub(crate) mod skills;
+
 use crate::date::{parse_day, today};
 use std::ffi::OsStr;
 use std::fs;

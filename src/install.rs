@@ -39,21 +39,12 @@ pub(crate) fn run(plan: bool) -> Result<(), String> {
     let contents = read_manifest(&manifest)?;
     let mut checkouts: Vec<Checkout<'_>> = Vec::new();
     let mut pending_skills = Vec::new();
-    for (index, line) in contents.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let (repo, commit, path) = parse_pin(line).ok_or_else(|| {
-            format!(
-                "{}:{}: expected owner/repo full-commit path/to/skill-dir",
-                manifest.display(),
-                index + 1
-            )
-        })?;
+    for pin in manifest_pins(&manifest, &contents) {
+        let pin = pin?;
+        let Pin { repo, commit, path } = pin;
         let store = home.join(STORE).join(repo).join(&commit);
         let source = store.join(path);
-        let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
+        let name = pin_name(path);
         for dir in SKILL_DIRS {
             let target = home.join(dir).join(name);
             if links.iter().any(|link| link.target == target) {
@@ -164,7 +155,7 @@ impl Link {
     }
 }
 
-fn local_skills(dir: &Path) -> Result<Vec<OsString>, String> {
+pub(crate) fn local_skills(dir: &Path) -> Result<Vec<OsString>, String> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -196,6 +187,42 @@ fn read_manifest(path: &Path) -> Result<String, String> {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
         Err(error) => Err(path_error(path, &error)),
     }
+}
+
+pub(crate) struct Pin<'a> {
+    pub repo: &'a str,
+    pub commit: String,
+    pub path: &'a str,
+}
+
+pub(crate) fn manifest_pins<'a>(
+    manifest: &'a Path,
+    contents: &'a str,
+) -> impl Iterator<Item = Result<Pin<'a>, String>> {
+    contents
+        .lines()
+        .enumerate()
+        .filter_map(move |(index, line)| {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            Some(
+                parse_pin(line)
+                    .map(|(repo, commit, path)| Pin { repo, commit, path })
+                    .ok_or_else(|| {
+                        format!(
+                            "{}:{}: expected owner/repo full-commit path/to/skill-dir",
+                            manifest.display(),
+                            index + 1
+                        )
+                    }),
+            )
+        })
+}
+
+pub(crate) fn pin_name(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
 
 pub(crate) fn parse_pin(line: &str) -> Option<(&str, String, &str)> {
