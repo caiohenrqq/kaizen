@@ -1,3 +1,6 @@
+pub(crate) mod config;
+mod stamp;
+
 use crate::{local, scrub, transcript};
 use serde_json::{Value, json};
 use std::fs::{self, File, OpenOptions};
@@ -102,11 +105,34 @@ fn capture(selector: &str, stdin: impl Read) -> Option<()> {
     }
     let now = SystemTime::now();
     let signal = update_streak(&dir, now, harness, session, signal).ok()??;
-    let tokens = (event == "SessionEnd")
-        .then(|| session_tokens(harness, &data, session, now))
+    let lifecycle = matches!(signal, Signal::Start | Signal::End);
+    let path = lifecycle
+        .then(|| transcript_path(harness, &data, session, now))
         .flatten();
-
-    let mut record = event_fields(now, harness, event, session, cwd)?;
+    let metadata = path
+        .as_deref()
+        .filter(|_| matches!(signal, Signal::End))
+        .and_then(|path| match harness {
+            Harness::Claude => transcript::claude_metadata(path),
+            Harness::Codex => transcript::codex_metadata(path),
+        });
+    let mut record = event_fields(
+        now,
+        harness,
+        event,
+        session,
+        (!lifecycle).then(|| repo_name(cwd)).flatten().as_deref(),
+    )?;
+    if lifecycle {
+        stamp::record(
+            &mut record,
+            harness,
+            cwd,
+            &data,
+            path.as_deref(),
+            metadata.as_ref(),
+        );
+    }
     let name = match signal {
         Signal::Correction(snippet) => {
             record["snippet"] = json!(snippet);
@@ -120,7 +146,7 @@ fn capture(selector: &str, stdin: impl Read) -> Option<()> {
             if !delegated {
                 record["cwd"] = json!(cwd);
             }
-            if let Some(tokens) = tokens {
+            if let Some(tokens) = metadata.as_ref().and_then(|meta| meta.tokens) {
                 record["tokens"] = json!(tokens);
             }
             "session_end"
@@ -132,6 +158,9 @@ fn capture(selector: &str, stdin: impl Read) -> Option<()> {
         record["delegated"] = json!(true);
     }
     let log = local::lock_event_log(&dir).ok()?;
+    if lifecycle {
+        stamp::link(&dir, harness, session, &mut record);
+    }
     local::append_event(&log, &record, &mut Vec::new()).ok()
 }
 
@@ -185,14 +214,14 @@ fn event_fields(
     harness: Harness,
     event: &str,
     session: &str,
-    cwd: &Path,
+    repo: Option<&str>,
 ) -> Option<Value> {
     Some(json!({
         "timestamp": now.duration_since(UNIX_EPOCH).ok()?.as_millis(),
         "harness": harness.name(),
         "event": event,
         "session_id": session,
-        "repo": repo_name(cwd),
+        "repo": repo,
     }))
 }
 
@@ -221,7 +250,13 @@ fn record_agent_usage(
     tokens: Option<local::Tokens>,
     kind: &str,
 ) -> Option<()> {
-    let mut record = event_fields(SystemTime::now(), harness, "SessionEnd", session, cwd)?;
+    let mut record = event_fields(
+        SystemTime::now(),
+        harness,
+        "SessionEnd",
+        session,
+        repo_name(cwd).as_deref(),
+    )?;
     record["signal"] = json!("session_usage");
     record[kind] = json!(true);
     record["delegated"] = json!(true);
@@ -232,26 +267,21 @@ fn record_agent_usage(
     local::append_event(&log, &record, &mut Vec::new()).ok()
 }
 
-fn session_tokens(
+fn transcript_path(
     harness: Harness,
     data: &Value,
     session: &str,
     now: SystemTime,
-) -> Option<local::Tokens> {
+) -> Option<std::path::PathBuf> {
     let path = data["transcript_path"]
         .as_str()
         .map(Path::new)
         .filter(|path| path.is_absolute());
-    match harness {
-        Harness::Claude => transcript::claude_tokens(path?),
-        Harness::Codex => {
-            let path = path.map_or_else(
-                || transcript::codex_rollout(session, now),
-                |path| Some(path.into()),
-            )?;
-            transcript::codex_tokens(&path)
-        }
-    }
+    path.map(Path::to_owned).or_else(|| {
+        (harness == Harness::Codex)
+            .then(|| transcript::codex_rollout(session, now))
+            .flatten()
+    })
 }
 
 fn bounded_read(input: impl Read) -> io::Result<Vec<u8>> {

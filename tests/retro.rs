@@ -1155,7 +1155,7 @@ fn retro_evaluates_only_tags_and_retests_disagreement_before_deciding() {
             assert_eq!(row["valid"], runs);
             assert_eq!(row["total_items"], runs);
             assert_eq!(row["passed_items"], passed);
-            assert_eq!(row.as_object().unwrap().len(), 15);
+            assert!(row["config_hash"].is_string());
         }
     }
     f.assert_no_publish();
@@ -2141,6 +2141,10 @@ fn scores_and_deduplicates_corrections_before_using_them_in_friction() {
     assert!(score.contains("Precision 1.000"));
     assert!(score.contains("Recall 1.000"));
     assert!(score.contains("Cost $0.0123"));
+    let rows = fs::read_to_string(f.state.join("evals.jsonl")).unwrap();
+    let row: serde_json::Value = serde_json::from_str(rows.lines().next().unwrap()).unwrap();
+    assert_eq!(row["model"], "example-sonnet");
+    assert!(row["config_hash"].is_string());
 
     let codex_home = correction_sessions(&f);
     let retro = |args: &[&str]| {

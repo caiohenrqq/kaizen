@@ -16,6 +16,8 @@ pub(crate) fn is_classifier(event: &Value) -> bool {
 pub(crate) struct Classification {
     pub predictions: Vec<bool>,
     pub cost_usd: Option<f64>,
+    pub model: Option<String>,
+    pub config_hash: String,
 }
 
 pub(crate) fn classify<'a>(
@@ -42,9 +44,8 @@ pub(crate) fn classify<'a>(
     if prompt.len() > 10_000_000 {
         return Err("weekly correction classifier input exceeds Claude's stdin limit".into());
     }
-    let (response, cost_usd) =
-        retro::structured_claude(cwd, "sonnet", &schema, &prompt, record_usage)?;
-    let response: Response = serde_json::from_value(response)
+    let reply = retro::structured_claude(cwd, "sonnet", &schema, &prompt, record_usage)?;
+    let response: Response = serde_json::from_value(reply.data)
         .map_err(|_| "Claude Sonnet returned invalid correction predictions")?;
     if response.corrections.len() != texts.len() {
         return Err(format!(
@@ -55,7 +56,9 @@ pub(crate) fn classify<'a>(
     }
     Ok(Classification {
         predictions: response.corrections,
-        cost_usd,
+        cost_usd: reply.cost,
+        model: reply.model,
+        config_hash: reply.config_hash,
     })
 }
 

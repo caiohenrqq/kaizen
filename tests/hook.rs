@@ -175,17 +175,10 @@ fn logs_documented_signals_for_both_harnesses() {
                     serde_json::json!(fixture.repo.join("nested"))
                 );
             }
-            assert_eq!(
-                record.as_object().unwrap().len(),
-                match signal {
-                    "correction" => {
-                        assert_eq!(record["source"], "hook");
-                        8
-                    }
-                    "session_end" => 7,
-                    _ => 6,
-                }
-            );
+            if signal == "correction" {
+                assert_eq!(record["source"], "hook");
+            }
+            assert!(record.get("transcript_path").is_none());
         }
     }
 }
@@ -511,4 +504,65 @@ fn marks_sessions_launched_with_the_delegation_marker() {
     let log = fixture.log();
     assert_eq!(log.len(), 1);
     assert_eq!(log[0]["delegated"], true);
+}
+
+#[test]
+fn stamps_config_changes_and_all_transcript_models() {
+    let fixture = Fixture::new();
+    Fixture::git(
+        &fixture.repo,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "Start",
+        ],
+    );
+    let config = fixture.root.join("codex");
+    fs::create_dir_all(&config).unwrap();
+    let rules = fixture.repo.join("shared.md");
+    fs::write(&rules, "Example shared rule").unwrap();
+    std::os::unix::fs::symlink(&rules, config.join("AGENTS.md")).unwrap();
+    let transcript = fixture.root.join("rollout.jsonl");
+    fs::write(
+        &transcript,
+        concat!(
+            "{\"type\":\"session_meta\",\"payload\":{\"cli_version\":\"1.2.3\"}}\n",
+            "{\"type\":\"turn_context\",\"payload\":{\"model\":\"example-a\"}}\n",
+            "{\"type\":\"turn_context\",\"payload\":{\"model\":\"example-b\"}}\n",
+        ),
+    )
+    .unwrap();
+    let start = "codex:SessionStart";
+    let end = "codex:SessionEnd";
+    let run = |name| {
+        let mut payload = fixture.payload(name);
+        payload["transcript_path"] = serde_json::json!(transcript);
+        fixture.hook(name, &payload);
+    };
+    run(start);
+    run(end);
+    run(start);
+    fs::write(
+        fixture.repo.join("AGENTS.md"),
+        "Changed project instructions",
+    )
+    .unwrap();
+    run(end);
+    let log = fixture.log();
+    assert_eq!(log[0]["harness_version"], "1.2.3");
+    assert!(log[0]["rules_commit"].as_str().is_some());
+    assert_eq!(log[0]["config_hash"], log[1]["config_hash"]);
+    assert_eq!(log[1]["mixed"], false);
+    assert_eq!(
+        log[3]["models"],
+        serde_json::json!(["example-a", "example-b"])
+    );
+    assert_eq!(log[3]["mixed"], true);
+    assert_ne!(log[2]["config_hash"], log[3]["config_hash"]);
 }

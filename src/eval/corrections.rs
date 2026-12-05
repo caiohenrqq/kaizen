@@ -24,6 +24,8 @@ struct Score {
     precision: f64,
     recall: f64,
     cost_usd: f64,
+    model: Option<String>,
+    config_hash: String,
 }
 
 fn passes(precision: f64, recall: f64) -> bool {
@@ -103,6 +105,8 @@ pub(super) fn run(cwd: &Path, runs: usize, json: bool) -> Result<bool, String> {
             precision,
             recall,
             cost_usd,
+            model: response.model,
+            config_hash: response.config_hash,
         };
         history::append(&log, std::slice::from_ref(&score))?;
         passed &= passes(precision, recall);

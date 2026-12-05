@@ -28,11 +28,13 @@ case "$name" in
     ;;
   codex)
     case "$*" in
-      "exec --json --ephemeral --skip-git-repo-check -C $PWD --sandbox workspace-write "*) ;;
+      "exec --json --skip-git-repo-check -C $PWD --sandbox workspace-write "*) ;;
       *) exit 2 ;;
     esac
     test "$CODEX_HOME" = "$HOME/.codex"
     auth="$CODEX_HOME/auth.json"
+    mkdir -p "$CODEX_HOME/sessions"
+    echo '{"type":"turn_context","payload":{"model":"example-codex"}}' > "$CODEX_HOME/sessions/rollout.jsonl"
     test ! -e "$HOME/.claude/.credentials.json"
     ;;
   *) exit 2 ;;

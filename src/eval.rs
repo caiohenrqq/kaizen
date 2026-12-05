@@ -53,6 +53,9 @@ struct Report<'a> {
 
 #[derive(Default)]
 struct Arm<'a> {
+    models: std::collections::BTreeSet<String>,
+    configs: std::collections::BTreeSet<String>,
+    harness: Option<Harness>,
     items: Vec<ItemReport<'a>>,
     tokens: Option<Tokens>,
     cost_usd: Option<f64>,
@@ -360,6 +363,7 @@ impl<'a> Pair<'a> {
 impl<'a> Arm<'a> {
     fn new(scenario: &'a Scenario) -> Self {
         Self {
+            harness: Some(scenario.harness),
             items: scenario
                 .items
                 .iter()
@@ -401,6 +405,16 @@ impl BuiltArm {
         let result = crate::install::link_local(&home, &source.rules, &source.skills)
             .and_then(|()| credential.copy_to(&home, scenario))
             .and_then(|()| {
+                let snapshot = crate::hook::config::snapshot(
+                    scenario.harness,
+                    &home,
+                    &scenario.harness.config_dir(&home),
+                    &self.fixture,
+                    &self.fixture,
+                    None,
+                )
+                .map_err(|error| at(&self.fixture, &error))?;
+                report.configs.insert(snapshot.hash);
                 runner::run(
                     scenario,
                     &self.scratch.0,
@@ -417,6 +431,11 @@ impl BuiltArm {
                 return None;
             }
         };
+        if events.metadata.models.is_empty() {
+            report.models.insert(String::new());
+        } else {
+            report.models.extend(events.metadata.models.iter().cloned());
+        }
         if let Some(tokens) = events.tokens {
             report
                 .tokens

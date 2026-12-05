@@ -208,7 +208,8 @@ fn compares_working_tree_with_control_and_reports_shims() {
         assert_eq!(row["total_items"], 1);
         assert_eq!(row["output_tokens"], 5);
         assert!(row["seconds"].as_f64().unwrap() > 0.0);
-        assert_eq!(row.as_object().unwrap().len(), 15);
+        assert!(row["config_hash"].is_string());
+        assert_eq!(row["model"], "example-claude");
     }
     fixture.verify_cleaned(2);
 }
@@ -588,7 +589,8 @@ fn baseline_runs_candidate_only_and_appends_history() {
     assert_eq!(first["kind"], "baseline");
     assert_eq!(first["arm"], "candidate");
     assert_eq!(first["base_ref"], Value::Null);
-    assert_eq!(first.as_object().unwrap().len(), 15);
+    assert!(first["config_hash"].is_string());
+    assert_eq!(first["model"], "example-claude");
 
     for args in [
         &["--baseline", "a-baseline"][..],

@@ -275,9 +275,16 @@ fn claude<T: DeserializeOwned>(
     schema: &Value,
     prompt: &str,
 ) -> Result<T, String> {
-    let (response, _) = structured_claude(cwd, model, schema, prompt, true)?;
-    serde_json::from_value(response)
+    let response = structured_claude(cwd, model, schema, prompt, true)?;
+    serde_json::from_value(response.data)
         .map_err(|_| format!("Claude {model} returned invalid structured JSON"))
+}
+
+pub(crate) struct StructuredReply {
+    pub data: Value,
+    pub cost: Option<f64>,
+    pub model: Option<String>,
+    pub config_hash: String,
 }
 
 pub(crate) fn structured_claude(
@@ -286,25 +293,23 @@ pub(crate) fn structured_claude(
     schema: &Value,
     prompt: &str,
     record_usage: bool,
-) -> Result<(Value, Option<f64>), String> {
+) -> Result<StructuredReply, String> {
     let label = format!("Claude {model}");
-    let output = git::input(
-        command("claude", cwd).args([
-            "-p",
-            "--safe-mode",
-            "--tools",
-            "",
-            "--no-session-persistence",
-            "--model",
-            model,
-            "--output-format",
-            "json",
-            "--json-schema",
-            &schema.to_string(),
-        ]),
-        &label,
-        prompt.as_bytes(),
-    )?;
+    let schema = schema.to_string();
+    let args = [
+        "-p",
+        "--safe-mode",
+        "--tools",
+        "",
+        "--no-session-persistence",
+        "--model",
+        model,
+        "--output-format",
+        "json",
+        "--json-schema",
+        &schema,
+    ];
+    let output = git::input(command("claude", cwd).args(args), &label, prompt.as_bytes())?;
     let envelope = serde_json::from_slice::<Value>(&output.stdout);
     if record_usage && let Ok(envelope) = &envelope {
         let _ = hook::record_retro_usage(cwd, envelope);
@@ -320,7 +325,16 @@ pub(crate) fn structured_claude(
     let cost = envelope["total_cost_usd"]
         .as_f64()
         .filter(|cost| *cost >= 0.0);
-    Ok((envelope["structured_output"].take(), cost))
+    let model = envelope["modelUsage"]
+        .as_object()
+        .filter(|usage| usage.len() == 1)
+        .and_then(|usage| usage.keys().next().cloned());
+    Ok(StructuredReply {
+        data: envelope["structured_output"].take(),
+        cost,
+        model,
+        config_hash: hook::config::digest(args),
+    })
 }
 
 pub(super) fn one_line(text: &str, limit: usize) -> bool {

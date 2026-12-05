@@ -28,6 +28,7 @@ pub(super) struct History {
     date: String,
     rules_commit: String,
     kind: Kind,
+    timestamp: u64,
 }
 
 impl History {
@@ -41,6 +42,8 @@ impl History {
             date: date::iso_date(day),
             rules_commit: rules_commit.trim().into(),
             kind,
+            timestamp: u64::try_from(date::since_epoch()?.as_millis())
+                .map_err(|_| "eval timestamp overflow")?,
         })
     }
 
@@ -62,6 +65,10 @@ impl History {
         let tokens = arm.tokens.unwrap_or_default();
         EvalRow {
             kind: self.kind,
+            harness: arm.harness.map(|harness| harness.name().into()),
+            observed_at: Some(self.timestamp),
+            model: single(&arm.models),
+            config_hash: single(&arm.configs),
             arm: side,
             base_ref: base_ref.map(str::to_owned),
             date: self.date.clone(),
@@ -134,6 +141,10 @@ pub(super) fn read(
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct EvalRow {
+    harness: Option<String>,
+    observed_at: Option<u64>,
+    model: Option<String>,
+    config_hash: Option<String>,
     kind: Kind,
     arm: Side,
     base_ref: Option<String>,
@@ -218,4 +229,12 @@ pub(crate) fn latest_baselines(state: &Path) -> Result<BTreeMap<u64, Vec<EvalRow
         Ok(())
     })?;
     Ok(weeks)
+}
+
+fn single(values: &std::collections::BTreeSet<String>) -> Option<String> {
+    (values.len() == 1)
+        .then(|| values.first())
+        .flatten()
+        .filter(|value| !value.is_empty())
+        .cloned()
 }

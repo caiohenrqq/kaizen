@@ -39,6 +39,12 @@ pub(super) fn run(
     let mut events = Events::default();
     let result = monitor(&mut child, scenario, &mut events);
     let stopped = stop(&mut child);
+    if scenario.harness == Harness::Codex {
+        read_rollout(
+            &scenario.harness.config_dir(home).join("sessions"),
+            &mut events,
+        )?;
+    }
     let _ = crate::hook::record_eval_usage(checkout, scenario.harness, run, events.tokens);
     let error = stopped
         .err()
@@ -52,6 +58,28 @@ pub(super) fn run(
         .map(str::to_owned)
         .collect();
     Ok((events, error, network))
+}
+
+fn read_rollout(dir: &Path, events: &mut Events) -> Result<(), String> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(at(dir, &error)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| at(dir, &error))?;
+        let path = entry.path();
+        let kind = entry.file_type().map_err(|error| at(&path, &error))?;
+        if kind.is_dir() {
+            read_rollout(&path, events)?;
+        } else if kind.is_file()
+            && path.extension().is_some_and(|ext| ext == "jsonl")
+            && let Some(meta) = crate::transcript::codex_metadata(&path)
+        {
+            events.metadata.models.extend(meta.models);
+        }
+    }
+    Ok(())
 }
 
 fn with_stderr(mut error: String, path: &Path) -> String {
@@ -111,13 +139,7 @@ fn command(
         Harness::Codex => {
             command
                 .env("CODEX_HOME", &config_dir)
-                .args([
-                    "exec",
-                    "--json",
-                    "--ephemeral",
-                    "--skip-git-repo-check",
-                    "-C",
-                ])
+                .args(["exec", "--json", "--skip-git-repo-check", "-C"])
                 .arg(fixture)
                 .args([
                     "--sandbox",

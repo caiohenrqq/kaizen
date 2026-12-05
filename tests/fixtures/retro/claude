@@ -18,7 +18,7 @@ case "$model" in
         if [ -n "$prompts" ]; then
             printf '%s\n' "$prompts" | jq -e 'length' >> "$FIXTURE_ROOT/classifier-batches"
             printf '%s\n' "$prompts" | jq '
-              {is_error: false, subtype: "success", total_cost_usd: 0.0123,
+              {is_error: false, subtype: "success", total_cost_usd: 0.0123, modelUsage: {"example-sonnet": {}},
                structured_output: {corrections: map(startswith("Rejeito"))}}'
             exit
         fi
