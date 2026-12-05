@@ -51,6 +51,7 @@ case "$2" in
         printf '%s\n' "$6" > "$FIXTURE_ROOT/branch-$pr"
         printf '%s\n' "$8" > "$FIXTURE_ROOT/title-$pr"
         git -C "$bare" rev-parse "refs/heads/$6" > "$FIXTURE_ROOT/head-$pr"
+        git -C "$bare" update-ref "refs/pull/$pr/head" "$(cat "$FIXTURE_ROOT/head-$pr")"
         cat > "$FIXTURE_ROOT/pr-$pr.md"
         [ "$RETRO_CASE:$pr" != "pr-created:1" ] || exit 1
         echo "https://example.invalid/pull/$pr"
@@ -77,6 +78,20 @@ case "$2" in
         [ "$RETRO_CASE:$pr" != "retro-merged:1" ] || exit 1
         [ "$RETRO_CASE:$pr" != "release-merged:2" ] || exit 1
         ;;
+    update-branch)
+        pr=${3##*/}
+        [ "$4" = --rebase ]
+        checkpoint '.retro.number == 1'
+        branch=$(cat "$FIXTURE_ROOT/branch-$pr")
+        head=$(cat "$FIXTURE_ROOT/head-$pr")
+        tree=$(git -C "$bare" rev-parse "$head^{tree}")
+        main=$(git -C "$bare" rev-parse refs/heads/main)
+        rebased=$(git -C "$bare" commit-tree "$tree" -p "$main" -m "$(cat "$FIXTURE_ROOT/title-$pr")")
+        git -C "$bare" update-ref "refs/heads/$branch" "$rebased"
+        git -C "$bare" update-ref "refs/pull/$pr/head" "$rebased"
+        printf '%s\n' "$rebased" > "$FIXTURE_ROOT/head-$pr"
+        : > "$FIXTURE_ROOT/rebased-$pr"
+        ;;
     view)
         pr=${3##*/}
         case "$5" in
@@ -94,7 +109,7 @@ case "$2" in
                     echo FAILED
                 else
                     : > "$FIXTURE_ROOT/scanned-$pr"
-                    if [ "$RETRO_CASE" = base-change ] && [ ! -e "$FIXTURE_ROOT/advanced" ]; then
+                    if { [ "$RETRO_CASE" = base-change ] || [ "$RETRO_CASE" = behind ]; } && [ ! -e "$FIXTURE_ROOT/advanced" ]; then
                         main=$(git -C "$bare" rev-parse refs/heads/main)
                         tree=$(git -C "$bare" rev-parse "$main^{tree}")
                         advanced=$(git -C "$bare" commit-tree "$tree" -p "$main" -m "Concurrent main commit")
@@ -102,8 +117,14 @@ case "$2" in
                         : > "$FIXTURE_ROOT/advanced"
                     fi
                     head=$(cat "$FIXTURE_ROOT/head-$pr")
-                    jq -nr --arg head "$head" '
-                      {state:"OPEN",headRefOid:$head,statusCheckRollup:[
+                    state=OPEN
+                    [ ! -f "$FIXTURE_ROOT/merged-$pr" ] || state=MERGED
+                    mergeable=CLEAN
+                    if [ "$RETRO_CASE" = behind ] && [ "$pr" = 1 ] && [ ! -e "$FIXTURE_ROOT/rebased-1" ]; then
+                        mergeable=BEHIND
+                    fi
+                    jq -nr --arg head "$head" --arg state "$state" --arg status "$mergeable" '
+                      {state:$state,headRefOid:$head,mergeStateStatus:$status,statusCheckRollup:[
                         {name:"secrets",conclusion:"SUCCESS",status:"COMPLETED"},
                         {name:"rust",conclusion:"SUCCESS",status:"COMPLETED"}
                       ]} | '"$7"

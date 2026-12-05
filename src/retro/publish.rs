@@ -263,29 +263,87 @@ impl<'a> Checkout<'a> {
     fn merge(&mut self, stage: Stage) -> Result<String, String> {
         let pull = self.state()?.pull(stage)?.clone();
         let pr = self.pull_request(stage, &pull)?;
-        let commit = &pull.commit;
-        let base = revision(&self.path, &format!("{commit}^1"))?;
         if pr.state == "OPEN" {
-            if pr.head != *commit {
-                return Err(format!("PR {} changed head", pr.url));
-            }
             if !pr.auto_merge {
-                hotfix::wait_for_retro_checks(&pr.url, commit)?;
+                let (tested, base) = self.tested_head(&pr, &pull)?;
                 if fetch(&self.path)? != base {
                     return Err(format!("origin/main changed while CI ran for {}", pr.url));
                 }
                 self.save()?;
-                hotfix::enable_auto_merge(&pr.url, commit)?;
+                hotfix::enable_auto_merge(&pr.url, &tested)?;
             }
             hotfix::wait_for_merge_with(&pr.url, || self.save())?;
         } else if pr.state != "MERGED" {
             return Err(format!("PR {} is {}", pr.url, pr.state));
         }
-        let merged = RemotePull::read(&self.path, &self.origin, pr.number, &pull)?
+        let pr = RemotePull::read(&self.path, &self.origin, pr.number, &pull)?;
+        let merged = pr
             .merged
+            .as_deref()
             .ok_or("GitHub did not return a valid merge commit")?;
-        self.verify_merge(&pr.url, &merged, commit, &base)?;
-        Ok(merged)
+        let (tested, base) = self.tested_head(&pr, &pull)?;
+        if pr.head != tested {
+            return Err(format!("PR {} changed head after merging", pr.url));
+        }
+        self.verify_merge(&pr.url, merged, &tested, &base)?;
+        Ok(merged.into())
+    }
+
+    fn tested_head(&self, pr: &RemotePull, pull: &Pull) -> Result<(String, String), String> {
+        let head = hotfix::wait_for_retro_checks(&pr.url, || self.save())?;
+        if !valid_hash(&head) {
+            return Err("GitHub did not return a valid tested PR head".into());
+        }
+        let base = if head == pull.commit {
+            revision(&self.path, &format!("{head}^1"))?
+        } else {
+            git_at(
+                &self.path,
+                &[
+                    "fetch",
+                    "--no-tags",
+                    "origin",
+                    &format!("refs/pull/{}/head", pr.number),
+                ],
+            )?;
+            if revision(&self.path, "FETCH_HEAD")? != head {
+                return Err(format!("PR {} changed head while fetching", pr.url));
+            }
+            let delta = |commit| {
+                git_at(
+                    &self.path,
+                    &[
+                        "diff",
+                        "--raw",
+                        "--no-abbrev",
+                        "--no-renames",
+                        "--no-ext-diff",
+                        "-z",
+                        &format!("{commit}^1"),
+                        commit,
+                        "--",
+                    ],
+                )
+            };
+            let base = revision(&self.path, &format!("{head}^1"))?;
+            git_at(
+                &self.path,
+                &[
+                    "merge-base",
+                    "--is-ancestor",
+                    &format!("{}^1", pull.commit),
+                    &base,
+                ],
+            )?;
+            if delta(&head)? != delta(&pull.commit)? {
+                return Err(format!(
+                    "PR {} rebase changed files from the validated edit",
+                    pr.url
+                ));
+            }
+            base
+        };
+        Ok((head, base))
     }
 
     fn verify_merge(&self, pr: &str, merged: &str, commit: &str, base: &str) -> Result<(), String> {
