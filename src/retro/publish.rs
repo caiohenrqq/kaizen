@@ -11,14 +11,14 @@ const REMOTE_BASE: &str = "refs/remotes/origin/main";
 pub(super) const RETRO_TITLE: &str = "chore(retro): weekly retro ";
 const MANIFEST: &str = "Cargo.toml";
 const LOCK: &str = "Cargo.lock";
-const PENDING_TAG: &str = "retro-pending-tag.json";
 
 pub(super) struct Checkout<'a> {
     pub path: PathBuf,
     pub base: String,
     pub origin: String,
     root: &'a Path,
-    state: &'a Path,
+    journal_path: PathBuf,
+    journal: Option<PublishState>,
     branches: Vec<String>,
 }
 
@@ -32,13 +32,17 @@ impl<'a> Checkout<'a> {
             .trim_end()
             .to_owned();
         let branch = format!("retro/{week}");
-        ensure_remote_absent(root, "heads", &branch)?;
-        let open = open_pull_requests(root, &origin)?;
-        if open
-            .iter()
-            .any(|(head, title)| head.starts_with("retro/") || title.starts_with(RETRO_TITLE))
-        {
-            return Err("an open retro PR already exists".into());
+        let journal_path = state.join(format!("retro-publish-{week}.json"));
+        let journal = PublishState::load(&journal_path, &origin)?;
+        if journal.is_none() {
+            ensure_remote_absent(root, "heads", &branch)?;
+            let open = open_pull_requests(root, &origin)?;
+            if open
+                .iter()
+                .any(|(head, title)| head.starts_with("retro/") || title.starts_with(RETRO_TITLE))
+            {
+                return Err("an open retro PR already exists".into());
+            }
         }
         let path = state.join(format!("worktree-{week}-{}", std::process::id()));
         if path.symlink_metadata().is_ok() {
@@ -50,7 +54,8 @@ impl<'a> Checkout<'a> {
             base,
             origin,
             root,
-            state,
+            journal_path,
+            journal,
             branches: vec![branch.clone()],
         };
         let result = git::output(
@@ -124,13 +129,106 @@ impl<'a> Checkout<'a> {
                 "origin/main changed while the retro ran. Retry against the new base.".into(),
             );
         }
-        let branch = self.branches[0].clone();
-        let merged = self.merge(&branch, &title, &body(public, true), &commit)?;
-        self.update_main().map_err(|error| {
-            format!("Retro merged at {merged}. Local checkout update failed: {error}")
+        self.journal = Some(PublishState {
+            origin: self.origin.clone(),
+            retro: Pull::new(self.branches[0].clone(), title, body(public, true), commit),
+            release: None,
+            version: None,
+            highlights: highlights.into(),
+            tag_pushed: false,
+        });
+        self.save()?;
+        self.finish()
+    }
+
+    pub fn resume(&mut self, week: &str, dry: bool) -> Result<Option<String>, String> {
+        if let Some(state) = &self.journal {
+            if state.tag_pushed {
+                let version = state
+                    .version
+                    .as_deref()
+                    .ok_or("completed publish has no version")?;
+                if !dry {
+                    self.refresh_local();
+                }
+                return Ok(Some(format!(
+                    "Already published v{version}. New evidence waits for the next retro."
+                )));
+            }
+            return if dry {
+                Ok(Some("Dry run. A weekly publish is pending.".into()))
+            } else {
+                Ok(Some(format!(
+                    "Published {} after resuming the weekly retro.",
+                    self.finish()?
+                )))
+            };
+        }
+        // The merged weekly commit is also a cross-check if local state was lost.
+        let subject = format!("{RETRO_TITLE}{week}");
+        let titles = git_at(
+            &self.path,
+            &[
+                "log",
+                "--first-parent",
+                "--fixed-strings",
+                &format!("--grep={subject}"),
+                "--format=%s",
+                &self.base,
+            ],
+        )?;
+        if titles.lines().any(|title| title == subject) {
+            return Err(format!(
+                "{subject} already merged. The local publish record is missing."
+            ));
+        }
+        Ok(None)
+    }
+
+    fn state(&self) -> Result<&PublishState, String> {
+        self.journal
+            .as_ref()
+            .ok_or_else(|| "missing weekly publish state".into())
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let json = serde_json::to_string(self.state()?)
+            .map_err(|error| format!("cannot encode publish state: {error}"))?;
+        private_write(&self.journal_path, &json)
+    }
+
+    fn finish(&mut self) -> Result<String, String> {
+        let retro = self.merge(Stage::Retro)?;
+        if self.state()?.release.is_none() {
+            self.prepare_release(&retro)
+                .map_err(|error| format!("Retro merged at {retro}. Release failed: {error}"))?;
+        }
+        let merged = self.merge(Stage::Release)?;
+        let state = self.state()?;
+        let version = state
+            .version
+            .clone()
+            .ok_or("pending release has no version")?;
+        let pending = PendingTag {
+            version,
+            merged,
+            highlights: state.highlights.clone(),
+        };
+        pending.validate(&self.path)?;
+        self.save()?;
+        pending.push(&self.path).map_err(|error| {
+            format!(
+                "Release PR merged at {}. Tag v{} remains pending: {error}",
+                pending.merged, pending.version
+            )
         })?;
-        self.release(&merged, highlights)
-            .map_err(|error| format!("Retro merged at {merged}. Release failed: {error}"))
+        self.journal
+            .as_mut()
+            .ok_or("missing publish state")?
+            .tag_pushed = true;
+        self.save()?;
+        self.refresh_local();
+        Ok(format!("v{}", pending.version))
     }
 
     fn commit(&self, title: &str, changes: &[(&str, &str)]) -> Result<String, String> {
@@ -162,43 +260,35 @@ impl<'a> Checkout<'a> {
         Ok(commit)
     }
 
-    fn merge(&self, branch: &str, title: &str, body: &str, commit: &str) -> Result<String, String> {
+    fn merge(&mut self, stage: Stage) -> Result<String, String> {
+        let pull = self.state()?.pull(stage)?.clone();
+        let pr = self.pull_request(stage, &pull)?;
+        let commit = &pull.commit;
         let base = revision(&self.path, &format!("{commit}^1"))?;
-        let reference = format!("refs/heads/{branch}");
-        git_at(
-            &self.path,
-            &[
-                "push",
-                "--no-follow-tags",
-                &format!("--force-with-lease={reference}:"),
-                "origin",
-                &format!("{reference}:{reference}"),
-            ],
-        )?;
-        let pr = hotfix::open_pr(&self.origin, BASE, branch, title, body)?;
-        println!("Opened {pr}");
-        hotfix::wait_for_retro_checks(&pr, commit)?;
-        if fetch(&self.path)? != base {
-            return Err(format!("origin/main changed while CI ran for {pr}"));
+        if pr.state == "OPEN" {
+            if pr.head != *commit {
+                return Err(format!("PR {} changed head", pr.url));
+            }
+            if !pr.auto_merge {
+                hotfix::wait_for_retro_checks(&pr.url, commit)?;
+                if fetch(&self.path)? != base {
+                    return Err(format!("origin/main changed while CI ran for {}", pr.url));
+                }
+                self.save()?;
+                hotfix::enable_auto_merge(&pr.url, commit)?;
+            }
+            hotfix::wait_for_merge_with(&pr.url, || self.save())?;
+        } else if pr.state != "MERGED" {
+            return Err(format!("PR {} is {}", pr.url, pr.state));
         }
-        hotfix::enable_auto_merge(&pr, commit)?;
-        hotfix::wait_for_merge(&pr)?;
-        let merged = git::output(
-            command("gh", &self.path).args([
-                "pr",
-                "view",
-                &pr,
-                "--json",
-                "mergeCommit",
-                "--jq",
-                ".mergeCommit.oid",
-            ]),
-            "gh pr view for merged commit",
-        )?;
-        let merged = merged.trim();
-        if !valid_hash(merged) {
-            return Err("GitHub did not return a valid merge commit".into());
-        }
+        let merged = RemotePull::read(&self.path, &self.origin, pr.number, &pull)?
+            .merged
+            .ok_or("GitHub did not return a valid merge commit")?;
+        self.verify_merge(&pr.url, &merged, commit, &base)?;
+        Ok(merged)
+    }
+
+    fn verify_merge(&self, pr: &str, merged: &str, commit: &str, base: &str) -> Result<(), String> {
         fetch(&self.path)?;
         git_at(
             &self.path,
@@ -213,10 +303,65 @@ impl<'a> Checkout<'a> {
                 "PR {pr} merged at {merged} with a different base or tree than CI tested"
             ));
         }
-        Ok(merged.into())
+        Ok(())
     }
 
-    fn release(&mut self, retro: &str, highlights: &str) -> Result<String, String> {
+    fn pull_request(&mut self, stage: Stage, pull: &Pull) -> Result<RemotePull, String> {
+        let number = match pull.number {
+            Some(number) => number,
+            None => {
+                if let Some(number) = find_pull(&self.path, &self.origin, pull)? {
+                    number
+                } else {
+                    self.push_branch(pull)?;
+                    self.save()?;
+                    let url =
+                        hotfix::open_pr(&self.origin, BASE, &pull.branch, &pull.title, &pull.body)?;
+                    println!("Opened {url}");
+                    url.rsplit('/')
+                        .next()
+                        .and_then(|n| n.parse().ok())
+                        .ok_or("invalid PR number")?
+                }
+            }
+        };
+        let remote = RemotePull::read(&self.path, &self.origin, number, pull)?;
+        self.journal
+            .as_mut()
+            .ok_or("missing publish state")?
+            .pull_mut(stage)?
+            .number = Some(number);
+        self.save()?;
+        Ok(remote)
+    }
+
+    fn push_branch(&self, pull: &Pull) -> Result<(), String> {
+        let reference = format!("refs/heads/{}", pull.branch);
+        let remote = git_at(&self.path, &["ls-remote", "origin", &reference])?;
+        if remote.trim_end() == format!("{}\t{reference}", pull.commit) {
+            return Ok(());
+        }
+        if !remote.is_empty() {
+            return Err(format!(
+                "origin {} already exists with another commit",
+                pull.branch
+            ));
+        }
+        self.save()?;
+        git_at(
+            &self.path,
+            &[
+                "push",
+                "--no-follow-tags",
+                &format!("--force-with-lease={reference}:"),
+                "origin",
+                &format!("{}:{reference}", pull.commit),
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn prepare_release(&mut self, retro: &str) -> Result<(), String> {
         let base = revision(&self.path, REMOTE_BASE)?;
         git_at(&self.path, &["merge-base", "--is-ancestor", retro, &base])?;
         git_at(&self.path, &["switch", "--detach", &base])?;
@@ -226,8 +371,7 @@ impl<'a> Checkout<'a> {
         let branch = format!("chore/release-{version}");
         ensure_remote_absent(&self.path, "heads", &branch)?;
         ensure_remote_absent(&self.path, "tags", &tag)?;
-        let local = git_at(&self.path, &["tag", "--list", &tag])?;
-        if !local.is_empty() {
+        if !git_at(&self.path, &["tag", "--list", &tag])?.is_empty() {
             return Err(format!("local tag {tag} already exists"));
         }
         if open_pull_requests(&self.path, &self.origin)?
@@ -236,9 +380,6 @@ impl<'a> Checkout<'a> {
         {
             return Err("an open release PR already exists".into());
         }
-        git_at(&self.path, &["branch", &branch, &base])?;
-        self.branches.push(branch.clone());
-        git_at(&self.path, &["switch", "--", &branch])?;
         let files = [(MANIFEST, manifest.as_str()), (LOCK, lock.as_str())];
         for (path, contents) in files {
             stage(&self.path, path, contents)?;
@@ -248,36 +389,24 @@ impl<'a> Checkout<'a> {
         if fetch(&self.path)? != base {
             return Err("origin/main changed while preparing the release".into());
         }
-        let merged = self.merge(&branch, &title, &body(highlights, false), &commit)?;
-        let pending = PendingTag {
-            version,
-            merged,
-            highlights: highlights.into(),
-        };
-        let json = serde_json::to_string(&pending)
-            .map_err(|error| format!("cannot encode pending tag: {error}"))?;
-        private_write(&self.state.join(PENDING_TAG), &json)
-            .map_err(|error| format!("Release PR merged at {}. {error}", pending.merged))?;
-        tag_result(&self.path, self.state, &pending)?;
-        Ok(tag)
+        let state = self.journal.as_mut().ok_or("missing publish state")?;
+        state.release = Some(Pull::new(
+            branch,
+            title,
+            body(&state.highlights, false),
+            commit,
+        ));
+        state.version = Some(version);
+        self.save()
     }
 
-    pub fn resume_tag(&self, dry: bool) -> Result<Option<String>, String> {
-        let saved = optional(&self.state.join(PENDING_TAG))?;
-        if saved.is_empty() {
-            return Ok(None);
+    fn refresh_local(&self) {
+        if let Err(error) = self.update_main() {
+            eprintln!("Release published. Local checkout update failed: {error}");
         }
-        let pending: PendingTag =
-            serde_json::from_str(&saved).map_err(|_| "invalid pending release tag record")?;
-        pending.validate(&self.path)?;
-        if !dry {
-            tag_result(&self.path, self.state, &pending)?;
-            self.update_main()?;
-        }
-        Ok(Some(format!("v{}", pending.version)))
     }
 
-    pub fn update_main(&self) -> Result<(), String> {
+    fn update_main(&self) -> Result<(), String> {
         if git_at(self.root, &["branch", "--show-current"])?.trim() == BASE
             && git_at(self.root, &["status", "--porcelain"])?.is_empty()
         {
@@ -287,8 +416,165 @@ impl<'a> Checkout<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Stage {
+    Retro,
+    Release,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Pull {
+    branch: String,
+    title: String,
+    body: String,
+    commit: String,
+    number: Option<u64>,
+}
+
+impl Pull {
+    fn new(branch: String, title: String, body: String, commit: String) -> Self {
+        Self {
+            branch,
+            title,
+            body,
+            commit,
+            number: None,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PublishState {
+    origin: String,
+    retro: Pull,
+    release: Option<Pull>,
+    version: Option<String>,
+    highlights: String,
+    tag_pushed: bool,
+}
+
+impl PublishState {
+    fn load(path: &Path, origin: &str) -> Result<Option<Self>, String> {
+        let saved = optional(path)?;
+        if saved.is_empty() {
+            return Ok(None);
+        }
+        let state: Self =
+            serde_json::from_str(&saved).map_err(|_| "invalid weekly publish record")?;
+        if state.origin != origin {
+            return Err("weekly publish record belongs to a different origin".into());
+        }
+        Ok(Some(state))
+    }
+
+    fn pull(&self, stage: Stage) -> Result<&Pull, String> {
+        match stage {
+            Stage::Retro => Ok(&self.retro),
+            Stage::Release => self
+                .release
+                .as_ref()
+                .ok_or_else(|| "missing release PR state".into()),
+        }
+    }
+
+    fn pull_mut(&mut self, stage: Stage) -> Result<&mut Pull, String> {
+        match stage {
+            Stage::Retro => Ok(&mut self.retro),
+            Stage::Release => self
+                .release
+                .as_mut()
+                .ok_or_else(|| "missing release PR state".into()),
+        }
+    }
+}
+
+struct RemotePull {
+    number: u64,
+    url: String,
+    state: String,
+    head: String,
+    merged: Option<String>,
+    auto_merge: bool,
+}
+
+impl RemotePull {
+    fn read(cwd: &Path, origin: &str, number: u64, pull: &Pull) -> Result<Self, String> {
+        let output = git::output(
+            command("gh", cwd).args([
+                "pr",
+                "view",
+                &number.to_string(),
+                "--json",
+                "url,state,title,baseRefName,headRefName,headRefOid,mergeCommit,autoMergeRequest",
+                "--repo",
+                origin,
+            ]),
+            "gh pr view for publish recovery",
+        )?;
+        let data: Value = serde_json::from_str(&output).map_err(|_| "invalid PR state JSON")?;
+        if data["baseRefName"] != BASE
+            || data["headRefName"] != pull.branch
+            || data["title"] != pull.title
+        {
+            return Err(format!(
+                "PR {number} does not match the weekly publish record"
+            ));
+        }
+        let value = |field| {
+            data[field]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("missing PR {field}"))
+        };
+        Ok(Self {
+            number,
+            url: value("url")?,
+            state: value("state")?,
+            head: value("headRefOid")?,
+            merged: data["mergeCommit"]["oid"]
+                .as_str()
+                .filter(|commit| valid_hash(commit))
+                .map(str::to_owned),
+            auto_merge: !data["autoMergeRequest"].is_null(),
+        })
+    }
+}
+
+fn find_pull(cwd: &Path, origin: &str, pull: &Pull) -> Result<Option<u64>, String> {
+    let output = git::output(
+        command("gh", cwd).args([
+            "pr",
+            "list",
+            "--repo",
+            origin,
+            "--head",
+            &pull.branch,
+            "--base",
+            BASE,
+            "--state",
+            "all",
+            "--limit",
+            "100",
+            "--json",
+            "number,title",
+        ]),
+        "gh pr list for publish recovery",
+    )?;
+    let data: Vec<Value> = serde_json::from_str(&output).map_err(|_| "invalid PR list JSON")?;
+    match data.as_slice() {
+        [] => Ok(None),
+        [pr] if pr["title"] == pull.title => pr["number"]
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| "missing PR number".into()),
+        _ => Err(format!(
+            "unexpected PRs for {}. Review the weekly publish record.",
+            pull.branch
+        )),
+    }
+}
+
 struct PendingTag {
     version: String,
     merged: String,
@@ -374,17 +660,6 @@ fn verify_local_tag(
         ));
     }
     Ok(())
-}
-
-fn tag_result(cwd: &Path, state: &Path, pending: &PendingTag) -> Result<(), String> {
-    pending.push(cwd).map_err(|error| {
-        format!(
-            "Release PR merged at {}. Tag v{} remains pending: {error}",
-            pending.merged, pending.version
-        )
-    })?;
-    fs::remove_file(state.join(PENDING_TAG))
-        .map_err(|error| format!("cannot clear pending tag record: {error}"))
 }
 
 pub(super) fn git_at(cwd: &Path, args: &[&str]) -> Result<String, String> {

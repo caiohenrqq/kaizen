@@ -212,6 +212,24 @@ impl Fixture {
         (file, text)
     }
 
+    fn publish_record(&self) -> PathBuf {
+        fs::read_dir(&self.state)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with("retro-publish-")
+            })
+            .unwrap()
+    }
+
+    fn publish_state(&self) -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(self.publish_record()).unwrap()).unwrap()
+    }
+
     fn assert_clean(&self) {
         assert_eq!(
             self.git(&["worktree", "list", "--porcelain"])
@@ -376,13 +394,14 @@ fn publishes_and_tags_the_exact_release_merge_without_rejudging() {
     );
     f.assert_clean();
 
+    f.log_event(0, 4, "correction", "sample");
     success(f.retro("happy", &[]));
     assert_eq!(
         fs::read_to_string(f.root.join("models")).unwrap(),
         "sonnet\nopus\n"
     );
     let rerun = f.summary().1;
-    assert!(rerun.contains("nothing to change"));
+    assert!(rerun.contains("Already published"));
     assert!(rerun.contains("Project project-marker"));
     assert_eq!(f.remote(&["show", &format!("main:{LEDGER}")]), tracked);
     assert_eq!(f.remote(&["tag"]), format!("{tag}\n"));
@@ -763,7 +782,10 @@ fn stops_before_auto_merge_if_main_moves_during_ci() {
     );
     assert!(!f.root.join("auto-merges").exists());
     assert_eq!(f.remote(&["tag"]), "");
-    failure(f.retro("base-change", &[]), "already exists");
+    failure(
+        f.retro("base-change", &[]),
+        "origin/main changed while CI ran",
+    );
     f.assert_clean();
 }
 
@@ -774,10 +796,10 @@ fn resumes_an_interrupted_tag_push_without_another_release_bump() {
     failure(f.retro("tag-failure", &[]), "remains pending");
     assert_eq!(f.remote(&["tag"]), "");
     assert_eq!(f.git(&["tag"]), format!("v{}\n", next_minor()));
-    let record = f.state.join("retro-pending-tag.json");
+    let record = f.publish_record();
     assert!(record.is_file());
     let dry = success(f.retro("happy", &["--dry-run"]));
-    assert!(dry.contains("Pending release tag"));
+    assert!(dry.contains("publish is pending"));
     assert!(record.is_file());
     assert_eq!(f.remote(&["tag"]), "");
 
@@ -787,7 +809,7 @@ fn resumes_an_interrupted_tag_push_without_another_release_bump() {
         f.remote(&["rev-parse", &format!("v{}^{{}}", next_minor())]),
         merge
     );
-    assert!(!record.exists());
+    assert_eq!(f.publish_state()["tag_pushed"], true);
     assert_eq!(
         fs::read_to_string(f.root.join("auto-merges")).unwrap(),
         "1\n2\n"
@@ -796,5 +818,52 @@ fn resumes_an_interrupted_tag_push_without_another_release_bump() {
         fs::read_to_string(f.root.join("models")).unwrap(),
         "sonnet\nopus\n"
     );
+    f.assert_clean();
+}
+
+#[test]
+fn recovers_remote_pr_mutations_that_succeeded_before_reporting_failure() {
+    for (case, error) in [
+        ("pr-created", "gh pr create"),
+        ("retro-merged", "gh pr merge"),
+        ("release-merged", "gh pr merge"),
+    ] {
+        let f = Fixture::new();
+        f.evidence();
+        failure(f.retro(case, &[]), error);
+        assert!(f.publish_record().is_file());
+        assert_eq!(
+            fs::metadata(f.publish_record())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(f.remote(&["tag"]), "");
+        success(f.retro("happy", &[]));
+        let state = f.publish_state();
+        assert_eq!(state["retro"]["number"], 1);
+        assert_eq!(state["release"]["number"], 2);
+        assert_eq!(state["version"], next_minor());
+        assert_eq!(state["tag_pushed"], true);
+        assert_eq!(f.remote(&["tag"]), format!("v{}\n", next_minor()));
+        assert_eq!(
+            fs::read_to_string(f.root.join("auto-merges")).unwrap(),
+            "1\n2\n"
+        );
+        f.assert_clean();
+    }
+}
+
+#[test]
+fn finishes_the_release_even_if_updating_the_local_checkout_fails() {
+    let f = Fixture::new();
+    f.evidence();
+    let output = f.retro("pull-failure", &[]);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Local checkout update failed"));
+    success(output);
+    assert_eq!(f.publish_state()["tag_pushed"], true);
+    assert_eq!(f.remote(&["tag"]), format!("v{}\n", next_minor()));
     f.assert_clean();
 }

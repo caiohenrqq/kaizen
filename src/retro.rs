@@ -195,12 +195,8 @@ fn execute(
     dry: bool,
     summary: &mut Summary,
 ) -> Result<String, String> {
-    if let Some(tag) = checkout.resume_tag(dry)? {
-        return if dry {
-            Ok(format!("Dry run. Pending release tag {tag} is ready."))
-        } else {
-            Ok(format!("Published pending release tag {tag}."))
-        };
+    if let Some(status) = checkout.resume(week, dry)? {
+        return Ok(status);
     }
     let cwd = &checkout.path;
     if !git_at(cwd, &["status", "--porcelain", "--untracked-files=all"])?.is_empty() {
@@ -224,9 +220,6 @@ fn execute(
     }
     let public = summary.public.join("\n\n");
     let tag = checkout.publish(week, &public, &summary.highlights(), &changes)?;
-    checkout
-        .update_main()
-        .map_err(|error| format!("Published {tag}. Local checkout update failed: {error}"))?;
     Ok(format!("Published {tag}. {}", summary.short()))
 }
 
