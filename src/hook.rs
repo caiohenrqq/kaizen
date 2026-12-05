@@ -1,4 +1,4 @@
-use crate::{local, scrub};
+use crate::{check, local, scrub};
 use serde_json::{Value, json};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -45,6 +45,7 @@ impl Harness {
 
 enum Signal<'a> {
     Correction(String),
+    Vote { rule_id: &'a str, value: i8 },
     Failure(&'a str),
     Reset,
     Compaction,
@@ -91,10 +92,15 @@ fn capture(selector: &str, stdin: impl Read) -> Option<()> {
 
     // Claude hooks inherit CLAUDECODE from their own top-level session.
     let delegated = harness == Harness::Codex && std::env::var_os("CLAUDECODE").is_some();
-    let signal = signal(event, &data, delegated);
+    let mut signals = if event == "UserPromptSubmit" && !delegated {
+        prompt_signals(data["prompt"].as_str().unwrap_or_default())
+    } else {
+        Vec::new()
+    };
+    let signal = event_signal(event, &data);
     let dir = local::state_dir()?;
     // Avoid creating local state on a normal prompt.
-    if signal.is_some() {
+    if signal.is_some() || !signals.is_empty() {
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -102,31 +108,18 @@ fn capture(selector: &str, stdin: impl Read) -> Option<()> {
             .ok()?;
     }
     let now = SystemTime::now();
-    let signal = update_streak(&dir, now, harness, session, signal).ok()??;
+    signals.extend(update_streak(&dir, now, harness, session, signal).ok()?);
+    if signals.is_empty() {
+        return None;
+    }
 
-    let mut record = json!({
+    let common = json!({
         "timestamp": now.duration_since(UNIX_EPOCH).ok()?.as_millis(),
         "harness": harness.name(),
         "event": event,
-        "signal": match signal {
-            Signal::Correction(_) => "correction",
-            Signal::Failure(_) => "failure_loop",
-            Signal::Compaction => "compaction",
-            Signal::Start => "session_start",
-            Signal::End => "session_end",
-            Signal::Reset => return None,
-        },
         "session_id": session,
         "repo": repo_name(cwd),
     });
-    if let Signal::Correction(snippet) = signal {
-        record["snippet"] = json!(snippet);
-    }
-    if delegated {
-        record["delegated"] = json!(true);
-    }
-    let mut line = serde_json::to_vec(&record).ok()?;
-    line.push(b'\n');
     let log = OpenOptions::new()
         .append(true)
         .create(true)
@@ -135,20 +128,61 @@ fn capture(selector: &str, stdin: impl Read) -> Option<()> {
         .ok()?;
     // Serialize writes including a possible short write on the append descriptor.
     log.lock().ok()?;
-    (&log).write_all(&line).ok()
+    let mut line = Vec::new();
+    for signal in signals {
+        let mut record = common.clone();
+        let name = match signal {
+            Signal::Correction(snippet) => {
+                record["snippet"] = json!(snippet);
+                "correction"
+            }
+            Signal::Vote { rule_id, value } => {
+                record["rule_id"] = json!(rule_id);
+                record["value"] = json!(value);
+                "vote"
+            }
+            Signal::Failure(_) => "failure_loop",
+            Signal::Compaction => "compaction",
+            Signal::Start => "session_start",
+            Signal::End => "session_end",
+            Signal::Reset => continue,
+        };
+        record["signal"] = json!(name);
+        if delegated {
+            record["delegated"] = json!(true);
+        }
+        line.clear();
+        serde_json::to_writer(&mut line, &record).ok()?;
+        line.push(b'\n');
+        (&log).write_all(&line).ok()?;
+    }
+    Some(())
 }
 
-fn signal<'a>(event: &str, data: &'a Value, delegated: bool) -> Option<Signal<'a>> {
+fn prompt_signals(prompt: &str) -> Vec<Signal<'_>> {
+    let mut signals: Vec<_> = prompt.split_whitespace().filter_map(vote).collect();
+    if is_correction(prompt)
+        && let Some(snippet) = scrub::scrub(prompt)
+    {
+        signals.push(Signal::Correction(snippet.chars().take(200).collect()));
+    }
+    signals
+}
+
+fn vote(token: &str) -> Option<Signal<'_>> {
+    let value = match token.as_bytes().first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let rule_id = token[1..]
+        .split(|ch: char| !ch.is_alphanumeric() && ch != '-' && ch != '_')
+        .next()?;
+    check::valid_id(rule_id).then_some(Signal::Vote { rule_id, value })
+}
+
+fn event_signal<'a>(event: &str, data: &'a Value) -> Option<Signal<'a>> {
     match event {
-        "UserPromptSubmit" if !delegated => {
-            let prompt = data["prompt"].as_str()?;
-            if !is_correction(prompt) {
-                return None;
-            }
-            Some(Signal::Correction(
-                scrub::scrub(prompt)?.chars().take(200).collect(),
-            ))
-        }
         "PostToolUse" | "PostToolUseFailure" if data["tool_name"] == "Bash" => {
             let command = data["tool_input"]["command"].as_str()?;
             if event == "PostToolUse" || data["is_interrupt"] == true {
