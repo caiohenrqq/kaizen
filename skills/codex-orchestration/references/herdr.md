@@ -11,7 +11,7 @@ Use this path when `HERDR_ENV=1`. The owner can watch the pane and take it over.
 2. **Start Codex through the launcher.** Type the command into the pane. Don't use `herdr agent start`: it runs plain `codex` and skips the account isolation. Set `KAIZEN_DELEGATED=1` so the hook treats the session as delegated. Add `resume "<session-id>"` after the account to continue a session for review fixes.
 
    ```sh
-   herdr pane send-text "$pane" "KAIZEN_DELEGATED=1 codex-account <account> -c sandbox_mode='\"workspace-write\"' -c model_reasoning_effort='\"medium\"'"
+   herdr pane send-text "$pane" "KAIZEN_DELEGATED=1 codex-account <account> --dangerously-bypass-approvals-and-sandbox -c model_reasoning_effort='\"medium\"'"
    herdr pane send-keys "$pane" Enter
    ```
 

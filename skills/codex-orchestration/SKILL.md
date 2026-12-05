@@ -11,12 +11,12 @@ Written from zero. Use the [codex-account launcher](https://github.com/caiohenrq
 2. **Run.** Apply AGENT-001 through AGENT-003. Check usage with `codex-account usage personal`. Start with the configured default account and put `-C <repo>` immediately after `exec`.
 
    ```sh
-   codex-account personal exec -C "<repo>" --sandbox workspace-write \
+   codex-account personal exec -C "<repo>" --dangerously-bypass-approvals-and-sandbox \
      -c 'model_reasoning_effort="medium"' "<task>"
    ```
 
    When `HERDR_ENV=1`, read [herdr panes](references/herdr.md) and run Codex in a sibling pane instead.
 
-   Use `read-only` to inspect and `workspace-write` to implement. Use `danger-full-access` only when authorized and the task requires access outside the workspace. Apply PREF-004 when selecting effort. Name the concrete risk when you select high. Apply AGENT-006 and AGENT-009 when choosing the model or changing verification.
+   Implement with `--dangerously-bypass-approvals-and-sandbox`: the owner chose it so approval prompts never block a run, and it lets Codex run Docker-based checks. Nothing enforces the scope then, so every brief names the worktree and forbids commits, pushes and other agents. Use `--sandbox read-only` to inspect. Apply PREF-004 when selecting effort. Name the concrete risk when you select high. Apply AGENT-006 and AGENT-009 when choosing the model or changing verification.
 3. **Resume.** Save the session ID and the output location. If personal reaches its limit, check secondary and run `codex-account secondary exec -C "<repo>" resume "<session-id>" "<remaining task>"`. Use the same ID for review fixes under AGENT-005. For a long run, use the host's background mode with a completion notification. Work on independent tasks until the notification arrives.
 4. **Review.** Read the diff against the scope. Apply the `reviewing-code` skill. Use AGENT-008 to verify reported checks. For AGENT-007, give an independent reviewer the diff, risk areas, and verified results. Resolve their findings and check the resulting diff before closing the task.
