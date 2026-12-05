@@ -302,7 +302,7 @@ fn publishes_and_tags_the_exact_release_merge_without_rejudging() {
     }
 
     let tracked = f.remote(&["show", &format!("main:{LEDGER}")]);
-    let private = fs::read_to_string(f.state.join("retro-projects.tsv")).unwrap();
+    let private = fs::read_to_string(f.state.join("retro-local.tsv")).unwrap();
     let body = fs::read_to_string(f.root.join("pr-1.md")).unwrap();
     for text in [tracked.as_str(), &body, &highlights] {
         for secret in [
@@ -341,7 +341,9 @@ fn publishes_and_tags_the_exact_release_merge_without_rejudging() {
         fs::read_to_string(f.root.join("models")).unwrap(),
         "sonnet\nopus\n"
     );
-    assert!(f.summary().1.contains("nothing to change"));
+    let rerun = f.summary().1;
+    assert!(rerun.contains("nothing to change"));
+    assert!(rerun.contains("Project project-marker"));
     assert_eq!(f.remote(&["show", &format!("main:{LEDGER}")]), tracked);
     assert_eq!(f.remote(&["tag"]), format!("{tag}\n"));
     f.assert_clean();
@@ -364,7 +366,7 @@ fn rejects_the_whole_batch_at_each_model_boundary() {
         f.log_event(0, 3, "correction", "project-marker");
         failure(f.retro(case, &[]), expected);
         assert!(f.summary().1.contains(expected));
-        assert!(!f.state.join("retro-projects.tsv").exists());
+        assert!(!f.state.join("retro-local.tsv").exists());
         f.assert_no_publish();
     }
 }
@@ -469,6 +471,24 @@ fn retains_trials_with_insufficient_sessions() {
     let output = success(f.retro("judge", &["--dry-run"]));
     assert!(output.contains("\tnot_enough_data\tCODE-002\t"));
     assert!(!output.contains("+- CODE-002"));
+    f.assert_no_publish();
+}
+
+#[test]
+fn records_an_insufficient_trial_locally_in_an_otherwise_empty_week() {
+    let f = Fixture::new();
+    f.write(
+        RULES,
+        &INITIAL.replace("CODE-002 | active", "CODE-002 | trial"),
+    );
+    f.commit("Start trial", &days_ago(15));
+    let ledger = f.state.join("retro-local.tsv");
+    success(f.retro("empty", &[]));
+    let judged = fs::read_to_string(&ledger).unwrap();
+    assert!(judged.contains("\tnot_enough_data\tCODE-002\t"));
+    success(f.retro("empty", &[]));
+    assert_eq!(fs::read_to_string(ledger).unwrap(), judged);
+    assert!(!f.root.join("models").exists());
     f.assert_no_publish();
 }
 
