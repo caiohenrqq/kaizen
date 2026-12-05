@@ -2,7 +2,7 @@
 
 Run `kaizen stats [--weeks N] [--json]` to count friction and token usage without model calls. The default covers the current ISO week and the three preceding weeks. Weeks start Monday at midnight UTC and appear oldest first, including empty weeks.
 
-The local table shows session starts and each signal's count and rate per 10 sessions. Breakdowns use the session starts in each harness or repository group as their denominator. Linked worktrees use the repository name from the parent of their shared Git directory. Bare repositories use their directory name with any trailing `.git` removed. Friction per 10 sessions uses corrections, failure loops, CI-failed PRs and reverts.
+The local table shows session starts and each signal's count and rate per 10 sessions. Breakdowns use the session starts in each harness or repository group as their denominator. Linked worktrees use the repository name from the parent of their shared Git directory. Bare repositories use their directory name with any trailing `.git` removed. Friction per 10 sessions uses failure loops, CI-failed PRs and reverts. Hook corrections stay out of friction and trial verdicts, because a measured sample found no true positive. The signal quality row tracks them until they prove accurate.
 
 The signal quality row counts direct hook correction events in the UTC week and individual findings from sessions that ended that week. Overlap counts distinct sessions with a correction from both signals. Memory misses count findings where the miner identified a stored fact the agent failed to follow.
 

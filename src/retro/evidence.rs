@@ -177,9 +177,9 @@ impl Evidence {
         {
             self.observe_session(event, id, timestamp);
         }
-        let friction = timestamp >= earliest
-            && matches!(signal, "correction" | "failure_loop")
-            && event["delegated"] != true;
+        // Hook corrections had no true positive when measured, so they don't drive verdicts.
+        let friction =
+            timestamp >= earliest && signal == "failure_loop" && event["delegated"] != true;
         if !candidate && !friction {
             return Ok(());
         }

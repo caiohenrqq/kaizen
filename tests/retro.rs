@@ -753,15 +753,15 @@ fn judges_old_trials_using_fixed_windows_and_restores_previous_rules() {
     }
     let mut ledger = HEADER.to_owned();
     for (age, offset, signal, verdict, rule) in [
-        (16, 0, "correction", "covered", "CODE-002"),
-        (14, 0, "correction", "noise", "CODE-002"),
+        (16, 0, "failure_loop", "covered", "CODE-002"),
+        (14, 0, "failure_loop", "noise", "CODE-002"),
         (14, 1, "compaction", "covered", "CODE-002"),
-        (14, 2, "correction", "covered", "CODE-002"),
+        (14, 2, "failure_loop", "covered", "CODE-002"),
         (14, 3, "failure_loop", "covered", "CODE-002"),
-        (15, 0, "correction", "covered", "CODE-002"),
-        (15, 43_200_000, "correction", "covered", "CODE-003"),
+        (15, 0, "failure_loop", "covered", "CODE-002"),
+        (15, 43_200_000, "failure_loop", "covered", "CODE-003"),
         (14, 4, "failure_loop", "covered", "CODE-003"),
-        (14, 5, "correction", "covered", "CODE-004"),
+        (14, 5, "failure_loop", "covered", "CODE-004"),
         (14, 6, "failure_loop", "covered", "CODE-004"),
     ] {
         ledger.push_str(&f.tagged(age, offset, signal, verdict, rule));
@@ -1500,7 +1500,8 @@ fn a_fresh_retro_supersedes_an_earlier_event_for_the_same_week() {
     assert_eq!(current["signal_quality"]["hook_corrections"], 2);
     assert_eq!(current["local"]["sessions"], 1);
     assert_eq!(current["local"]["corrections"], 2);
-    assert_eq!(current["friction_per_10_sessions"], 20.0);
+    // Hook corrections are reported but stay out of friction.
+    assert_eq!(current["friction_per_10_sessions"], 0.0);
 }
 
 #[test]

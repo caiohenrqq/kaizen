@@ -247,8 +247,9 @@ impl Report {
                     "by_repository": grouped(&week.by_repository),
                     "github": self.has_github.then(|| week.github.json()),
                     "votes": votes,
+                    // Hook corrections stay out until signal quality shows they are accurate.
                     "friction_per_10_sessions": ratio(10.0 * (
-                        f64::from(week.local.corrections) + f64::from(week.local.failure_loops)
+                        f64::from(week.local.failure_loops)
                         + f64::from(week.github.ci_failed_prs) + f64::from(week.github.reverts)
                     ), week.local.sessions),
                 });
