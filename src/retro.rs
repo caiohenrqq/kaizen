@@ -6,6 +6,7 @@ mod model;
 mod operations;
 mod publish;
 mod rules;
+mod trial;
 mod upstream;
 
 use crate::stats::SignalQuality;
@@ -213,7 +214,7 @@ fn save_summary(path: &Path, latest: &str) -> Result<(), String> {
     private_write(path, &contents)
 }
 
-fn private_write(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn private_write(path: &Path, text: &str) -> Result<(), String> {
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     let mut file = OpenOptions::new()
         .write(true)
@@ -424,7 +425,7 @@ fn execute(
         return Ok(status);
     }
     let cwd = &checkout.path;
-    let mut plan = plan(checkout, state, today, week, before, summary, mode)?;
+    let mut plan = plan(checkout, state, today, before, summary, mode)?;
     summary.upstream = upstream::changes(cwd)?;
     if mode == Mode::Publish
         && let Some(quality) = summary.signal_quality
@@ -476,11 +477,29 @@ fn execute(
     Ok(format!("Published {tag}. {}", summary.short()))
 }
 
+fn trial_history(
+    state: &Path,
+    cwd: &Path,
+    production: &trial::Production,
+) -> Result<crate::eval::TrialHistory, String> {
+    let mut evals = crate::eval::TrialHistory::read(state, cwd)?;
+    for (harness, (timestamp, models)) in &production.models {
+        let current = evals.models.entry(harness.clone()).or_default();
+        if *timestamp > current.0 {
+            *current = (*timestamp, models.clone());
+        }
+    }
+    Ok(evals)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "plans one transactional retro with a fixed sequence of evidence and edits"
+)]
 fn plan(
     checkout: &Checkout<'_>,
     state: &Path,
     today: u64,
-    week: &str,
     before: Rules,
     summary: &mut Summary,
     mode: Mode,
@@ -526,7 +545,23 @@ fn plan(
         &mut private_ledger,
         summary,
     )?;
-    let judges = rules::judge(trials, &mut rules, now, week, &evidence, &rows)?;
+    let evals = trial_history(state, cwd, &evidence.production)?;
+    let (judges, progress) = rules::judge(
+        cwd,
+        trials,
+        &mut rules,
+        now,
+        &evidence.production,
+        &evals,
+        &rows,
+    )?;
+    summary.local.extend(progress);
+    let stale_rules = rules::stale(&rules, &evals, &rows);
+    summary.local.extend(
+        stale_rules
+            .iter()
+            .map(|id| format!("- {id} has stale eval evidence.")),
+    );
     for judge in judges
         .iter()
         .filter(|judge| judge.verdict == rules::Verdict::Reverted)
@@ -544,6 +579,7 @@ fn plan(
     let input = EditorInput {
         due: &due,
         judges: &judges,
+        stale: &stale_rules,
         lessons: &lessons,
         mined: &mined,
         today,
@@ -556,7 +592,11 @@ fn plan(
         editor,
         &rules,
         &judges,
-        classified.is_empty() && mined.is_empty() && due.is_empty() && operations.grades.is_empty(),
+        classified.is_empty()
+            && mined.is_empty()
+            && due.is_empty()
+            && stale_rules.is_empty()
+            && operations.grades.is_empty(),
         || editor_input(cwd, &input, &operations),
     )?;
     let mut plan = Plan {
@@ -759,6 +799,16 @@ fn append_judgments(
             summary: &judge.summary,
         }
         .append(ledger)?;
+        if judge.expired {
+            ledger::Row {
+                day: today,
+                hash: &format!("{}:expiry", judge.hash),
+                verdict: "expired",
+                rule: &judge.id,
+                summary: "Trial ended with inconclusive evidence.",
+            }
+            .append(ledger)?;
+        }
     }
     Ok(())
 }
@@ -774,7 +824,7 @@ fn propose(
     if no_new_work
         && judges
             .iter()
-            .all(|judge| judge.verdict == rules::Verdict::NotEnoughData)
+            .all(|judge| judge.verdict == rules::Verdict::Inconclusive && !judge.expired)
     {
         return Ok(Vec::new());
     }
@@ -789,6 +839,7 @@ fn propose(
 struct EditorInput<'a> {
     due: &'a [String],
     judges: &'a [rules::Judgment],
+    stale: &'a [String],
     lessons: &'a [&'a model::Classification],
     mined: &'a [mining::Combined],
     today: u64,
@@ -840,7 +891,7 @@ fn editor_input(
     Ok(json!({
         "new_lessons": lessons, "mined": input.mined, "project_lessons": project_lessons,
         "verdicts": input.judges.iter().map(rules::Judgment::json).collect::<Vec<_>>(),
-        "due": input.due, "today": date::iso_date(input.today), "skills": skills,
+        "due": input.due, "stale": input.stale, "today": date::iso_date(input.today), "skills": skills,
         "operation_grades": operations.grades, "rejected_operations": operations.rejected()
     }))
 }
@@ -1033,6 +1084,9 @@ impl Summary {
                 judge.verdict.label(),
                 judge.summary
             ));
+            if judge.expired {
+                self.public.push(format!("- {} expired.", judge.id));
+            }
         }
     }
 

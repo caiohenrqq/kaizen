@@ -192,12 +192,12 @@ pub(crate) fn weekly(cwd: &Path, state: &Path, today: u64) -> Result<Vec<Correct
         }
         events.push(Correction {
             new,
-            text,
             event: json!({
                 "signal": "correction", "source": SOURCE, "prompt_id": id,
                 "timestamp": stamp, "harness": session.harness.name(),
                 "session_id": session.id, "repo": session.repo
             }),
+            text,
         });
     }
     Ok(events)
@@ -207,10 +207,17 @@ pub(crate) fn append(state: &Path, events: &[Correction]) -> Result<(), String> 
     if !events.iter().any(|correction| correction.new) {
         return Ok(());
     }
+    let snippets = state.join("correction-evidence");
+    local::create_state(&snippets)
+        .map_err(|error| format!("cannot create correction evidence directory: {error}"))?;
     let log = local::lock_event_log(state)
         .map_err(|error| format!("cannot lock correction event log: {error}"))?;
     let mut line = Vec::new();
     for correction in events.iter().filter(|correction| correction.new) {
+        let id = correction.event["prompt_id"]
+            .as_str()
+            .ok_or("missing correction evidence ID")?;
+        crate::retro::private_write(&snippets.join(id), &correction.text)?;
         local::append_event(&log, &correction.event, &mut line)
             .map_err(|error| format!("cannot append correction event: {error}"))?;
     }

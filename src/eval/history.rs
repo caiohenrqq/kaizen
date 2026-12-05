@@ -1,4 +1,4 @@
-use super::{Arm, Pair, at, fixture, valid_name, verdict};
+use super::{Arm, Pair, Scenario, Source, at, fixture, trial, valid_name, verdict};
 use crate::{date, local};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,7 +16,7 @@ pub(super) enum Kind {
     Gate,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Side {
     Candidate,
@@ -65,6 +65,7 @@ impl History {
         let tokens = arm.tokens.unwrap_or_default();
         EvalRow {
             kind: self.kind,
+            trial: None,
             harness: arm.harness.map(|harness| harness.name().into()),
             observed_at: Some(self.timestamp),
             model: single(&arm.models),
@@ -90,6 +91,8 @@ impl History {
         &self,
         scenario: &str,
         base_ref: Option<&str>,
+        definition: &Scenario,
+        sources: &[Source; 2],
         pair: &Pair<'_>,
     ) -> Result<(), String> {
         let [candidate, base] = &pair.0;
@@ -97,10 +100,18 @@ impl History {
             return Ok(());
         }
         let base_ref = Some(base_ref.unwrap_or(&self.rules_commit));
-        self.append(&[
+        let mut rows = [
             self.row(scenario, Side::Candidate, base_ref, candidate),
             self.row(scenario, Side::Base, base_ref, base),
-        ])
+        ];
+        let timestamp = u64::try_from(date::since_epoch()?.as_millis())
+            .map_err(|_| "eval timestamp overflow")?;
+        if !definition.rules.is_empty() {
+            for ((row, source), arm) in rows.iter_mut().zip(sources).zip(&pair.0) {
+                row.trial = Some(trial::stamp(definition, source, arm, timestamp)?);
+            }
+        }
+        self.append(&rows)
     }
 
     pub(super) fn append(&self, rows: &[EvalRow]) -> Result<(), String> {
@@ -141,18 +152,19 @@ pub(super) fn read(
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct EvalRow {
-    harness: Option<String>,
-    observed_at: Option<u64>,
-    model: Option<String>,
-    config_hash: Option<String>,
+    pub(super) trial: Option<trial::Stamp>,
+    pub(super) harness: Option<String>,
+    pub(super) observed_at: Option<u64>,
+    pub(super) model: Option<String>,
+    pub(super) config_hash: Option<String>,
     kind: Kind,
-    arm: Side,
-    base_ref: Option<String>,
+    pub(super) arm: Side,
+    pub(super) base_ref: Option<String>,
     date: String,
     rules_commit: String,
     pub scenario: String,
     pub runs: usize,
-    valid: usize,
+    pub(super) valid: usize,
     pub passed_items: usize,
     pub total_items: usize,
     input_tokens: u64,
@@ -231,7 +243,7 @@ pub(crate) fn latest_baselines(state: &Path) -> Result<BTreeMap<u64, Vec<EvalRow
     Ok(weeks)
 }
 
-fn single(values: &std::collections::BTreeSet<String>) -> Option<String> {
+pub(super) fn single(values: &std::collections::BTreeSet<String>) -> Option<String> {
     (values.len() == 1)
         .then(|| values.first())
         .flatten()

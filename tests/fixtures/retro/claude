@@ -22,6 +22,20 @@ case "$model" in
                structured_output: {corrections: map(startswith("Rejeito"))}}'
             exit
         fi
+        trial_events=$(printf '%s\n' "$prompt" | sed -n '/^<trial-events>$/,/^<\/trial-events>$/p' | sed '1d;$d')
+        if [ -n "$trial_events" ]; then
+            printf '%s\n' "$trial_events" | jq -e 'length' >> "$FIXTURE_ROOT/checkpoint-batches"
+            rule=$(printf '%s\n' "$prompt" | sed -n '/^<trial-rule>$/,/^<\/trial-rule>$/p' | sed '1d;$d')
+            case "$rule" in
+                *"better helper"*) marker=before ;;
+                *"worse check"*) marker=after ;;
+                *) marker=none ;;
+            esac
+            printf '%s\n' "$trial_events" | jq --arg marker "$marker" '
+              {is_error:false, subtype:"success",
+               structured_output:{covered:[.[] | select(.snippet == $marker) | .id]}}'
+            exit
+        fi
         skeletons=$(printf '%s\n' "$prompt" | sed -n '/^<skeleton-data>$/,/^<\/skeleton-data>$/p' | sed '1d;$d')
         if [ -n "$skeletons" ]; then
             if [ "$RETRO_CASE" = batching ]; then
@@ -87,6 +101,10 @@ case "$model" in
             '
         ;;
     opus)
+        if [ "$RETRO_CASE" = stale-rule ]; then
+            printf '%s\n' "$prompt" | sed -n '/^<editor-data>$/,/^<\/editor-data>$/p' | sed '1d;$d' |
+                jq -e '.stale == ["CODE-002"]' >/dev/null
+        fi
         if [ "$RETRO_CASE" = editor-skills ]; then
             printf '%s\n' "$prompt" | sed -n '/^<editor-data>$/,/^<\/editor-data>$/p' | sed '1d;$d' |
                 jq -e '.skills == [{name: "example", description: "Use the example skill."}]' >/dev/null

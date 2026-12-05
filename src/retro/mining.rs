@@ -165,8 +165,53 @@ pub(super) fn mine(
             .then_with(|| right.memory_miss.cmp(&left.memory_miss))
     });
     valid.dedup_by(|(left, _), (right, _)| keys(left) == keys(right));
+    retain_citations(state, &valid, &sources, evidence)?;
     let quality = signal_quality(&valid, evidence);
     Ok((combine(cwd, &valid, seen, &evidence.transcripts)?, quality))
+}
+
+fn retain_citations(
+    state: &Path,
+    valid: &[(Finding, (u64, u64))],
+    sources: &BTreeMap<String, Source>,
+    evidence: &Evidence,
+) -> Result<(), String> {
+    if valid.is_empty() {
+        return Ok(());
+    }
+    let dir = state.join("cited-evidence");
+    local::create_state(&dir)
+        .map_err(|error| format!("cannot create citation directory: {error}"))?;
+    for (item, _) in valid {
+        let session = &evidence.transcripts[&item.session];
+        let source = &sources[&item.session];
+        let [first, last] = item.lines;
+        let path = dir.join(format!("{}-{first}-{last}.json", item.session));
+        if !path.is_file() {
+            let head_at_mining = session
+                .repo_commit
+                .is_none()
+                .then(|| {
+                    source.checkout.as_deref().and_then(|root| {
+                        super::git_at(root, &["rev-parse", "--verify", "HEAD"])
+                            .ok()
+                            .map(|head| head.trim().to_owned())
+                    })
+                })
+                .flatten();
+            private_write(
+                &path,
+                &json!({
+                    "repo_commit": session.repo_commit,
+                    "head_at_mining": head_at_mining,
+                    "lines": item.lines,
+                    "slice": source.skeleton.render_range(item.lines),
+                })
+                .to_string(),
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn signal_quality(findings: &[(Finding, (u64, u64))], evidence: &Evidence) -> SignalQuality {
