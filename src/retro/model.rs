@@ -178,7 +178,14 @@ fn claude<T: DeserializeOwned>(
         prompt.as_bytes(),
     )?;
     if !output.status.success() {
-        return Err(format!("{label} failed ({})", output.status));
+        // The error stays local, but scrub it and keep one short line in case it echoes the prompt.
+        let detail = String::from_utf8_lossy(&output.stderr);
+        let detail = detail
+            .lines()
+            .rfind(|line| !line.trim().is_empty())
+            .and_then(scrub::scrub)
+            .map_or_default(|line| format!(": {}", line.chars().take(200).collect::<String>()));
+        return Err(format!("{label} failed ({}){detail}", output.status));
     }
     // Claude's error and result strings may include prompt excerpts.
     let mut envelope: Value = serde_json::from_slice(&output.stdout)
