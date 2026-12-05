@@ -28,6 +28,10 @@ case "$model" in
                         {summary: ("Keep the rules in " + .project + ".")}
                       else {} end
                 )} | {is_error: false, subtype: "success", structured_output: .}
+                | if $mode == "tokens" then . + {
+                    session_id: "sample-retro-librarian", result: "example private reply",
+                    usage: {input_tokens: 7, cache_creation_input_tokens: 5, cache_read_input_tokens: 3, output_tokens: 2}
+                  } else . end
             '
         ;;
     opus)
@@ -58,6 +62,10 @@ case "$model" in
                     elif $mode == "delete-probation" then [$add | del(.text) | .op="delete_from_probation" | .id="CODE-004"]
                     else [] end
                 )} | {is_error: false, subtype: "success", structured_output: .}
+                | if $mode == "tokens" then . + {
+                    session_id: "sample-retro-editor", result: "example private reply",
+                    usage: {input_tokens: 11, cache_creation_input_tokens: 2, cache_read_input_tokens: 1, output_tokens: 4}
+                  } else . end
             '
         ;;
     *) exit 2 ;;
