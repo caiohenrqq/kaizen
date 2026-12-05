@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 
 const LOG: &str = "evals.jsonl";
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Kind {
     Baseline,
+    Control,
     Compare,
     Gate,
 }
@@ -175,12 +176,29 @@ pub(crate) struct EvalRow {
 }
 
 impl EvalRow {
+    fn is_candidate(&self) -> bool {
+        self.arm == Side::Candidate
+    }
+
     pub(crate) fn passed(&self) -> Option<bool> {
         (self.valid > 0).then_some(self.fully_valid() && self.passed_items == self.total_items)
     }
 
     pub(crate) fn fully_valid(&self) -> bool {
         self.valid > 0 && self.valid == self.runs
+    }
+
+    pub(super) fn label(&self) -> String {
+        if self.kind == Kind::Control {
+            let arm = if self.is_candidate() {
+                "kaizen"
+            } else {
+                "none"
+            };
+            format!("{} ({arm})", self.scenario)
+        } else {
+            self.scenario.clone()
+        }
     }
 
     pub(crate) fn tokens(&self) -> u64 {
@@ -202,7 +220,7 @@ impl EvalRow {
     pub(crate) fn summary(&self) -> String {
         format!(
             "{} {} ({}/{} items, {}/{} valid runs, {} tokens, ${:.4}, {:.1}s)",
-            self.scenario,
+            self.label(),
             arm_verdict(self.passed()),
             self.passed_items,
             self.total_items,

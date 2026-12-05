@@ -1,5 +1,5 @@
 use super::{
-    Arm, Budget, BuiltScenario, Options, Scenario, Scratch, Source, at, combine, fixture,
+    Arm, Budget, BuiltScenario, Control, Options, Scenario, Scratch, Source, at, combine, fixture,
     history::{EvalRow, History, Kind, Side},
     load, scenario_names,
 };
@@ -38,6 +38,7 @@ pub(super) fn standalone(checkout: &Path, options: &Options) -> Result<Option<bo
         date::today()?,
         options.runs.unwrap_or(1),
         &mut Budget(f64::INFINITY),
+        matches!(options.control, Some(Control::NoKaizen)),
     )?;
     if result.rows.is_empty() {
         return Err("no baseline scenarios".into());
@@ -63,7 +64,7 @@ pub(super) fn standalone(checkout: &Path, options: &Options) -> Result<Option<bo
             println!("{}", row.summary());
             for (index, error) in errors.into_iter().enumerate() {
                 if let Some(error) = error {
-                    eprintln!("{} run {}: {error}", row.scenario, index + 1);
+                    eprintln!("{} run {}: {error}", row.label(), index + 1);
                 }
             }
         }
@@ -92,6 +93,7 @@ pub(crate) fn run_baseline(
     day: u64,
     runs: usize,
     budget: &mut Budget,
+    control: bool,
 ) -> Result<BaselineResult, String> {
     let mut result = BaselineResult {
         rows: Vec::new(),
@@ -111,7 +113,10 @@ pub(crate) fn run_baseline(
     let scratch = Scratch::new(&temp).map_err(|error| at(&temp, &error))?;
     let snapshot = scratch.0.join("candidate");
     fixture::candidate(checkout, &snapshot)?;
-    let source = [Source::snapshot(&snapshot)];
+    let candidate = Source::snapshot(&snapshot);
+    let sources = [Some(&candidate), None];
+    let count = 1 + usize::from(control);
+    let sources = &sources[..count];
     let root = checkout.join("evals");
     let mut built = Vec::with_capacity(selected.len());
     for (name, scenario) in &selected {
@@ -120,32 +125,37 @@ pub(crate) fn run_baseline(
             scenario,
             &root.join(name),
             &scratch.0,
-            1,
+            count,
         )?);
     }
-    let history = History::new(checkout, state, day, Kind::Baseline)?;
+    let kind = if control {
+        Kind::Control
+    } else {
+        Kind::Baseline
+    };
+    let history = History::new(checkout, state, day, kind)?;
     let execution = (|| {
         for ((name, scenario), first) in selected.iter().zip(built) {
             if !budget.permits(scenario) {
                 result.budget_stopped = true;
                 break;
             }
-            let mut arms = [Arm::new(scenario)];
-            first.run(&source, checkout, budget, &mut arms);
+            let mut arms = [Arm::new(scenario), Arm::new(scenario)];
+            let arms = &mut arms[..count];
+            first.run(sources, checkout, budget, arms);
             let execution = (1..runs).try_for_each(|_| {
-                let next = BuiltScenario::new(name, scenario, &root.join(name), &scratch.0, 1)?;
-                next.run(&source, checkout, budget, &mut arms);
+                let next = BuiltScenario::new(name, scenario, &root.join(name), &scratch.0, count)?;
+                next.run(sources, checkout, budget, arms);
                 Ok::<(), String>(())
             });
-            let [arm] = arms;
-            let passed = arm
-                .passed()
-                .map(|passed| passed && arm.errors.len() == runs);
-            result.outcome = combine(result.outcome, passed, true);
-            result
-                .rows
-                .push(history.row(name, Side::Candidate, None, &arm));
-            result.errors.push(arm.errors);
+            for (side, arm) in [Side::Candidate, Side::Base].into_iter().zip(arms) {
+                let passed = arm
+                    .passed()
+                    .map(|passed| passed && arm.errors.len() == runs);
+                result.outcome = combine(result.outcome, passed, side == Side::Candidate);
+                result.rows.push(history.row(name, side, None, arm));
+                result.errors.push(std::mem::take(&mut arm.errors));
+            }
             execution?;
         }
         Ok::<(), String>(())

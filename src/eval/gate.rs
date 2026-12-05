@@ -106,7 +106,12 @@ impl<'a> Gate<'a> {
             for requested in 1..=3 {
                 if budget.permits(scenario) {
                     let built = BuiltScenario::new(name, scenario, &path, &self.scratch.0, 2)?;
-                    built.run(&self.sources, self.checkout, budget, &mut pair.0);
+                    built.run(
+                        &self.sources.each_ref().map(Some),
+                        self.checkout,
+                        budget,
+                        &mut pair.0,
+                    );
                 }
                 if pair.0[1].errors.len() < requested {
                     return Ok(false);

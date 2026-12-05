@@ -363,7 +363,7 @@ fn refuses_claude_login_that_may_refresh_during_an_arm() {
     assert!(!text.contains("FAIL"));
 
     fixture.add_scenario("soon", &format!("baseline = true\n{SCENARIO}"), "normal");
-    let output = fixture.eval(&["--baseline", "--json"]);
+    let output = fixture.eval(&["--baseline", "--control", "none", "--json"]);
     assert_eq!(output.status.code(), Some(2));
     let report = machine_report(&output);
     for row in report.as_array().unwrap() {
@@ -639,6 +639,9 @@ fn baseline_runs_candidate_only_and_appends_history() {
     for args in [
         &["--baseline", "a-baseline"][..],
         &["--base", "benchmark", "--baseline"],
+        &["--control", "none"],
+        &["--baseline", "--control", "other"],
+        &["--baseline", "--control"],
     ] {
         assert_eq!(fixture.eval(args).status.code(), Some(2));
     }
@@ -735,4 +738,51 @@ fn baseline_history_excludes_invalid_runs_from_item_totals() {
     assert_eq!(report[0]["passed_items"], 2);
     assert_eq!(report[0]["total_items"], 2);
     fixture.verify_cleaned(3);
+}
+
+#[test]
+fn runs_no_kaizen_control_without_a_base_ref() {
+    let fixture = Fixture::new();
+    let baseline = format!("baseline = true\n{SCENARIO}");
+    fixture.add_scenario("a-control", &baseline, "control");
+    fixture.add_scenario(
+        "b-control",
+        &baseline.replace(
+            r#"type = "file_contains", path = "answer", text = "candidate-rules candidate-skill", exact = true"#,
+            r#"type = "path_exists", path = "answer""#,
+        ),
+        "control",
+    );
+    fixture.git(&["branch", "-m", "main", "benchmark"]);
+    fixture.git(&["branch", "-D", "control"]);
+    let refs = || {
+        let output = Command::new("git")
+            .current_dir(&fixture.repo)
+            .args(["for-each-ref", "refs/heads"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        output.stdout
+    };
+    let before = refs();
+    let output = fixture.eval(&["--baseline", "--control", "none", "--runs", "2", "--json"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(refs(), before);
+    let report = machine_report(&output);
+    let rows = report.as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    let log = fs::read_to_string(fixture.root.join("state/kaizen/evals.jsonl")).unwrap();
+    for (row, line) in rows.iter().zip(log.lines()) {
+        let written: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(row["kind"], "control");
+        assert_eq!(written["kind"], "control");
+        assert_eq!(written["base_ref"], Value::Null);
+        assert_eq!(row["valid"], 2);
+        assert_eq!(written["runs"], 2);
+    }
+    assert_eq!(rows[0]["arm"], "candidate");
+    assert_eq!(rows[1]["arm"], "base");
+    assert_eq!(rows[1]["passed"], false);
+    assert_eq!(rows[3]["passed"], true);
+    fixture.verify_cleaned(8);
 }
