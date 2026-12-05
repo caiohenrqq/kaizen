@@ -1,4 +1,4 @@
-use crate::install::{MANIFEST, local_skills, manifest_pins, pin_name};
+use crate::install::{MANIFEST, SKILLS, local_skills, manifest_pins, pin_name};
 use std::{fs, path::Path};
 
 pub(crate) fn run() -> Result<(), String> {
@@ -8,7 +8,7 @@ pub(crate) fn run() -> Result<(), String> {
         .map(|pin| pin.map(|pin| pin_name(pin.path)))
         .collect::<Result<Vec<_>, _>>()?;
 
-    let dir = Path::new("skills");
+    let dir = Path::new(SKILLS);
     let mut names = local_skills(dir)?;
     names.sort();
     for name in names {

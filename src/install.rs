@@ -12,6 +12,7 @@ use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub(crate) const SKILLS: &str = "skills";
 pub(crate) const MANIFEST: &str = "skills/upstream.txt";
 const SKILL_DIRS: [&str; 2] = [".claude/skills", ".agents/skills"];
 const STORE: &str = ".local/share/kaizen/upstream";
@@ -19,21 +20,8 @@ const STORE: &str = ".local/share/kaizen/upstream";
 pub(crate) fn run(plan: bool) -> Result<(), String> {
     let home = home()?;
     let repo = env::current_dir().map_err(|error| format!("Cannot find checkout: {error}"))?;
-    let rules = repo.join("rules/AGENTS.md");
-    require_file(&rules)
+    let mut links = local_links(&home, &repo)
         .map_err(|error| format!("{error}. Run kaizen install from the checkout root."))?;
-
-    let mut links = vec![
-        Link::new(&rules, home.join(".claude/CLAUDE.md")),
-        Link::new(&rules, home.join(".codex/AGENTS.md")),
-    ];
-    let skills = repo.join("skills");
-    for name in local_skills(&skills)? {
-        let source = skills.join(&name);
-        for dir in SKILL_DIRS {
-            links.push(Link::new(&source, home.join(dir).join(&name)));
-        }
-    }
 
     let manifest = repo.join(MANIFEST);
     let contents = read_manifest(&manifest)?;
@@ -110,6 +98,25 @@ pub(crate) fn run(plan: bool) -> Result<(), String> {
         println!("Already installed. No changes.");
     }
     Ok(())
+}
+
+fn local_links(home: &Path, repo: &Path) -> Result<Vec<Link>, String> {
+    let rules = repo.join(crate::check::RULES);
+    require_file(&rules)?;
+
+    let mut links = vec![
+        Link::new(&rules, home.join(".claude/CLAUDE.md")),
+        Link::new(&rules, home.join(".codex/AGENTS.md")),
+    ];
+    let skills = repo.join(SKILLS);
+    for name in local_skills(&skills)? {
+        let source = skills.join(&name);
+        for dir in SKILL_DIRS {
+            links.push(Link::new(&source, home.join(dir).join(&name)));
+        }
+    }
+
+    Ok(links)
 }
 
 fn home() -> Result<PathBuf, String> {
