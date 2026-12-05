@@ -16,6 +16,8 @@ pub(super) struct Evidence {
     pub trend: Value,
     pub sessions: Vec<(u64, String)>,
     private: BTreeSet<String>,
+    phrases: BTreeSet<String>,
+    email: String,
 }
 
 impl Evidence {
@@ -27,13 +29,16 @@ impl Evidence {
         earliest_session: u64,
         seen: &BTreeSet<&str>,
     ) -> Result<Self, String> {
+        let repos = stats::repos()?;
         let mut evidence = Self {
             events: BTreeMap::new(),
             trend: Value::Null,
             sessions: Vec::new(),
-            private: BTreeSet::new(),
+            private: repos.iter().map(|(_, name)| name.clone()).collect(),
+            phrases: BTreeSet::new(),
+            email: git_email(cwd)?,
         };
-        evidence.trend = stats::report(today, 4, cwd, state, |line, event| {
+        evidence.trend = stats::report(today, 4, cwd, state, &repos, |line, event| {
             evidence.observe(cwd, since..=today, earliest_session, seen, line, event)
         })?;
         Ok(evidence)
@@ -48,6 +53,12 @@ impl Evidence {
         line: &str,
         event: &Value,
     ) -> Result<(), String> {
+        if let Some(snippet) = event["snippet"].as_str() {
+            let lower = snippet.to_lowercase();
+            let words: Vec<_> = words(&lower).collect();
+            self.phrases
+                .extend(words.windows(5).map(|phrase| phrase.join(" ")));
+        }
         let signal = event["signal"].as_str().ok_or("missing event signal")?;
         if !matches!(
             signal,
@@ -105,12 +116,33 @@ impl Evidence {
                 .private
                 .iter()
                 .any(|name| name.contains(char::is_whitespace) && lower.contains(name))
-            && !self.events.values().any(|event| {
-                event.snippet.as_deref().is_some_and(|snippet| {
-                    let snippet = snippet.trim();
-                    snippet.chars().count() >= 12 && lower.contains(&snippet.to_lowercase())
-                })
-            })
+            && (self.email.is_empty() || !lower.contains(&self.email))
+            && !self.copies_snippet(&lower)
+    }
+    fn copies_snippet(&self, lower: &str) -> bool {
+        let words: Vec<_> = words(lower).collect();
+        words
+            .windows(5)
+            .any(|phrase| self.phrases.contains(&phrase.join(" ")))
+    }
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+}
+
+fn git_email(cwd: &Path) -> Result<String, String> {
+    let output = command("git", cwd)
+        .args(["config", "--get", "user.email"])
+        .output()
+        .map_err(|error| format!("cannot read git user.email: {error}"))?;
+    match output.status.code() {
+        Some(0) => String::from_utf8(output.stdout)
+            .map(|email| email.trim().to_lowercase())
+            .map_err(|_| "invalid git user.email".into()),
+        Some(1) => Ok(String::new()),
+        _ => Err("cannot read git user.email".into()),
     }
 }
 

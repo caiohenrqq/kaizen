@@ -157,7 +157,7 @@ impl Rules {
                     "{id} requires at least 2 distinct new lesson hashes"
                 ));
             }
-            if !evidence.public_text(&proposal.reason, 240) {
+            if !super::model::one_line(&proposal.reason, 240) {
                 return Err(format!("{id} requires a redacted one-line reason"));
             }
             if proposal.text.is_some() != matches!(proposal.op, Kind::Add | Kind::Reword)

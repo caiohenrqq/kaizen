@@ -2,7 +2,7 @@ mod github;
 
 use crate::{check, date, hook::Harness, ledger, local};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
@@ -192,11 +192,13 @@ pub(crate) fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Options>
 
 pub(crate) fn run(options: &Options) -> Result<(), String> {
     let state = local::state_dir().ok_or("set XDG_STATE_HOME or HOME to locate the event log")?;
+    let repos = repos()?;
     let output = report(
         date::today()?,
         options.weeks,
         Path::new("."),
         &state,
+        &repos,
         |_, _| Ok(()),
     )?;
     if options.json {
@@ -212,6 +214,7 @@ pub(crate) fn report(
     weeks: usize,
     checkout: &Path,
     state: &Path,
+    repos: &BTreeSet<(String, String)>,
     mut observe: impl FnMut(&str, &Value) -> Result<(), String>,
 ) -> Result<Value, String> {
     let mut report = Report::new(today, weeks)?;
@@ -224,11 +227,15 @@ pub(crate) fn report(
     report.has_ledger = read_lines(&checkout.join(ledger::PATH), false, |line| {
         count_rule(&mut report, line)
     })?;
+    report.has_github = github::collect(repos, &mut report)?;
+    Ok(report.json())
+}
+
+pub(crate) fn repos() -> Result<BTreeSet<(String, String)>, String> {
     let config = local::config_dir()
         .ok_or("set XDG_CONFIG_HOME or HOME to locate the stats config")?
         .join("config.toml");
-    report.has_github = github::collect(&config, &mut report)?;
-    Ok(report.json())
+    github::read_repos(&config)
 }
 
 fn read_lines(

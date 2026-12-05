@@ -4,6 +4,10 @@ set -eu
 [ "${GH_PROMPT_DISABLED:-}" = 1 ]
 case "$1" in
     api)
+        if [ "$2" = graphql ]; then
+            echo '{"data":{"repository":{"pullRequests":{"nodes":[],"pageInfo":{"hasNextPage":false}},"defaultBranchRef":null}}}'
+            exit
+        fi
         [ "$2 $3" = "--paginate --slurp" ]
         case "$4" in
             */compare/*...HEAD*) jq -nc --arg sha "$(printf '%040d' 42)" '[{commits: [{sha: $sha}]}]' ;;

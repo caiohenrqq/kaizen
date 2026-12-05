@@ -108,23 +108,29 @@ impl Counts {
     }
 }
 
-pub(super) fn collect(path: &Path, report: &mut Report) -> Result<bool, String> {
+pub(super) fn collect(
+    repos: &BTreeSet<(String, String)>,
+    report: &mut Report,
+) -> Result<bool, String> {
+    for (owner, name) in repos {
+        collect_repo(report, owner, name)
+            .map_err(|error| format!("GitHub {owner}/{name}: {error}"))?;
+    }
+    Ok(!repos.is_empty())
+}
+
+pub(super) fn read_repos(path: &Path) -> Result<BTreeSet<(String, String)>, String> {
     let config = match fs::read_to_string(path) {
         Ok(config) => config,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             eprintln!(
                 "Tip: set repos in $XDG_CONFIG_HOME/kaizen/config.toml (default ~/.config/kaizen/config.toml) to include GitHub counts."
             );
-            return Ok(false);
+            return Ok(BTreeSet::new());
         }
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
-    let repos = parse_repos(&config).map_err(|error| format!("{}: {error}", path.display()))?;
-    for (owner, name) in &repos {
-        collect_repo(report, owner, name)
-            .map_err(|error| format!("GitHub {owner}/{name}: {error}"))?;
-    }
-    Ok(!repos.is_empty())
+    parse_repos(&config).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 fn parse_repos(config: &str) -> Result<BTreeSet<(String, String)>, &'static str> {
