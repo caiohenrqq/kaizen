@@ -43,7 +43,7 @@ Write each rule as `- ID | status | YYYY-MM-DD | instruction`. Start section des
 - CODE-009 | active | 2027-03-04 | Look for licensed work to reuse. Build a small solution when adaptation adds complexity. Record provenance for borrowed files.
 - CODE-010 | active | 2027-03-04 | Pin versions in dependency, container, and CI configuration according to the repository's conventions.
 - CODE-011 | active | 2027-03-04 | Match the project's verification tooling. Add checks that catch a distinct failure.
-- AGENT-004 | active | 2027-03-04 | Use Claude to plan and review substantial implementation work. Delegate the implementation to Codex with explicit scope and checks.
+- AGENT-004 | trial | 2027-03-04 | Use Claude to plan and review substantial implementation work. Delegate the implementation to Codex with explicit scope and checks. As a delegated agent, implement and report without starting other agents.
 - AGENT-005 | active | 2027-03-04 | Resume the same Codex session for review fixes when available.
 - AGENT-006 | active | 2027-03-04 | Use cheaper models for fully specified tasks. Review their full diffs. Escalate tasks that require judgment.
 - AGENT-007 | active | 2027-03-04 | Use independent review for high-risk changes. Share verified checks and risk areas with the reviewer.
