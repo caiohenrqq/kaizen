@@ -1,7 +1,7 @@
 use serde_json::Value;
 use std::fs::{self, FileTimes};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 struct Fixture {
     root: PathBuf,
     repo: PathBuf,
+    claudecode: bool,
 }
 
 impl Fixture {
@@ -29,16 +30,22 @@ impl Fixture {
         let repo = root.join("sample-repo");
         let inner = repo.join("nested");
         fs::create_dir_all(&inner).unwrap();
-        assert!(
-            Command::new("git")
-                .arg("-C")
-                .arg(&repo)
-                .args(["init", "-q"])
-                .status()
-                .unwrap()
-                .success()
-        );
-        Self { root, repo }
+        Self::git(&repo, &["init", "-q"]);
+        Self {
+            root,
+            repo,
+            claudecode: false,
+        }
+    }
+
+    fn git(cwd: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(cwd)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
     }
 
     fn payload(&self, event: &str) -> Value {
@@ -66,11 +73,15 @@ impl Fixture {
             .args(args)
             .env("HOME", &self.root)
             .env_remove("XDG_STATE_HOME")
+            .env_remove("CLAUDECODE")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if xdg {
             command.env("XDG_STATE_HOME", self.root.join("state"));
+        }
+        if self.claudecode {
+            command.env("CLAUDECODE", "1");
         }
         let mut child = command.spawn().unwrap();
         child.stdin.take().unwrap().write_all(payload).unwrap();
@@ -130,6 +141,70 @@ fn logs_documented_signals_for_both_harnesses() {
             );
         }
     }
+}
+
+#[test]
+fn captures_repository_names_for_linked_worktrees_and_bare_repositories() {
+    let fixture = Fixture::new();
+    Fixture::git(
+        &fixture.repo,
+        &[
+            "-c",
+            "user.name=Sample",
+            "-c",
+            "user.email=sample",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "Seed worktree",
+        ],
+    );
+    Fixture::git(
+        &fixture.repo,
+        &["worktree", "add", "-q", "--detach", "../22"],
+    );
+    Fixture::git(&fixture.root, &["init", "-q", "--bare", "sample-bare.git"]);
+
+    let event = "codex:SessionStart";
+    let mut payload = fixture.payload(event);
+    for (directory, expected) in [("22", "sample-repo"), ("sample-bare.git", "sample-bare")] {
+        payload["cwd"] = fixture.root.join(directory).to_str().unwrap().into();
+        fixture.hook(event, &payload);
+        assert_eq!(fixture.log().last().unwrap()["repo"], expected);
+    }
+}
+
+#[test]
+fn delegated_codex_skips_corrections_and_keeps_lifecycle_events() {
+    let mut fixture = Fixture::new();
+    fixture.claudecode = true;
+    for event in [
+        "codex:SessionStart",
+        "codex:UserPromptSubmit",
+        "codex:PreCompact",
+        "codex:SessionEnd",
+        "claude:UserPromptSubmit",
+    ] {
+        fixture.hook(event, &fixture.payload(event));
+    }
+
+    let log = fixture.log();
+    let [start, compaction, end, correction] = log.as_slice() else {
+        panic!("expected four events, found {}", log.len());
+    };
+    for (record, signal) in [
+        (start, "session_start"),
+        (compaction, "compaction"),
+        (end, "session_end"),
+    ] {
+        assert_eq!(record["harness"], "codex");
+        assert_eq!(record["delegated"], true);
+        assert_eq!(record["signal"], signal);
+    }
+    assert_eq!(correction["harness"], "claude");
+    assert_eq!(correction["signal"], "correction");
+    assert!(correction.get("delegated").is_none());
 }
 
 #[test]

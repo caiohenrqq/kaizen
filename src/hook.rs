@@ -89,7 +89,9 @@ fn capture(selector: &str, stdin: impl Read) -> Option<()> {
         return None;
     }
 
-    let signal = signal(event, &data);
+    // Claude hooks inherit CLAUDECODE from their own top-level session.
+    let delegated = harness == Harness::Codex && std::env::var_os("CLAUDECODE").is_some();
+    let signal = signal(event, &data, delegated);
     let dir = local::state_dir()?;
     // Avoid creating local state on a normal prompt.
     if signal.is_some() {
@@ -120,6 +122,9 @@ fn capture(selector: &str, stdin: impl Read) -> Option<()> {
     if let Signal::Correction(snippet) = signal {
         record["snippet"] = json!(snippet);
     }
+    if delegated {
+        record["delegated"] = json!(true);
+    }
     let mut line = serde_json::to_vec(&record).ok()?;
     line.push(b'\n');
     let log = OpenOptions::new()
@@ -133,9 +138,9 @@ fn capture(selector: &str, stdin: impl Read) -> Option<()> {
     (&log).write_all(&line).ok()
 }
 
-fn signal<'a>(event: &str, data: &'a Value) -> Option<Signal<'a>> {
+fn signal<'a>(event: &str, data: &'a Value, delegated: bool) -> Option<Signal<'a>> {
     match event {
-        "UserPromptSubmit" => {
+        "UserPromptSubmit" if !delegated => {
             let prompt = data["prompt"].as_str()?;
             if !is_correction(prompt) {
                 return None;
@@ -166,7 +171,8 @@ fn is_correction(prompt: &str) -> bool {
     let lower = prompt.to_lowercase();
     let words = lower
         .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|word| !word.is_empty());
+        .filter(|word| !word.is_empty())
+        .take(15);
     for word in words {
         if matches!(word, "no" | "wrong" | "again" | "não" | "errado" | "errada")
             || matches!((previous, word), ("i", "said") | ("de", "novo"))
@@ -182,8 +188,14 @@ fn repo_name(cwd: &Path) -> Option<String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(cwd)
-        .args(["rev-parse", "--show-toplevel"])
+        .args([
+            "rev-parse",
+            "--is-bare-repository",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ])
         .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
         .env_remove("GIT_WORK_TREE")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -192,11 +204,18 @@ fn repo_name(cwd: &Path) -> Option<String> {
     if !output.status.success() {
         return None;
     }
-    let path = output.stdout.strip_suffix(b"\n")?;
-    Path::new(std::ffi::OsStr::from_bytes(path))
-        .file_name()?
-        .to_str()
-        .map(str::to_owned)
+    let mut lines = output
+        .stdout
+        .strip_suffix(b"\n")?
+        .splitn(2, |&byte| byte == b'\n');
+    let bare = lines.next()?;
+    let path = Path::new(std::ffi::OsStr::from_bytes(lines.next()?));
+    let name = match bare {
+        b"true" => path.file_name()?.to_str()?,
+        b"false" => return path.parent()?.file_name()?.to_str().map(str::to_owned),
+        _ => return None,
+    };
+    Some(name.strip_suffix(".git").unwrap_or(name).to_owned())
 }
 
 fn update_streak<'a>(
@@ -293,6 +312,7 @@ mod tests {
             "Use node with a longer timeout",
             "Try againish",
             "O aldeão escreveu um texto",
+            "Please implement the requested change and include tests that cover all of the supported cases with no external dependencies",
         ] {
             assert!(!is_correction(prompt), "{prompt}");
         }
