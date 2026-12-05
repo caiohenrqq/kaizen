@@ -87,7 +87,9 @@ impl<'a> Checkout<'a> {
         }
         let branch = self.branches[0].clone();
         let merged = self.merge(&branch, &title, &body(public, true), &commit)?;
-        verify_files(&self.path, &merged, changes)?;
+        self.update_main().map_err(|error| {
+            format!("Retro merged at {merged}. Local checkout update failed: {error}")
+        })?;
         self.release(&merged, highlights)
             .map_err(|error| format!("Retro merged at {merged}. Release failed: {error}"))
     }
@@ -122,6 +124,7 @@ impl<'a> Checkout<'a> {
     }
 
     fn merge(&self, branch: &str, title: &str, body: &str, commit: &str) -> Result<String, String> {
+        let base = revision(&self.path, &format!("{commit}^1"))?;
         let reference = format!("refs/heads/{branch}");
         git_at(
             &self.path,
@@ -135,7 +138,10 @@ impl<'a> Checkout<'a> {
         )?;
         let pr = hotfix::open_pr(&self.origin, BASE, branch, title, body)?;
         println!("Opened {pr}");
-        hotfix::wait_for_secrets(&pr, commit)?;
+        hotfix::wait_for_retro_checks(&pr, commit)?;
+        if fetch(&self.path)? != base {
+            return Err(format!("origin/main changed while CI ran for {pr}"));
+        }
         hotfix::enable_auto_merge(&pr, commit)?;
         hotfix::wait_for_merge(&pr)?;
         let merged = git::output(
@@ -160,6 +166,14 @@ impl<'a> Checkout<'a> {
             &["merge-base", "--is-ancestor", merged, REMOTE_BASE],
         )
         .map_err(|error| format!("PR merge commit is missing from origin/main: {error}"))?;
+        if revision(&self.path, &format!("{merged}^1"))? != base
+            || revision(&self.path, &format!("{merged}^{{tree}}"))?
+                != revision(&self.path, &format!("{commit}^{{tree}}"))?
+        {
+            return Err(format!(
+                "PR {pr} merged at {merged} with a different base or tree than CI tested"
+            ));
+        }
         Ok(merged.into())
     }
 
@@ -195,7 +209,6 @@ impl<'a> Checkout<'a> {
             return Err("origin/main changed while preparing the release".into());
         }
         let merged = self.merge(&branch, &title, &body(highlights, false), &commit)?;
-        verify_files(&self.path, &merged, &files)?;
         git_at(&self.path, &["tag", "-a", &tag, &merged, "-m", highlights])?;
         let reference = format!("refs/tags/{tag}");
         git_at(
@@ -214,7 +227,7 @@ impl<'a> Checkout<'a> {
         if git_at(self.root, &["branch", "--show-current"])?.trim() == BASE
             && git_at(self.root, &["status", "--porcelain"])?.is_empty()
         {
-            hotfix::fast_forward(BASE)?;
+            hotfix::fast_forward(&mut command("git", self.root), BASE)?;
         }
         Ok(())
     }

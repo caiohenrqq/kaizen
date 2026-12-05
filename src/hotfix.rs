@@ -132,7 +132,7 @@ fn update_checkout(default: &str, base: &str, head: &str, original: &str) -> Res
     } else {
         git::run(&["switch", "--no-overwrite-ignore", "--", default])?;
     }
-    fast_forward(default)
+    fast_forward(&mut Command::new("git"), default)
 }
 
 fn ensure_edit_unchanged(head: &str, original: &str) -> Result<(), String> {
@@ -368,8 +368,11 @@ pub(crate) fn enable_auto_merge(pr: &str, commit: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn fast_forward(default: &str) -> Result<(), String> {
-    git::run(&["pull", "--ff-only", "origin", default])?;
+pub(crate) fn fast_forward(command: &mut Command, default: &str) -> Result<(), String> {
+    git::output(
+        command.args(["pull", "--ff-only", "origin", default]),
+        "git pull",
+    )?;
     Ok(())
 }
 
@@ -382,15 +385,16 @@ pub(crate) fn wait_for_merge(pr: &str) -> Result<(), String> {
     )
 }
 
-pub(crate) fn wait_for_secrets(pr: &str, commit: &str) -> Result<(), String> {
+pub(crate) fn wait_for_retro_checks(pr: &str, commit: &str) -> Result<(), String> {
     let filter = format!(
         r#"
         if .headRefOid != "{commit}" then "HEAD_CHANGED"
         elif .state != "OPEN" then .state
         elif .mergeStateStatus == "DIRTY" then "CONFLICT"
         elif any(.statusCheckRollup[]?; .conclusion == "FAILURE" or .state == "FAILURE") then "FAILED"
-        elif any(.statusCheckRollup[]?; .name == "secrets" and .conclusion == "SUCCESS") then "SCANNED"
-        elif any(.statusCheckRollup[]?; .name == "secrets" and .status == "COMPLETED") then "SCAN_FAILED"
+        elif any(.statusCheckRollup[]?; (.name == "rust" or .name == "secrets") and .status == "COMPLETED" and .conclusion != "SUCCESS") then "CHECK_FAILED"
+        elif any(.statusCheckRollup[]?; .name == "secrets" and .conclusion == "SUCCESS")
+            and any(.statusCheckRollup[]?; .name == "rust" and .conclusion == "SUCCESS") then "SCANNED"
         else "OPEN" end
     "#
     );

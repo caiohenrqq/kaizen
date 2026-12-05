@@ -537,3 +537,17 @@ fn requires_a_clean_secret_scan_before_arming_either_merge() {
         f.assert_clean();
     }
 }
+
+#[test]
+fn stops_before_auto_merge_if_main_moves_during_ci() {
+    let f = Fixture::new();
+    f.evidence();
+    failure(
+        f.retro("base-change", &[]),
+        "origin/main changed while CI ran",
+    );
+    assert!(!f.root.join("auto-merges").exists());
+    assert_eq!(f.remote(&["tag"]), "");
+    failure(f.retro("base-change", &[]), "already exists");
+    f.assert_clean();
+}
