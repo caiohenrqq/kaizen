@@ -703,6 +703,29 @@ fn records_an_insufficient_trial_locally_in_an_otherwise_empty_week() {
 }
 
 #[test]
+fn cleans_up_a_failed_post_checkout_hook() {
+    let f = Fixture::new();
+    let hooks = f.root.join("hooks");
+    fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    f.git(&["config", "core.hooksPath", hooks.to_str().unwrap()]);
+    failure(f.retro("empty", &[]), "git worktree add for retro");
+    f.assert_no_publish();
+    assert!(fs::read_dir(&f.state).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("worktree-")
+    }));
+    fs::remove_file(hook).unwrap();
+    success(f.retro("empty", &[]));
+    f.assert_no_publish();
+}
+
+#[test]
 fn stops_on_an_open_retro_or_an_held_lock() {
     let f = Fixture::new();
     failure(f.retro("open-retro", &[]), "open retro PR");
