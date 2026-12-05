@@ -1476,6 +1476,158 @@ const OPERATIONS: &str = "retro/operations.tsv";
 const OP_HEADER: &str = "date\thash\tkind\ttarget\tsignal\tstatus\n";
 
 #[test]
+fn record_migrates_existing_rows_and_validates_signals_and_public_text() {
+    let f = Fixture::new();
+    let legacy_row = format!(
+        "{}\t{}\treword\tCODE-002\tCODE-002\tnot_met",
+        days_ago(181),
+        "a".repeat(40)
+    );
+    f.write(OPERATIONS, &format!("{OP_HEADER}{legacy_row}\n"));
+    f.write(
+        LEDGER,
+        &format!(
+            "{HEADER}{}\tsample\tmined_mistake\t\tSkipped the shared helper.\n",
+            days_ago(0)
+        ),
+    );
+    f.log_event(0, 1, "correction", "project-marker");
+    let record = |args: &[&str]| {
+        f.cmd(env!("CARGO_BIN_EXE_kaizen"))
+            .current_dir(&f.repo)
+            .env("XDG_CONFIG_HOME", "")
+            .args(["record", "--pr", "48"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    failure(
+        record(&["--signal", "unknown signal"]),
+        "requires a rule ID",
+    );
+    for target in [
+        "Mention project-marker",
+        "Raw fragment used only as",
+        "fixture@example.invalid",
+    ] {
+        failure(
+            record(&["--signal", "CODE-002", "--target", target]),
+            "redacted public text",
+        );
+    }
+    failure(
+        record(&["--signal", "ci_failed_prs", "--baseline", "NaN"]),
+        "finite number",
+    );
+    assert_eq!(
+        fs::read_to_string(f.repo.join(OPERATIONS)).unwrap(),
+        format!("{OP_HEADER}{legacy_row}\n")
+    );
+    success(record(&[
+        "--signal",
+        "ci_failed_prs",
+        "--baseline",
+        "18",
+        "--target",
+        "Reuse the helper",
+    ]));
+    failure(record(&["--signal", "ci_failed_prs"]), "already recorded");
+    assert_eq!(
+        fs::read_to_string(f.repo.join(OPERATIONS)).unwrap(),
+        format!(
+            "{}\tsource\tbaseline\tresult\n{legacy_row}\tretro\t\t\n{}\tpr-48\tchange\tReuse the helper\tci_failed_prs\topen\tmanual\t18\t\n",
+            OP_HEADER.trim_end(),
+            days_ago(0)
+        )
+    );
+    success(
+        f.cmd(env!("CARGO_BIN_EXE_kaizen"))
+            .current_dir(&f.repo)
+            .env("XDG_CONFIG_HOME", "")
+            .args([
+                "record",
+                "--pr",
+                "49",
+                "--signal",
+                "skipped the shared helper",
+            ])
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        fs::read_to_string(f.repo.join(OPERATIONS))
+            .unwrap()
+            .contains("\tpr-49\tchange\tPR 49\tskipped the shared helper\topen\tmanual\t\t\n")
+    );
+}
+
+#[test]
+fn grades_hotfix_and_manual_rule_signals_from_application() {
+    let f = Fixture::new();
+    let mut rows = format!(
+        "{}\tsource\tbaseline\tresult\n{}\t{}\tchange\tCODE-003\tCODE-003\topen\thotfix\t\t\n{}\tpr-48\tchange\tPR 48\tCODE-002\topen\tmanual\t\t\n",
+        OP_HEADER.trim_end(),
+        days_ago(8),
+        "a".repeat(40),
+        days_ago(8)
+    );
+    f.write(OPERATIONS, &rows);
+    f.commit("Apply two changes", &days_ago(8));
+    writeln!(
+        rows,
+        "{}\tpr-480\tchange\tPR 480\tCODE-002\topen\tmanual\t\t",
+        days_ago(2)
+    )
+    .unwrap();
+    f.write(OPERATIONS, &rows);
+    f.commit("Record a later change", &days_ago(2));
+    f.log_event(6, 1, "correction", "sample");
+    let output = success(
+        f.retro_command("issue-grade", &["--dry-run"])
+            .env("XDG_CONFIG_HOME", "")
+            .output()
+            .unwrap(),
+    );
+    assert!(output.contains("\tchange\tCODE-003\tCODE-003\tmet\thotfix"));
+    assert!(output.contains("\tchange\tPR 48\tCODE-002\tnot_met\tmanual"));
+    assert!(output.contains("change PR 480. not_yet_gradable."));
+}
+
+#[test]
+fn grades_manual_stats_after_seven_days_when_weekly_values_exist() {
+    let f = Fixture::new();
+    let retro = || {
+        success(
+            f.retro_command("empty", &["--dry-run"])
+                .env("XDG_CONFIG_HOME", "")
+                .output()
+                .unwrap(),
+        )
+    };
+    let record = |age, baseline: &str| {
+        f.write(OPERATIONS, &format!(
+            "{}\tsource\tbaseline\tresult\n{}\tpr-48\tchange\tReduce corrections\tcorrections_per_10\topen\tmanual\t{baseline}\t\n",
+            OP_HEADER.trim_end(), days_ago(age)
+        ));
+        f.commit("Record the manual change", &days_ago(0));
+    };
+    record(7, "15");
+    assert!(retro().contains("change Reduce corrections. not_yet_gradable."));
+    f.log_event(0, 1, "session_start", "sample");
+    f.log_event(0, 2, "correction", "sample");
+    record(6, "15");
+    assert!(retro().contains("change Reduce corrections. not_yet_gradable."));
+    record(7, "15");
+    assert!(retro().contains("\tcorrections_per_10\tmet\tmanual\t15\t10"));
+    record(7, "5");
+    assert!(retro().contains("\tcorrections_per_10\tnot_met\tmanual\t5\t10"));
+    record(7, "");
+    let without_baseline = retro();
+    assert!(without_baseline.contains("\tcorrections_per_10\topen\tmanual\t\t10"));
+    assert!(without_baseline.contains("change Reduce corrections. not_yet_gradable."));
+}
+
+#[test]
 fn delivers_check_and_project_issues_only_after_the_retro_pr() {
     let f = Fixture::new();
     f.evidence();
@@ -1674,7 +1826,7 @@ fn grades_issues_on_closure_and_remembers_findings_from_open_weeks() {
     assert!(output.contains("check helper-check. not_yet_gradable."));
     assert!(output.contains("\tcheck\thelper-check\tCODE-002\topen_observed"));
 
-    f.write(OPERATIONS, &rows.replace("\topen\n", "\topen_observed\n"));
+    f.write(OPERATIONS, &rows.replace("\topen\t", "\topen_observed\t"));
     f.commit("Retain the observation from the open week", &days_ago(1));
     fs::remove_file(f.state.join("events.jsonl")).unwrap();
     write_issue_state("CLOSED");

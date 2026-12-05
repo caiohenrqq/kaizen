@@ -1,5 +1,5 @@
 use super::{command, model};
-use crate::{date, git, hook, ledger, scrub, stats};
+use crate::{date, git, hook, ledger, local, scrub, stats};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -45,7 +45,16 @@ impl Evidence {
         seen: &BTreeSet<&str>,
     ) -> Result<Self, String> {
         let repos = stats::repos()?;
-        let mut evidence = Self {
+        let mut evidence = Self::new(cwd, &repos)?;
+        evidence.trend = stats::report(today, 4, cwd, state, &repos, |line, event| {
+            evidence.observe(cwd, since..=today, earliest, seen, line, event)
+        })?;
+        evidence.repos = repos;
+        Ok(evidence)
+    }
+
+    fn new(cwd: &Path, repos: &BTreeSet<(String, String)>) -> Result<Self, String> {
+        Ok(Self {
             events: BTreeMap::new(),
             timestamps: BTreeMap::new(),
             repos: BTreeSet::new(),
@@ -58,12 +67,32 @@ impl Evidence {
             configured_repos: repos.iter().map(|(_, name)| name.clone()).collect(),
             phrases: BTreeSet::new(),
             email: git_email(cwd)?,
-        };
-        evidence.trend = stats::report(today, 4, cwd, state, &repos, |line, event| {
-            evidence.observe(cwd, since..=today, earliest, seen, line, event)
+        })
+    }
+
+    pub fn for_public_text(cwd: &Path) -> Result<Self, String> {
+        let mut evidence = Self::new(cwd, &stats::repos()?)?;
+        let state =
+            local::state_dir().ok_or("set XDG_STATE_HOME or HOME to locate the event log")?;
+        local::read_lines(&state.join(local::EVENT_LOG), true, |line| {
+            let event: Value = serde_json::from_str(line)
+                .map_err(|error| format!("invalid event JSON ({:?})", error.classify()))?;
+            evidence.protect_event(&event);
+            Ok(())
         })?;
-        evidence.repos = repos;
         Ok(evidence)
+    }
+
+    fn protect_event(&mut self, event: &Value) {
+        if let Some(snippet) = event["snippet"].as_str() {
+            self.protect_text(snippet);
+        }
+        if let Some(name) = event["repo"].as_str() {
+            self.private.insert(name.to_lowercase());
+        }
+        if let Some(id) = event["session_id"].as_str().filter(|id| id.len() >= 8) {
+            self.private.insert(id.to_lowercase());
+        }
     }
 
     fn observe(
@@ -75,9 +104,7 @@ impl Evidence {
         line: &str,
         event: &Value,
     ) -> Result<(), String> {
-        if let Some(snippet) = event["snippet"].as_str() {
-            self.protect_text(snippet);
-        }
+        self.protect_event(event);
         let signal = event["signal"].as_str().ok_or("missing event signal")?;
         let timestamp = event["timestamp"]
             .as_u64()
@@ -98,13 +125,7 @@ impl Evidence {
         }
         let day = date::day_from_millis(timestamp);
         let project = event["repo"].as_str();
-        if let Some(name) = project {
-            self.private.insert(name.to_lowercase());
-        }
         let session = event["session_id"].as_str();
-        if let Some(id) = session.filter(|id| id.len() >= 8) {
-            self.private.insert(id.to_lowercase());
-        }
         if signal == "session_start" && timestamp >= earliest && event["delegated"] != true {
             let harness = event["harness"].as_str().ok_or("missing session harness")?;
             // Older stats inputs may have a session start without an ID.

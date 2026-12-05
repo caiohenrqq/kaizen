@@ -11,6 +11,7 @@ mod upstream;
 use crate::{check, check::RULES, date, git, install, ledger, local};
 use evidence::Evidence;
 use operations::{Operations, Status};
+pub(crate) use operations::{PATH as OPERATIONS, hotfix as record_hotfix, record};
 use publish::{Checkout, Issue, git_at};
 use rules::{Edit, PROBATION, Rules};
 use serde_json::{Value, json};
@@ -481,6 +482,7 @@ fn plan(
     let mut rules = before.clone();
     let operations_before = optional(&cwd.join(operations::PATH))?;
     let mut operations = Operations::parse(&operations_before, today)?;
+    operations.prune(today);
     let public_before = optional(&cwd.join(ledger::PATH))?;
     let private_before = optional(&state.join(PRIVATE_LEDGER))?;
     let mut rows = evidence::rows(&public_before)?;
@@ -523,7 +525,7 @@ fn plan(
         operations.revert(cwd, today, judge)?;
     }
     let findings = operations::observations(&evidence, &classified, &rows, &mined);
-    operations.grade(cwd, state, base, now, &findings)?;
+    operations.grade(cwd, state, base, now, &findings, &evidence.trend)?;
     summary.grade_operations(&operations.grades);
     let (due, _) = rules.due(today)?;
     let lessons: Vec<_> = classified
