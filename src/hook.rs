@@ -1,12 +1,11 @@
-use crate::scrub;
+use crate::{local, scrub};
 use serde_json::{Value, json};
-use std::env;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -91,7 +90,7 @@ fn capture(selector: &str, stdin: impl Read) -> Option<()> {
     }
 
     let signal = signal(event, &data);
-    let dir = state_dir()?;
+    let dir = local::state_dir()?;
     // Avoid creating local state on a normal prompt.
     if signal.is_some() {
         DirBuilder::new()
@@ -127,7 +126,7 @@ fn capture(selector: &str, stdin: impl Read) -> Option<()> {
         .append(true)
         .create(true)
         .mode(0o600)
-        .open(dir.join("events.jsonl"))
+        .open(dir.join(local::EVENT_LOG))
         .ok()?;
     // Serialize writes including a possible short write on the append descriptor.
     log.lock().ok()?;
@@ -177,17 +176,6 @@ fn is_correction(prompt: &str) -> bool {
         previous = word;
     }
     false
-}
-
-fn state_dir() -> Option<PathBuf> {
-    env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            let home = PathBuf::from(env::var_os("HOME")?);
-            home.is_absolute().then(|| home.join(".local/state"))
-        })
-        .map(|path| path.join("kaizen"))
 }
 
 fn repo_name(cwd: &Path) -> Option<String> {

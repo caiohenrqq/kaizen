@@ -25,3 +25,9 @@ pub(crate) fn rules(revision: &str) -> Result<String, String> {
         &format!("{revision}:{}", crate::check::RULES),
     ])
 }
+
+pub(crate) fn gh() -> Command {
+    let mut command = Command::new("gh");
+    command.env("GH_PROMPT_DISABLED", "1");
+    command
+}

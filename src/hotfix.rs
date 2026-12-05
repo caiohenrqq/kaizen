@@ -82,7 +82,7 @@ fn submit(id: &str, evidence: &str) -> Result<(), String> {
     }
 
     ensure_edit_unchanged(&head, &original)?;
-    let timestamp = check::since_epoch()?.as_millis();
+    let timestamp = crate::date::since_epoch()?.as_millis();
     let branch = format!("fix/hotfix-{}-{timestamp:x}", id.to_ascii_lowercase());
     let title = format!("fix(rules): update {id}");
     if title.len() > 72 {
@@ -105,7 +105,7 @@ fn submit(id: &str, evidence: &str) -> Result<(), String> {
     let pr = create_pr(origin.trim_end(), default, &branch, &title, evidence)?;
     println!("Opened {pr}");
     git::output(
-        gh().args([
+        git::gh().args([
             "pr",
             "merge",
             &pr,
@@ -336,12 +336,6 @@ fn insert_rule(fresh: &str, before: &str, line: &str) -> Result<String, String> 
     Ok(format!("{before}{separator}{line}{ending}{after}"))
 }
 
-fn gh() -> Command {
-    let mut command = Command::new("gh");
-    command.env("GH_PROMPT_DISABLED", "1");
-    command
-}
-
 fn create_pr(
     origin: &str,
     default: &str,
@@ -364,7 +358,7 @@ fn create_pr(
             &format!("Start a rule trial.\n\nEvidence\n\n    {evidence}"),
             1,
         );
-    let mut child = gh()
+    let mut child = git::gh()
         .args([
             "pr",
             "create",
@@ -408,7 +402,7 @@ fn wait_for_merge(pr: &str) -> Result<(), String> {
     let status = "if .state != \"OPEN\" then .state elif .mergeStateStatus == \"DIRTY\" then \"CONFLICT\" elif any(.statusCheckRollup[]; .conclusion == \"FAILURE\" or .state == \"FAILURE\") then \"FAILED\" else \"OPEN\" end";
     for _ in 0..360 {
         let result = git::output(
-            gh().args([
+            git::gh().args([
                 "pr",
                 "view",
                 pr,
