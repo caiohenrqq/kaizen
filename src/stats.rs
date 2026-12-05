@@ -273,7 +273,7 @@ fn count_event(report: &mut Report, event: &Value) -> Result<(), String> {
         .ok_or("invalid event timestamp")?;
     if let Some(week) = report.week_mut(date::day_from_millis(timestamp)) {
         let Some(signal) = signal else {
-            return week.count_vote(&event);
+            return week.count_vote(event);
         };
         let harness = event["harness"].as_str().ok_or("invalid event harness")?;
         let repository = match &event["repo"] {
