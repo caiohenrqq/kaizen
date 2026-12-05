@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const MAX_INPUT: u64 = 4 * 1024 * 1024;
 const STREAK_TTL: Duration = Duration::from_hours(24);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Harness {
     Claude,
     Codex,
@@ -81,11 +81,14 @@ fn capture(selector: &str, stdin: impl Read) -> Option<()> {
         return None;
     }
 
-    // Claude hooks inherit CLAUDECODE from their own top-level session. A sibling
-    // terminal pane inherits neither marker, so its launcher sets KAIZEN_DELEGATED.
+    // CLAUDECODE is also present in an owner Claude's own hooks. Inspect the
+    // process chain for Claude-in-Claude after the launcher clears that variable.
     let delegated = std::env::var_os("KAIZEN_DELEGATED").is_some_and(|value| value == "1")
         || match harness {
-            Harness::Claude => std::env::var_os("CODEX_THREAD_ID").is_some_and(|id| !id.is_empty()),
+            Harness::Claude => {
+                std::env::var_os("CODEX_THREAD_ID").is_some_and(|id| !id.is_empty())
+                    || nested_claude(Path::new("/proc"), std::process::id())
+            }
             Harness::Codex => std::env::var_os("CLAUDECODE").is_some(),
         };
     let mut signals = if event == "UserPromptSubmit" && !delegated {
@@ -116,6 +119,7 @@ fn capture(selector: &str, stdin: impl Read) -> Option<()> {
         let name = match signal {
             Signal::Correction(snippet) => {
                 record["snippet"] = json!(snippet);
+                record["source"] = json!("hook");
                 "correction"
             }
             Signal::Vote { rule_id, value } => {
@@ -144,6 +148,43 @@ fn capture(selector: &str, stdin: impl Read) -> Option<()> {
         local::append_event(&log, &record, &mut line).ok()?;
     }
     Some(())
+}
+
+fn nested_claude(procfs: &Path, mut pid: u32) -> bool {
+    let mut child = false;
+    while pid > 1 {
+        let process = procfs.join(pid.to_string());
+        if let Ok(exe) = fs::read_link(process.join("exe"))
+            && (exe.file_name().is_some_and(|name| name == "claude")
+                || exe
+                    .parent()
+                    .is_some_and(|dir| dir.ends_with("claude/versions")))
+        {
+            if child {
+                return true;
+            }
+            child = true;
+        }
+        // The comm field can contain spaces or parentheses. PPID follows its final ')'.
+        let Some(parent) = fs::read_to_string(process.join("stat"))
+            .ok()
+            .and_then(|stat| {
+                stat.rsplit_once(')')?
+                    .1
+                    .split_whitespace()
+                    .nth(1)?
+                    .parse::<u32>()
+                    .ok()
+            })
+        else {
+            return false;
+        };
+        if parent == pid {
+            return false;
+        }
+        pid = parent;
+    }
+    false
 }
 
 pub(crate) fn valid_session_id(session: &str) -> bool {
@@ -432,5 +473,38 @@ mod tests {
         ] {
             assert!(!is_correction(prompt), "{prompt}");
         }
+    }
+}
+
+#[cfg(test)]
+mod delegation_tests {
+    use super::nested_claude;
+    use crate::local::Scratch;
+    use std::{env, fs, os::unix::fs::symlink};
+
+    #[test]
+    fn detects_a_second_claude_across_shell_ancestors() {
+        let procfs = Scratch::new(&env::temp_dir()).unwrap();
+        for (pid, parent, exe) in [
+            (9, 8, "/example/kaizen"),
+            (8, 7, "/bin/sh"),
+            (7, 6, "/usr/lib/claude-code/claude"),
+            (6, 5, "/bin/sh"),
+            (5, 1, "/example/codex"),
+        ] {
+            let process = procfs.0.join(pid.to_string());
+            fs::create_dir(&process).unwrap();
+            symlink(exe, process.join("exe")).unwrap();
+            fs::write(
+                process.join("stat"),
+                format!("{pid} (test (name)) S {parent}"),
+            )
+            .unwrap();
+        }
+        assert!(!nested_claude(&procfs.0, 9));
+        let outer = procfs.0.join("5/exe");
+        fs::remove_file(&outer).unwrap();
+        symlink("/example/claude/versions/2.1.337", outer).unwrap();
+        assert!(nested_claude(&procfs.0, 9));
     }
 }
