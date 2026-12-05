@@ -52,17 +52,5 @@ jobs:
         working-directory: dist
         run: |
           asset="kaizen-$TARGET"
-          notes=()
-          tag="refs/tags/$GITHUB_REF_NAME"
-          tag_type=$(git cat-file -t "$tag")
-          if [[ $tag_type == tag ]]; then
-            highlights=$(git for-each-ref --format='%(contents)' "$tag")
-            signature=$(git for-each-ref --format='%(contents:signature)' "$tag")
-            highlights=${highlights%"$signature"}
-            if [[ $highlights =~ [^[:space:]] ]]; then
-              printf '%s\n\n' "$highlights" > highlights.md
-              notes=(--notes-file highlights.md)
-            fi
-          fi
           gh release create "$GITHUB_REF_NAME" "$asset" "$asset.sha256" \
-            --verify-tag --title "$GITHUB_REF_NAME" --generate-notes "${notes[@]}"
+            --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
