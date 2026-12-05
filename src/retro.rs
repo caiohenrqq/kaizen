@@ -190,6 +190,13 @@ fn execute(
     dry: bool,
     summary: &mut Summary,
 ) -> Result<String, String> {
+    if let Some(tag) = checkout.resume_tag(dry)? {
+        return if dry {
+            Ok(format!("Dry run. Pending release tag {tag} is ready."))
+        } else {
+            Ok(format!("Published pending release tag {tag}."))
+        };
+    }
     let cwd = &checkout.path;
     let plan = plan(cwd, &checkout.base, state, today, week, summary)?;
     summary.upstream = upstream::changes(cwd)?;

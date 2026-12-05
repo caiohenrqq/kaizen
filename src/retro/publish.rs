@@ -1,5 +1,6 @@
-use super::{command, evidence::valid_hash};
+use super::{command, evidence::valid_hash, optional, private_write};
 use crate::{check, git, hotfix};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,17 +11,19 @@ const REMOTE_BASE: &str = "refs/remotes/origin/main";
 pub(super) const RETRO_TITLE: &str = "chore(retro): weekly retro ";
 const MANIFEST: &str = "Cargo.toml";
 const LOCK: &str = "Cargo.lock";
+const PENDING_TAG: &str = "retro-pending-tag.json";
 
 pub(super) struct Checkout<'a> {
     pub path: PathBuf,
     pub base: String,
     pub origin: String,
     root: &'a Path,
+    state: &'a Path,
     branches: Vec<String>,
 }
 
 impl<'a> Checkout<'a> {
-    pub fn prepare(root: &'a Path, state: &Path, week: &str) -> Result<Self, String> {
+    pub fn prepare(root: &'a Path, state: &'a Path, week: &str) -> Result<Self, String> {
         if git_at(root, &["rev-parse", "--show-prefix"])? != "\n" {
             return Err("Run kaizen retro from the checkout root.".into());
         }
@@ -50,6 +53,7 @@ impl<'a> Checkout<'a> {
             base,
             origin,
             root,
+            state,
             branches: vec![branch],
         })
     }
@@ -181,7 +185,7 @@ impl<'a> Checkout<'a> {
         let base = revision(&self.path, REMOTE_BASE)?;
         git_at(&self.path, &["merge-base", "--is-ancestor", retro, &base])?;
         git_at(&self.path, &["switch", "--detach", &base])?;
-        validate_release_rules(&self.path)?;
+        check::run(self.path.join(check::RULES).as_os_str())?;
         let (version, manifest, lock) = bump(&self.path)?;
         let tag = format!("v{version}");
         let branch = format!("chore/release-{version}");
@@ -209,18 +213,32 @@ impl<'a> Checkout<'a> {
             return Err("origin/main changed while preparing the release".into());
         }
         let merged = self.merge(&branch, &title, &body(highlights, false), &commit)?;
-        git_at(&self.path, &["tag", "-a", &tag, &merged, "-m", highlights])?;
-        let reference = format!("refs/tags/{tag}");
-        git_at(
-            &self.path,
-            &[
-                "push",
-                "--no-follow-tags",
-                "origin",
-                &format!("{reference}:{reference}"),
-            ],
-        )?;
+        let pending = PendingTag {
+            version,
+            merged,
+            highlights: highlights.into(),
+        };
+        let json = serde_json::to_string(&pending)
+            .map_err(|error| format!("cannot encode pending tag: {error}"))?;
+        private_write(&self.state.join(PENDING_TAG), &json)
+            .map_err(|error| format!("Release PR merged at {}. {error}", pending.merged))?;
+        tag_result(&self.path, self.state, &pending)?;
         Ok(tag)
+    }
+
+    pub fn resume_tag(&self, dry: bool) -> Result<Option<String>, String> {
+        let saved = optional(&self.state.join(PENDING_TAG))?;
+        if saved.is_empty() {
+            return Ok(None);
+        }
+        let pending: PendingTag =
+            serde_json::from_str(&saved).map_err(|_| "invalid pending release tag record")?;
+        pending.validate(&self.path)?;
+        if !dry {
+            tag_result(&self.path, self.state, &pending)?;
+            self.update_main()?;
+        }
+        Ok(Some(format!("v{}", pending.version)))
     }
 
     pub fn update_main(&self) -> Result<(), String> {
@@ -231,6 +249,106 @@ impl<'a> Checkout<'a> {
         }
         Ok(())
     }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PendingTag {
+    version: String,
+    merged: String,
+    highlights: String,
+}
+
+impl PendingTag {
+    fn validate(&self, cwd: &Path) -> Result<(), String> {
+        let parts: Vec<_> = self.version.split('.').collect();
+        if parts.len() != 3
+            || parts.iter().any(|part| part.parse::<u64>().is_err())
+            || !valid_hash(&self.merged)
+        {
+            return Err("invalid pending release version or commit".into());
+        }
+        git_at(
+            cwd,
+            &["merge-base", "--is-ancestor", &self.merged, REMOTE_BASE],
+        )?;
+        let title = git_at(cwd, &["show", "-s", "--format=%s", &self.merged])?;
+        if title.trim_end() != format!("chore: release {}", self.version) {
+            return Err("pending tag does not name its release commit".into());
+        }
+        Ok(())
+    }
+
+    fn push(&self, cwd: &Path) -> Result<(), String> {
+        let tag = format!("v{}", self.version);
+        let reference = format!("refs/tags/{tag}");
+        let peeled = format!("{reference}^{{}}");
+        let remote = git_at(cwd, &["ls-remote", "--tags", "origin", &reference, &peeled])?;
+        if !remote.is_empty() {
+            if remote
+                .lines()
+                .any(|line| line.split_once('\t') == Some((self.merged.as_str(), peeled.as_str())))
+            {
+                return Ok(());
+            }
+            return Err(format!("origin tag {tag} differs from the pending release"));
+        }
+        if git_at(cwd, &["tag", "--list", &tag])?.is_empty() {
+            git_at(
+                cwd,
+                &["tag", "-a", &tag, &self.merged, "-m", &self.highlights],
+            )?;
+        } else {
+            verify_local_tag(cwd, &reference, &peeled, self)?;
+        }
+        git_at(
+            cwd,
+            &[
+                "push",
+                "--no-follow-tags",
+                "origin",
+                &format!("{reference}:{reference}"),
+            ],
+        )?;
+        Ok(())
+    }
+}
+
+fn verify_local_tag(
+    cwd: &Path,
+    reference: &str,
+    peeled: &str,
+    pending: &PendingTag,
+) -> Result<(), String> {
+    let notes = git_at(cwd, &["for-each-ref", "--format=%(contents)", reference])?;
+    let signature = git_at(
+        cwd,
+        &["for-each-ref", "--format=%(contents:signature)", reference],
+    )?;
+    let notes = notes
+        .trim_end()
+        .strip_suffix(signature.trim_end())
+        .unwrap_or(notes.trim_end());
+    if git_at(cwd, &["cat-file", "-t", reference])?.trim() != "tag"
+        || revision(cwd, peeled)? != pending.merged
+        || notes.trim_end() != pending.highlights.trim_end()
+    {
+        return Err(format!(
+            "local {reference} differs from the pending release"
+        ));
+    }
+    Ok(())
+}
+
+fn tag_result(cwd: &Path, state: &Path, pending: &PendingTag) -> Result<(), String> {
+    pending.push(cwd).map_err(|error| {
+        format!(
+            "Release PR merged at {}. Tag v{} remains pending: {error}",
+            pending.merged, pending.version
+        )
+    })?;
+    fs::remove_file(state.join(PENDING_TAG))
+        .map_err(|error| format!("cannot clear pending tag record: {error}"))
 }
 
 pub(super) fn git_at(cwd: &Path, args: &[&str]) -> Result<String, String> {
@@ -410,8 +528,4 @@ fn bump(cwd: &Path) -> Result<(String, String, String), String> {
         *value = replacement;
     }
     Ok((new, manifest.to_string(), lock.to_string()))
-}
-
-pub(super) fn validate_release_rules(cwd: &Path) -> Result<(), String> {
-    check::run(cwd.join(check::RULES).as_os_str())
 }
