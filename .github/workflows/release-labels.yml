@@ -1,7 +1,9 @@
 name: release labels
 
 on:
-  pull_request_target:
+  # GitHub blocks pull_request_target on public repositories by default. Every PR
+  # comes from a branch here, so pull_request gets a token that can write labels.
+  pull_request:
     types: [opened, edited, reopened]
 
 permissions: {}
@@ -16,6 +18,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       issues: write
+      pull-requests: write
     defaults:
       run:
         shell: bash
