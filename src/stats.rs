@@ -64,8 +64,81 @@ fn ratio(numerator: f64, denominator: u32) -> Option<f64> {
     (denominator > 0).then(|| numerator / f64::from(denominator))
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SignalQuality {
+    pub hook_corrections: u32,
+    pub mined_corrections: u32,
+    pub overlap: u32,
+    pub memory_misses: u32,
+}
+
+impl SignalQuality {
+    const SIGNAL: &str = "signal_quality";
+    pub(crate) const LABEL: &str =
+        "Signal quality (hook corrections / mined corrections / overlap / memory misses)";
+
+    pub(crate) fn line(self) -> String {
+        format!(
+            "{}  {} / {} / {} / {}",
+            Self::LABEL,
+            self.hook_corrections,
+            self.mined_corrections,
+            self.overlap,
+            self.memory_misses
+        )
+    }
+
+    pub(crate) fn record(self, state: &Path, week: &str) -> Result<(), String> {
+        let mut event = self.counts();
+        event["signal"] = json!(Self::SIGNAL);
+        event["week"] = json!(week);
+        let context = |error| {
+            format!(
+                "cannot append signal quality to {}: {error}",
+                state.join(local::EVENT_LOG).display()
+            )
+        };
+        let log = local::lock_event_log(state).map_err(context)?;
+        local::append_event(&log, &event, &mut Vec::new()).map_err(context)
+    }
+
+    fn read(event: &Value) -> Result<Self, String> {
+        let count = |key: &str| {
+            event[key]
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or_else(|| format!("invalid signal quality count {key}"))
+        };
+        Ok(Self {
+            hook_corrections: count("hook_corrections")?,
+            mined_corrections: count("mined_corrections")?,
+            overlap: count("overlap")?,
+            memory_misses: count("memory_misses")?,
+        })
+    }
+
+    fn counts(self) -> Value {
+        json!({
+            "hook_corrections": self.hook_corrections,
+            "mined_corrections": self.mined_corrections,
+            "overlap": self.overlap,
+            "memory_misses": self.memory_misses,
+        })
+    }
+
+    pub(crate) fn json(self, sessions: u32) -> Value {
+        let rate = |count| ratio(10.0 * f64::from(count), sessions);
+        let mut quality = self.counts();
+        quality["hook_corrections_per_10"] = json!(rate(self.hook_corrections));
+        quality["mined_corrections_per_10"] = json!(rate(self.mined_corrections));
+        quality["memory_misses_per_10"] = json!(rate(self.memory_misses));
+        quality
+    }
+}
+
 #[derive(Default)]
 struct Week {
+    name: String,
     local: Counts,
     by_harness: BTreeMap<String, Counts>,
     by_repository: BTreeMap<String, Counts>,
@@ -73,6 +146,7 @@ struct Week {
     rule_counts: BTreeMap<String, u32>,
     votes: BTreeMap<String, VoteCounts>,
     baseline: Vec<EvalRow>,
+    signal_quality: Option<SignalQuality>,
 }
 
 #[derive(Default)]
@@ -130,7 +204,12 @@ impl Report {
         Ok(Self {
             first,
             today,
-            weeks: (0..weeks).map(|_| Week::default()).collect(),
+            weeks: (0..weeks)
+                .map(|index| Week {
+                    name: date::iso_week(first + index as u64 * 7),
+                    ..Week::default()
+                })
+                .collect(),
             has_github: false,
             has_ledger: false,
             token_snapshots: BTreeMap::new(),
@@ -147,8 +226,7 @@ impl Report {
         let weeks: Vec<_> = self
             .weeks
             .iter()
-            .enumerate()
-            .map(|(index, week)| {
+            .map(|week| {
                 let grouped = |counts: &BTreeMap<String, Counts>| {
                     counts
                         .iter()
@@ -163,7 +241,7 @@ impl Report {
                     })
                     .collect();
                 let mut value = json!({
-                    "week": date::iso_week(self.first + index as u64 * 7),
+                    "week": week.name,
                     "local": week.local.json(),
                     "by_harness": grouped(&week.by_harness),
                     "by_repository": grouped(&week.by_repository),
@@ -176,6 +254,9 @@ impl Report {
                 });
                 if let Some(baseline) = baseline_stats(&week.baseline) {
                     value["baseline"] = baseline;
+                }
+                if let Some(quality) = week.signal_quality {
+                    value["signal_quality"] = quality.json(week.local.sessions);
                 }
                 if self.has_ledger {
                     value["rule_counts"] = json!(week.rule_counts);
@@ -247,6 +328,15 @@ pub(crate) fn report(
     local::read_lines(&state.join(local::EVENT_LOG), true, |line| {
         let event: Value = serde_json::from_str(line)
             .map_err(|error| format!("invalid event JSON ({:?})", error.classify()))?;
+        if event["signal"] == SignalQuality::SIGNAL {
+            let name = event["week"]
+                .as_str()
+                .ok_or("missing signal quality week")?;
+            if let Some(week) = report.weeks.iter_mut().find(|week| week.name == name) {
+                week.signal_quality = Some(SignalQuality::read(&event)?);
+            }
+            return Ok(());
+        }
         count_event(&mut report, &event)?;
         observe(line, &event)
     })?;
@@ -410,6 +500,16 @@ fn print_table(report: &Value) {
             }
         }
         let baseline = &week["baseline"];
+        if let Some(quality) = week.get("signal_quality") {
+            println!(
+                "  {}  {} / {} / {} / {}",
+                SignalQuality::LABEL,
+                quality["hook_corrections"],
+                quality["mined_corrections"],
+                quality["overlap"],
+                quality["memory_misses"]
+            );
+        }
         if let (Some(tokens), Some(cost)) = (
             baseline["mean_tokens"].as_f64(),
             baseline["mean_cost_usd"].as_f64(),

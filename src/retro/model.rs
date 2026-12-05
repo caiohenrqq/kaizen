@@ -65,6 +65,7 @@ impl FindingKind {
 pub(super) struct Finding {
     pub session: String,
     pub kind: FindingKind,
+    pub memory_miss: bool,
     pub lines: [usize; 2],
     pub summary: String,
     pub rule_id: Option<String>,
@@ -209,10 +210,11 @@ pub(super) fn miner(
 ) -> Result<Vec<Finding>, String> {
     let schema = list_schema(
         "items",
-        &["session", "kind", "lines", "summary"],
+        &["session", "kind", "memory_miss", "lines", "summary"],
         &json!({
             "session": {"type": "string"},
             "kind": {"enum": ["effort", "mistake", "correction"]},
+            "memory_miss": {"type": "boolean"},
             "lines": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer", "minimum": 1}},
             "summary": {"type": "string", "maxLength": 120},
             "rule_id": {"type": ["string", "null"]},

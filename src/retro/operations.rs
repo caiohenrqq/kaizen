@@ -51,6 +51,9 @@ fn stat_path(signal: &str) -> Option<&'static [&'static str]> {
     Some(match signal {
         "friction_per_10" => &["friction_per_10_sessions"],
         "corrections_per_10" => &["local", "per_10_sessions", "corrections"],
+        "hook_corrections_per_10" => &["signal_quality", "hook_corrections_per_10"],
+        "mined_corrections_per_10" => &["signal_quality", "mined_corrections_per_10"],
+        "memory_misses_per_10" => &["signal_quality", "memory_misses_per_10"],
         "baseline_pass_rate" => &["baseline", "pass_rate"],
         "baseline_tokens" => &["baseline", "mean_tokens"],
         "ci_failed_prs" => &["github", "ci_failed_prs"],

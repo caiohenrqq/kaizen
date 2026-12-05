@@ -4,6 +4,10 @@ Run `kaizen stats [--weeks N] [--json]` to count friction and token usage withou
 
 The local table shows session starts and each signal's count and rate per 10 sessions. Breakdowns use the session starts in each harness or repository group as their denominator. Linked worktrees use the repository name from the parent of their shared Git directory. Bare repositories use their directory name with any trailing `.git` removed. Friction per 10 sessions uses corrections, failure loops, CI-failed PRs and reverts.
 
+The signal quality row counts direct hook correction events in the UTC week and individual findings from sessions that ended that week. Overlap counts distinct sessions with a correction from both signals. Memory misses count findings where the miner identified a stored fact the agent failed to follow.
+
+Stats uses the last `signal_quality` event in the local event log for each ISO week. These events contribute only to the signal quality row. The session and friction totals use the underlying session and hook events.
+
 Codex sessions launched from Claude Code appear as `codex-delegated`. Claude Code sessions launched from Codex appear as `claude-delegated` when their hooks inherit `CODEX_THREAD_ID`. A session started with `KAIZEN_DELEGATED=1`, such as an agent in a sibling terminal pane, is also delegated. The hook sets `"delegated": true` on captured events from these sessions and skips their agent-written prompts. The `all` row and its rates use local counts from direct sessions. Repository breakdowns include direct and delegated sessions. Older event lines without the flag count as direct sessions.
 
 Token usage appears in the week of the session end, retro model call, or eval arm. A resumed session contributes the increase since its last recorded totals. Claude adds input, cache writes and cache reads to compute total input. It counts each assistant message ID once across the main transcript and subagents. Codex takes the latest cumulative usage from the matching rollout, whose input already includes cached input. The table's Cached column shows cache reads. JSON also includes cache writes and reasoning output. Reasoning output is already part of total output.
@@ -41,6 +45,7 @@ Use the event's UTC date (`YYYY-MM-DD`), a stable hash of the event, its verdict
 | `github` | Object with integer `merged_prs`, `closed_unmerged_prs`, `fixup_commits` (adjusted by the proxy), `ci_failed_prs`, `reverts` and numeric or null `rework_rounds_per_merged_pr`. The object is null when GitHub counts are disabled |
 | `rule_counts` | Map from rule ID to integer count. Omitted when the ledger is absent |
 | `baseline` | Object with numeric `pass_rate`, `mean_tokens`, and `mean_cost_usd`. The pass rate is a fraction from 0 to 1 or null. Omitted when the week has no batch |
+| `signal_quality` | Integer `hook_corrections`, `mined_corrections`, `overlap`, and `memory_misses`, plus `hook_corrections_per_10`, `mined_corrections_per_10`, and `memory_misses_per_10`. Rates use direct session starts and are null with zero starts. Omitted until the weekly retro saves counts |
 | `votes` | Map from rule ID to an object with integer `up` and `down` counts. Empty when the week has no owner votes |
 | `friction_per_10_sessions` | Numeric rate or null when there are zero session starts. Uses the local components when GitHub counts are disabled |
 

@@ -18,6 +18,8 @@ The [retro program](../retro/program.md) guides Claude's proposals. Kaizen check
 
 A published retro merges through required CI and cuts a minor release. The local summary at `$XDG_STATE_HOME/kaizen/retro-<week>.md` includes project-specific lessons, upstream changes, and Core rules due for the owner's review.
 
+The weekly summary reports signal quality counts. A weekly run that gathers new evidence appends a `signal_quality` event with the ISO week and counts to `$XDG_STATE_HOME/kaizen/events.jsonl`. Dry runs and daily previews show the counts in their terminal output only.
+
 ## Change ledger
 
 `retro/operations.tsv` tracks retro proposals, hotfixes, and manual PRs. Hotfixes record the rule ID as both the target and the signal in the same commit as the rule edit. To record a manual change, run this from the checkout root and include the ledger edit in a topic branch PR.
@@ -29,6 +31,7 @@ kaizen record --pr 123 --signal ci_failed_prs --baseline 18 --target "Reduce CI 
 Use a rule ID, a normalized mined finding key from `retro/ledger.tsv`, or one of the stats keys below. The optional target is a short, redacted description and defaults to the PR number. Use one entry per PR.
 
 - `friction_per_10` and `corrections_per_10` count events per ten sessions.
+- `hook_corrections_per_10`, `mined_corrections_per_10`, and `memory_misses_per_10` use the weekly signal quality counts per ten direct session starts.
 - `baseline_pass_rate` is a fraction from 0 to 1.
 - `baseline_tokens` is the mean weekly benchmark token count per run.
 - `ci_failed_prs` counts PRs with failed CI.

@@ -6,8 +6,10 @@ use super::{
     rules::Rules,
 };
 use crate::{
+    date,
     hook::Harness,
     local,
+    stats::SignalQuality,
     transcript::{self, Skeleton},
 };
 use serde::Serialize;
@@ -79,7 +81,7 @@ pub(super) fn mine(
     rules: &Rules,
     evidence: &mut Evidence,
     seen: &BTreeSet<&str>,
-) -> Result<Vec<Combined>, String> {
+) -> Result<(Vec<Combined>, SignalQuality), String> {
     let mut sources = BTreeMap::new();
     let mut findings = Vec::new();
     let dir = state.join("skeletons");
@@ -154,7 +156,36 @@ pub(super) fn mine(
             valid.push((item, cost));
         }
     }
-    combine(cwd, valid, seen, &evidence.transcripts)
+    valid.sort_unstable_by(|(left, _), (right, _)| {
+        keys(left)
+            .cmp(&keys(right))
+            .then_with(|| right.memory_miss.cmp(&left.memory_miss))
+    });
+    valid.dedup_by(|(left, _), (right, _)| keys(left) == keys(right));
+    let quality = signal_quality(&valid, evidence);
+    Ok((combine(cwd, &valid, seen, &evidence.transcripts)?, quality))
+}
+
+fn signal_quality(findings: &[(Finding, (u64, u64))], evidence: &Evidence) -> SignalQuality {
+    let mut quality = SignalQuality::default();
+    let mut overlap = BTreeSet::new();
+    // Count individual findings before grouping lessons or filtering previously seen hashes.
+    for (item, _) in findings {
+        if date::day_from_millis(evidence.transcripts[&item.session].timestamp)
+            < evidence.week_start
+        {
+            continue;
+        }
+        quality.memory_misses += u32::from(item.memory_miss);
+        if item.kind == FindingKind::Correction {
+            quality.mined_corrections += 1;
+            if evidence.correction_sessions.contains(&item.session) && overlap.insert(&item.session)
+            {
+                quality.overlap += 1;
+            }
+        }
+    }
+    quality
 }
 
 fn run_batch(
@@ -235,12 +266,10 @@ pub(super) fn summary_key(summary: &str) -> String {
 
 fn combine(
     cwd: &Path,
-    mut valid: Vec<(Finding, (u64, u64))>,
+    valid: &[(Finding, (u64, u64))],
     seen: &BTreeSet<&str>,
     transcripts: &BTreeMap<String, super::evidence::Session>,
 ) -> Result<Vec<Combined>, String> {
-    valid.sort_unstable_by(|(left, _), (right, _)| keys(left).cmp(&keys(right)));
-    valid.dedup_by(|(left, _), (right, _)| keys(left) == keys(right));
     let mut parent: Vec<_> = (0..valid.len()).collect();
     let mut rules = BTreeMap::new();
     let mut summaries = BTreeMap::new();

@@ -26,6 +26,7 @@ A bare "no" needs a stated alternative.
 Leave project-specific lessons to their project.
 
 Return the session, kind, and inclusive line range for each finding. Use the smallest contiguous range that shows the finding and its cost. Gaps in line numbers indicate omitted text.
+Set memory_miss true when evidence shows the agent missed a fact in rules, skills, AGENTS.md, project docs, or memory notes.
 Give the existing rule ID when it applies and a repo-relative path when the cause lives in that file.
 Write a redacted summary of at most 120 characters on one line. Paraphrase and omit names, paths, links, account details, and raw session text.
 
