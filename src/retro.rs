@@ -902,7 +902,7 @@ fn classify(
     rules: &Rules,
     evidence: &Evidence,
 ) -> Result<Vec<model::Classification>, String> {
-    use model::Verdict::{Covered, Noise, ProjectSpecific};
+    use model::Verdict::{Covered, ProjectSpecific};
     if evidence.events.is_empty() {
         return Ok(Vec::new());
     }
@@ -916,11 +916,6 @@ fn classify(
             .ok_or("librarian returned an unknown evidence hash")?;
         if !seen.insert(&entry.hash) {
             return Err("librarian classified an event twice".into());
-        }
-        if matches!(event.signal.as_str(), "session_start" | "session_end")
-            && (entry.verdict != Noise || entry.rule_id.is_some())
-        {
-            return Err("librarian tagged a session boundary as evidence".into());
         }
         if entry.verdict == ProjectSpecific {
             if entry.project.is_none()
@@ -1013,8 +1008,10 @@ impl Summary {
 
     fn count(&mut self, entry: &model::Classification) {
         *self.counts.entry(entry.verdict).or_default() += 1;
-        self.model_notes
-            .push(format!("- {}. {}", entry.verdict.label(), entry.summary));
+        if entry.verdict != model::Verdict::Noise {
+            self.model_notes
+                .push(format!("- {}. {}", entry.verdict.label(), entry.summary));
+        }
     }
 
     fn grade_operations(&mut self, grades: &[operations::Grade]) {

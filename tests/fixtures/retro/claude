@@ -74,16 +74,15 @@ case "$model" in
             exit
         fi
         [ "$RETRO_CASE" != invalid-json ] || { echo 'not json'; exit; }
-        printf '%s\n' "$prompt" | sed -n '/^<event-data>$/,/^<\/event-data>$/p' | sed '1d;$d' |
-            jq -e 'all(.[]; .signal != "vote")' >/dev/null
-        printf '%s\n' "$prompt" | sed -n '/^<event-data>$/,/^<\/event-data>$/p' | sed '1d;$d' |
+        events=$(printf '%s\n' "$prompt" | sed -n '/^<event-data>$/,/^<\/event-data>$/p' | sed '1d;$d')
+        printf '%s\n' "$events" | jq -e 'length > 0 and all(.[]; .signal == "compaction" or .signal == "failure_loop")' >/dev/null
+        printf '%s\n' "$events" | jq -r '.[].signal' | sort >> "$FIXTURE_ROOT/librarian-signals"
+        printf '%s\n' "$events" |
             jq --arg mode "$RETRO_CASE" '
                 {events: map(
                     {hash, verdict: "new_lesson", summary: "Use the shared helper."}
-                    + if .signal == "session_start" or .signal == "session_end" then
-                        {verdict: "noise", summary: "Recorded session boundary."}
-                      elif $mode == "correction-classifier" then
-                        {verdict: "covered", rule_id: "CODE-002", summary: "Apply the stored helper rule."}
+                    + if $mode == "librarian-noise" and .signal == "compaction" then
+                        {verdict: "noise", summary: "Routine compaction."}
                       elif .project == "project-marker" then
                         {verdict: "project_specific", project, summary: "Keep the local test."}
                       elif $mode == "unredacted" then
