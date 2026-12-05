@@ -119,8 +119,19 @@ fn check_expiry(
             .saturating_add(scenario.timeout)
             .saturating_add(REFRESH_MARGIN)
     {
+        let expiry = if expiry <= now {
+            "has expired".into()
+        } else {
+            let seconds = expiry.saturating_sub(now).as_secs().max(1);
+            format!("expires in {}m {}s", seconds / 60, seconds % 60)
+        };
+        let oauth_hint = if scenario.harness == Harness::Claude {
+            " Or set CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`."
+        } else {
+            ""
+        };
         return Err(format!(
-            "{}: access token expires within the scenario timeout plus 5 minutes. Start a normal {} session first to refresh the login.",
+            "{}: access token {expiry} (minimum remaining lifetime is the scenario timeout plus 5 minutes). Start a normal {} session first to refresh the login.{oauth_hint}",
             source.display(),
             scenario.harness.name()
         ));

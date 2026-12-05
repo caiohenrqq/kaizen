@@ -1,9 +1,10 @@
 use super::{
-    Arm, Budget, BuiltScenario, Scenario, Scratch, Source, at, fixture,
+    Arm, Budget, BuiltScenario, Options, Scenario, Scratch, Source, at, combine, fixture,
     history::{EvalRow, History, Kind, Side},
     load, scenario_names,
 };
 use crate::{date, local};
+use serde::Serialize;
 use std::path::Path;
 
 fn scenarios(checkout: &Path) -> Result<Vec<(String, Scenario)>, String> {
@@ -29,35 +30,60 @@ pub(crate) fn baseline_names(
         .then(|| selected.into_iter().map(|(name, _)| name).collect()))
 }
 
-pub(super) fn standalone(checkout: &Path, runs: usize, json: bool) -> Result<bool, String> {
+pub(super) fn standalone(checkout: &Path, options: &Options) -> Result<Option<bool>, String> {
     let state = local::state_dir().ok_or("set XDG_STATE_HOME or HOME to locate eval history")?;
     let result = run_baseline(
         checkout,
         &state,
         date::today()?,
-        runs,
+        options.runs.unwrap_or(1),
         &mut Budget(f64::INFINITY),
     )?;
     if result.rows.is_empty() {
         return Err("no baseline scenarios".into());
     }
-    if json {
+    if options.json {
+        let rows = result
+            .rows
+            .iter()
+            .zip(result.errors)
+            .map(|(row, errors)| ReportRow {
+                row,
+                passed: row.passed(),
+                errors,
+            })
+            .collect::<Vec<_>>();
         println!(
             "{}",
-            serde_json::to_string(&result.rows).map_err(|error| error.to_string())?
+            serde_json::to_string(&rows)
+                .map_err(|error| format!("encode baseline report: {error}"))?
         );
     } else {
-        for row in result.rows {
+        for (row, errors) in result.rows.iter().zip(result.errors) {
             println!("{}", row.summary());
+            for (index, error) in errors.into_iter().enumerate() {
+                if let Some(error) = error {
+                    eprintln!("{} run {}: {error}", row.scenario, index + 1);
+                }
+            }
         }
     }
-    Ok(result.passed)
+    Ok(result.outcome)
+}
+
+#[derive(Serialize)]
+struct ReportRow<'a> {
+    #[serde(flatten)]
+    row: &'a EvalRow,
+    passed: Option<bool>,
+    errors: Vec<Option<String>>,
 }
 
 pub(crate) struct BaselineResult {
     pub rows: Vec<EvalRow>,
     pub budget_stopped: bool,
-    passed: bool,
+    outcome: Option<bool>,
+    errors: Vec<Vec<Option<String>>>,
 }
 
 pub(crate) fn run_baseline(
@@ -70,7 +96,8 @@ pub(crate) fn run_baseline(
     let mut result = BaselineResult {
         rows: Vec::new(),
         budget_stopped: false,
-        passed: true,
+        outcome: Some(true),
+        errors: Vec::new(),
     };
     let selected = scenarios(checkout)?;
     let Some((_, first)) = selected.first() else {
@@ -111,10 +138,14 @@ pub(crate) fn run_baseline(
                 Ok::<(), String>(())
             });
             let [arm] = arms;
-            result.passed &= arm.passed() && arm.errors.len() == runs;
+            let passed = arm
+                .passed()
+                .map(|passed| passed && arm.errors.len() == runs);
+            result.outcome = combine(result.outcome, passed, true);
             result
                 .rows
                 .push(history.row(name, Side::Candidate, None, &arm));
+            result.errors.push(arm.errors);
             execution?;
         }
         Ok::<(), String>(())

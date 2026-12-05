@@ -87,7 +87,8 @@ pub(crate) fn command(mut args: impl Iterator<Item = OsString>) -> ExitCode {
         }
     } else if let Some(options) = parse(args) {
         return match run(&options) {
-            Ok(passed) => ExitCode::from(u8::from(!passed)),
+            Ok(Some(passed)) => ExitCode::from(u8::from(!passed)),
+            Ok(None) => ExitCode::from(2),
             Err(error) => {
                 eprintln!("{error}");
                 ExitCode::FAILURE
@@ -145,13 +146,13 @@ fn valid_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
 }
 
-fn run(options: &Options) -> Result<bool, String> {
+fn run(options: &Options) -> Result<Option<bool>, String> {
     let checkout = env::current_dir().map_err(|error| format!("find eval checkout: {error}"))?;
     if options.corrections {
-        return corrections::run(&checkout, options.runs.unwrap_or(1), options.json);
+        return corrections::run(&checkout, options.runs.unwrap_or(1), options.json).map(Some);
     }
     if options.baseline {
-        return baseline::standalone(&checkout, options.runs.unwrap_or(1), options.json);
+        return baseline::standalone(&checkout, options);
     }
     let scenarios = checkout.join("evals");
     let names = match &options.name {
@@ -184,7 +185,7 @@ fn run(options: &Options) -> Result<bool, String> {
     }
     let history = History::local(&checkout, Kind::Compare)?;
     let mut reports = Vec::new();
-    let mut passed = true;
+    let mut outcome = Some(true);
     let sources = [Source::snapshot(&candidate), Source::snapshot(&base)];
     let mut budget = Budget(f64::INFINITY);
     for (first, (name, scenario)) in built.into_iter().zip(names.iter().zip(&data)) {
@@ -206,7 +207,8 @@ fn run(options: &Options) -> Result<bool, String> {
             candidate,
             base,
         };
-        passed &= report.candidate.passed();
+        outcome = combine(outcome, report.candidate.passed(), true);
+        outcome = combine(outcome, report.base.passed(), false);
         if options.json {
             reports.push(report.json());
         } else {
@@ -216,7 +218,7 @@ fn run(options: &Options) -> Result<bool, String> {
     if options.json {
         println!("{}", Value::Array(reports));
     }
-    Ok(passed)
+    Ok(outcome)
 }
 
 fn load(root: &Path, name: &str) -> Result<Scenario, String> {
@@ -517,12 +519,10 @@ impl Arm<'_> {
         self.errors.iter().flatten().count()
     }
 
-    fn passed(&self) -> bool {
-        self.invalid() == 0
-            && self
-                .items
-                .iter()
-                .all(|item| item.passed == self.errors.len())
+    fn passed(&self) -> Option<bool> {
+        let runs = self.errors.len();
+        let invalid = self.invalid();
+        (runs > invalid).then(|| invalid == 0 && self.items.iter().all(|item| item.passed == runs))
     }
 
     fn json(self) -> Value {
@@ -554,7 +554,7 @@ impl Arm<'_> {
         let valid = self.errors.len() - invalid;
         print!(
             "  {name} {} ({invalid} invalid runs)",
-            verdict(self.passed())
+            arm_verdict(self.passed())
         );
         if let Some(tokens) = self.tokens {
             print!(
@@ -594,6 +594,15 @@ impl Arm<'_> {
             }
         }
     }
+}
+
+fn combine(outcome: Option<bool>, arm: Option<bool>, candidate: bool) -> Option<bool> {
+    let passed = arm?;
+    outcome.map(|outcome| outcome && (passed || !candidate))
+}
+
+fn arm_verdict(passed: Option<bool>) -> &'static str {
+    passed.map_or("invalid", verdict)
 }
 
 fn verdict(passed: bool) -> &'static str {
