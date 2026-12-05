@@ -44,7 +44,7 @@ case "$model" in
                     if $mode == "happy" or $mode == "scan-failure" or $mode == "release-failure" or $mode == "historical-id" or $mode == "base-change" or $mode == "tag-failure" or $mode == "release-merged" or $mode == "retro-merged" or $mode == "pr-created" or $mode == "pull-failure" or $mode == "behind" or $mode == "tag-ack-lost" then [$add]
                     elif ($mode | startswith("text:")) then [$add | .text=($mode | ltrimstr("text:"))]
                     elif $mode == "copied-rule" then [$add | .text="Avoid USED only, as synthetic evidence in rules."]
-                    elif $mode == "configured-repo" then [$add | .text="Use project.hidden for shared checks."]
+                    elif $mode == "configured-repo" then [$add | .text="Use private-project.hidden-tools for shared checks."]
                     elif $mode == "git-email" then [$add | .text=("Send evidence to " + $ENV.FIXTURE_EMAIL + ".")]
                     elif $mode == "too-many" then [range(6) | $add]
                     elif $mode == "missing-evidence" then [$add | .evidence = [$hashes[0], $hashes[0]]]
