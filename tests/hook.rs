@@ -10,6 +10,7 @@ struct Fixture {
     root: PathBuf,
     repo: PathBuf,
     claudecode: bool,
+    codex_child: bool,
 }
 
 impl Fixture {
@@ -35,6 +36,7 @@ impl Fixture {
             root,
             repo,
             claudecode: false,
+            codex_child: false,
         }
     }
 
@@ -74,6 +76,7 @@ impl Fixture {
             .env("HOME", &self.root)
             .env_remove("XDG_STATE_HOME")
             .env_remove("CLAUDECODE")
+            .env_remove("CODEX_THREAD_ID")
             .env("CODEX_HOME", self.root.join("codex"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -83,6 +86,9 @@ impl Fixture {
         }
         if self.claudecode {
             command.env("CLAUDECODE", "1");
+        }
+        if self.codex_child {
+            command.env("CODEX_THREAD_ID", "example-parent");
         }
         let mut child = command.spawn().unwrap();
         child.stdin.take().unwrap().write_all(payload).unwrap();
@@ -475,4 +481,20 @@ fn keeps_session_end_without_usage_when_transcript_is_unavailable() {
         log.iter()
             .all(|event| event["signal"] == "session_end" && event.get("tokens").is_none())
     );
+}
+
+#[test]
+fn marks_claude_under_codex_as_delegated_and_ignores_its_prompts() {
+    let mut fixture = Fixture::new();
+    fixture.codex_child = true;
+    fixture.claudecode = true;
+    let prompt = "claude:UserPromptSubmit";
+    let mut payload = fixture.payload(prompt);
+    payload["prompt"] = "No, use tabs. +DOC-002".into();
+    fixture.hook(prompt, &payload);
+    let end = "claude:SessionEnd";
+    fixture.hook(end, &fixture.payload(end));
+    let log = fixture.log();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0]["delegated"], true);
 }
