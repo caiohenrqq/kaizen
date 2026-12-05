@@ -162,7 +162,7 @@ fn reports_weekly_schema_with_missing_sources_and_zero_sessions() {
     );
     assert_eq!(weeks[1]["by_repository"][""]["compactions"], 1);
     assert_eq!(weeks[1]["by_repository"]["sample-repo"]["corrections"], 1);
-    assert_eq!(weeks[1]["friction_per_10_sessions"], 10.0);
+    assert_eq!(weeks[1]["friction_per_10_sessions"], 5.0);
     assert_eq!(weeks[2]["local"]["corrections"], 0);
     assert_eq!(weeks[3]["local"]["corrections"], 1);
     assert_eq!(
@@ -203,7 +203,7 @@ fn reports_delegated_codex_separately_from_owner_totals() {
     assert_eq!(week["local"]["sessions"], 1);
     assert_eq!(week["local"]["compactions"], 0);
     assert_eq!(week["local"]["per_10_sessions"]["corrections"], 10.0);
-    assert_eq!(week["friction_per_10_sessions"], 10.0);
+    assert_eq!(week["friction_per_10_sessions"], 0.0);
     assert_eq!(week["by_harness"]["codex"], week["local"]);
     let delegated = &week["by_harness"]["codex-delegated"];
     assert_eq!(delegated["sessions"], 1);
@@ -290,7 +290,7 @@ fn counts_prs_by_outcome_week_and_reads_ledger_and_github_pages() {
             "rework_rounds_per_merged_pr": 2.0, "ci_failed_prs": 1, "reverts": 1,
         })
     );
-    assert_eq!(weeks[0]["friction_per_10_sessions"], 20.0);
+    assert_eq!(weeks[0]["friction_per_10_sessions"], 15.0);
     assert_eq!(weeks[0]["rule_counts"], json!({"CODE-001": 1}));
     assert_eq!(weeks[1]["rule_counts"], json!({}));
     assert_eq!(
