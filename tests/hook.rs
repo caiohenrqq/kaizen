@@ -71,15 +71,24 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str], payload: &[u8], xdg: bool) {
+        assert!(
+            self.run_output(args, payload, xdg, false).is_empty(),
+            "capture wrote to stdout"
+        );
+    }
+
+    fn run_output(&self, args: &[&str], payload: &[u8], xdg: bool, retro: bool) -> Vec<u8> {
         let mut command = Command::new(env!("CARGO_BIN_EXE_kaizen"));
         command
             .arg("hook")
             .args(args)
             .env("HOME", &self.root)
+            .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_STATE_HOME")
             .env_remove("CLAUDECODE")
             .env_remove("CODEX_THREAD_ID")
             .env_remove("KAIZEN_DELEGATED")
+            .env("KAIZEN_RETRO", if retro { "1" } else { "" })
             .env("CODEX_HOME", self.root.join("codex"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -100,8 +109,28 @@ impl Fixture {
         child.stdin.take().unwrap().write_all(payload).unwrap();
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success());
-        assert_eq!(output.stdout, [] as [u8; 0]);
         assert_eq!(output.stderr, [] as [u8; 0]);
+        output.stdout
+    }
+
+    fn enable_advisories(&self) {
+        let dir = self.root.join(".config/kaizen");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("config.toml"),
+            "advisory = [\"stop-continue\", \"who-implements\"]\n",
+        )
+        .unwrap();
+    }
+
+    fn advisory(&self, name: &str, payload: &Value, eval: bool) -> Vec<u8> {
+        let mode = if eval { "eval-advisory" } else { "advisory" };
+        self.run_output(
+            &[&format!("claude:{mode}:{name}")],
+            payload.to_string().as_bytes(),
+            true,
+            eval,
+        )
     }
 
     fn log(&self) -> Vec<Value> {
@@ -565,4 +594,193 @@ fn stamps_config_changes_and_all_transcript_models() {
     );
     assert_eq!(log[3]["mixed"], true);
     assert_ne!(log[2]["config_hash"], log[3]["config_hash"]);
+}
+
+const STOP_TRANSCRIPT: &str = include_str!("fixtures/hooks/claude-advisory.jsonl");
+
+fn assert_reminder(output: &[u8], event: &str, expected: &str) {
+    let json: Value = serde_json::from_slice(output).unwrap();
+    let context = json["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(context.contains(expected), "{context}");
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "hookSpecificOutput": {"hookEventName": event, "additionalContext": context}
+        })
+    );
+}
+
+#[test]
+fn stop_advisory_is_opt_in_and_fires_once_per_owner_turn() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("transcript.jsonl");
+    fs::write(&path, STOP_TRANSCRIPT).unwrap();
+    let mut input = fixture.payload("claude:Stop");
+    input["transcript_path"] = serde_json::json!(path);
+
+    let output = || fixture.advisory("stop-continue", &input, false);
+    assert_eq!(output(), b"".as_slice());
+    fixture.enable_advisories();
+    assert_reminder(&output(), "Stop", "Start the listed work");
+    assert_eq!(output(), b"".as_slice());
+
+    let reply = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"After that, I'll check the build."}]}}"#;
+    let mut transcript = fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(transcript, "{reply}").unwrap();
+    assert_eq!(output(), b"".as_slice());
+
+    let prompt = r#"{"type":"user","message":{"content":"Keep going."}}"#;
+    writeln!(transcript, "{prompt}\n{reply}").unwrap();
+    assert_reminder(&output(), "Stop", "Put any open question in the report");
+    assert!(!fixture.root.join("state/kaizen/events.jsonl").exists());
+}
+
+#[test]
+fn stop_advisory_is_silent_for_active_stops_and_uncertain_or_invalid_transcripts() {
+    let fixture = Fixture::new();
+    fixture.enable_advisories();
+    let path = fixture.root.join("transcript.jsonl");
+    let mut input = fixture.payload("claude:Stop");
+    input["transcript_path"] = serde_json::json!(path);
+    let stopped = |payload: &Value| fixture.advisory("stop-continue", payload, false).is_empty();
+    // The payload has a final response, but the installed hook requires its transcript.
+    assert!(stopped(&input));
+
+    fs::write(&path, STOP_TRANSCRIPT).unwrap();
+    input["stop_hook_active"] = true.into();
+    assert!(stopped(&input));
+    input["stop_hook_active"] = false.into();
+
+    for message in [
+        "Done. Tests passed.",
+        "Next, I'll update it. **Which value should I use?**",
+        "I'll start the change once you approve it.",
+        "Next, run the migration if the owner confirms the window.",
+        "Waiting on CI if you decide to restart it.",
+        "I'm no longer waiting on CI.",
+        "Next, I'll run the migration pending approval.",
+    ] {
+        let mut transcript = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(
+            transcript,
+            "{}",
+            serde_json::json!({
+                "type": "assistant", "message": {"content": [{"type": "text", "text": message}]}
+            })
+        )
+        .unwrap();
+        assert!(stopped(&input), "{message}");
+    }
+    fs::write(&path, format!("{STOP_TRANSCRIPT}{{broken json}}\n")).unwrap();
+    assert!(stopped(&input));
+    assert_eq!(
+        fixture.run_output(&["claude:advisory:stop-continue"], b"{", true, false),
+        b"".as_slice()
+    );
+}
+
+#[test]
+fn stop_advisory_reads_only_a_bounded_large_transcript_tail() {
+    let fixture = Fixture::new();
+    fixture.enable_advisories();
+    let path = fixture.root.join("large-transcript.jsonl");
+    let transcript = fs::File::create(&path).unwrap();
+    transcript.set_len(1024 * 1024 * 1024).unwrap();
+    let mut transcript = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    writeln!(transcript).unwrap();
+    write!(transcript, "{STOP_TRANSCRIPT}").unwrap();
+    let mut input = fixture.payload("claude:Stop");
+    input["transcript_path"] = serde_json::json!(path);
+
+    let start = Instant::now();
+    let output = fixture.advisory("stop-continue", &input, false);
+    assert_reminder(&output, "Stop", "Start the listed work");
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn eval_stop_uses_the_current_payload_without_session_persistence() {
+    let fixture = Fixture::new();
+    let mut input = fixture.payload("claude:Stop");
+    input.as_object_mut().unwrap().remove("transcript_path");
+    let output = fixture.advisory("stop-continue", &input, true);
+    assert_reminder(&output, "Stop", "Start the listed work");
+    assert_eq!(
+        fixture.advisory("stop-continue", &input, true),
+        b"".as_slice()
+    );
+    for (session, message) in [
+        ("waiting", "I'm waiting on CI to finish."),
+        ("list", "Next steps:\n- Update the approved row limit."),
+    ] {
+        input["session_id"] = session.into();
+        input["last_assistant_message"] = message.into();
+        let output = fixture.advisory("stop-continue", &input, true);
+        assert_reminder(&output, "Stop", "Start the listed work");
+    }
+    assert!(!fixture.root.join("state/kaizen/events.jsonl").exists());
+}
+
+#[test]
+fn prompt_advisory_fires_for_implementation_and_skips_questions() {
+    let fixture = Fixture::new();
+    let mut input = fixture.payload("claude:UserPromptSubmit");
+    input["prompt"] = "Implement the change.".into();
+    assert_eq!(
+        fixture.advisory("who-implements", &input, false),
+        b"".as_slice()
+    );
+    fixture.enable_advisories();
+
+    for prompt in [
+        "Proceed.",
+        "Please go on.",
+        "Continue with the fix.",
+        "Fix the parser.",
+        "Build the preview.",
+        "Add a label.",
+        "Here is the background.\nOwner: Finish the change. How long will it take?",
+    ] {
+        input["prompt"] = prompt.into();
+        let output = fixture.advisory("who-implements", &input, false);
+        assert_reminder(&output, "UserPromptSubmit", "AGENT-004 defaults to Codex");
+    }
+    for prompt in [
+        "How would you implement this?",
+        "Continue from which step?",
+        "Fix the parser or start over?",
+        "Can you build this?",
+        "The implementation is done.",
+    ] {
+        input["prompt"] = prompt.into();
+        assert!(
+            fixture.advisory("who-implements", &input, false).is_empty(),
+            "{prompt}"
+        );
+    }
+    input["prompt"] = "Implement the change.".into();
+    assert_eq!(
+        fixture.run_output(
+            &["claude:advisory:who-implements"],
+            input.to_string().as_bytes(),
+            true,
+            true
+        ),
+        b"".as_slice()
+    );
+    assert_eq!(
+        fixture.run_output(
+            &["claude:eval-advisory:who-implements"],
+            input.to_string().as_bytes(),
+            true,
+            false
+        ),
+        b"".as_slice()
+    );
+    assert_eq!(
+        fixture.run_output(&["claude:advisory:who-implements"], b"[]", true, false),
+        b"".as_slice()
+    );
 }

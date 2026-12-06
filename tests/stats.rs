@@ -123,6 +123,19 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn advisory_only_config_keeps_github_counts_optional() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.root.join("config/kaizen/config.toml"),
+        "advisory = [\"stop-continue\"]\n",
+    )
+    .unwrap();
+    let output = fixture.run(&["--json"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stderr, b"".as_slice());
+}
+
+#[test]
 fn reports_weekly_schema_with_missing_sources_and_zero_sessions() {
     let fixture = Fixture::new();
     fixture.with_events();

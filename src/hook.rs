@@ -1,3 +1,4 @@
+pub(crate) mod advisory;
 pub(crate) mod config;
 mod stamp;
 
@@ -57,7 +58,24 @@ enum Signal<'a> {
 
 pub(crate) fn run(selector: &str) {
     // Hook errors are local and must never alter the agent's session.
-    let _ = capture(selector, io::stdin().lock());
+    let retro = std::env::var_os("KAIZEN_RETRO").is_some_and(|value| value == "1");
+    let stdin = io::stdin().lock();
+    if let Some(name) = selector.strip_prefix(if retro {
+        advisory::EVAL_SELECTOR
+    } else {
+        advisory::INSTALLED_SELECTOR
+    }) {
+        let _ = advisory::run(name, retro, stdin, io::stdout().lock());
+    } else if !retro {
+        let _ = capture(selector, stdin);
+    }
+}
+
+pub(crate) fn quote_binary(binary: &Path) -> Result<String, String> {
+    let binary = binary
+        .to_str()
+        .ok_or("The hook binary path must be UTF-8.")?;
+    Ok(format!("'{}'", binary.replace('\'', "'\\''")))
 }
 
 #[expect(

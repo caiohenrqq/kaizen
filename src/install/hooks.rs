@@ -2,7 +2,10 @@ use super::codex_trust::{self, TrustFile};
 use super::hook_settings::{self, Binding};
 use super::settings_file::SettingsFile;
 use super::{Link, refers_to};
-use crate::hook::Harness;
+use crate::hook::{
+    Harness,
+    advisory::{self, Advisory},
+};
 use std::env;
 use std::path::Path;
 
@@ -30,9 +33,14 @@ impl Hooks {
             &home.join(".claude/settings.json"),
             Harness::Claude,
             &binary,
+            &advisory::installed()?,
         )?;
-        let (codex_file, codex_json, codex_bindings) =
-            merge(&home.join(".codex/hooks.json"), Harness::Codex, &binary)?;
+        let (codex_file, codex_json, codex_bindings) = merge(
+            &home.join(".codex/hooks.json"),
+            Harness::Codex,
+            &binary,
+            &[],
+        )?;
         let trust = codex_trust::trust_files(home, &codex_bindings)?;
         let json_files = [(claude.0, claude.1), (codex_file, codex_json.clone())]
             .into_iter()
@@ -113,9 +121,11 @@ fn merge(
     path: &Path,
     harness: Harness,
     binary: &Path,
+    advisories: &[Advisory],
 ) -> Result<(SettingsFile, String, Vec<Binding>), String> {
     let file = SettingsFile::read(path)?;
-    let (contents, bindings) = hook_settings::merge(file.original.as_deref(), harness, binary)
-        .map_err(|error| format!("{}: {error}", path.display()))?;
+    let (contents, bindings) =
+        hook_settings::merge(file.original.as_deref(), harness, binary, advisories)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
     Ok((file, contents, bindings))
 }

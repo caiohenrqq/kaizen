@@ -6,6 +6,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use toml_edit::DocumentMut;
 
 pub(crate) const EVENT_LOG: &str = "events.jsonl";
 
@@ -69,6 +70,22 @@ pub(crate) fn append_event(mut log: &File, record: &Value, line: &mut Vec<u8>) -
 
 pub(crate) fn config_dir() -> Option<PathBuf> {
     config_home().map(|path| path.join("kaizen"))
+}
+
+pub(crate) fn config_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("config.toml"))
+}
+
+pub(crate) fn read_config(path: &Path) -> Result<Option<DocumentMut>, String> {
+    let contents = match fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    contents
+        .parse()
+        .map(Some)
+        .map_err(|_| format!("{}: invalid TOML", path.display()))
 }
 
 pub(crate) fn codex_home() -> Option<PathBuf> {

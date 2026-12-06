@@ -604,3 +604,54 @@ fn installs_timer_in_the_xdg_config_home() {
     }
     assert!(!fixture.home.join(".config/systemd/user").exists());
 }
+
+#[test]
+fn installs_opt_in_claude_advisories_once_and_keeps_existing_hooks() {
+    let fixture = Fixture::new();
+    let claude = fixture.home.join(".claude/settings.json");
+    fs::create_dir_all(claude.parent().unwrap()).unwrap();
+    let foreign = r#"{"hooks": [{"type":"command","command":"printf sample"}]}"#;
+    fs::write(&claude, format!(r#"{{"hooks":{{"Stop":[{foreign}]}}}}"#)).unwrap();
+    success(fixture.install(&[]));
+    let default = fs::read_to_string(&claude).unwrap();
+    assert!(default.contains(foreign));
+    assert!(!default.contains("claude:advisory:"));
+
+    let config = fixture.home.join(".config/kaizen/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "advisory = [\"who-implements\"]\n").unwrap();
+    success(fixture.install(&[]));
+    let prompt_only = fs::read_to_string(&claude).unwrap();
+    assert!(prompt_only.contains("claude:advisory:who-implements"));
+    assert!(!prompt_only.contains("claude:advisory:stop-continue"));
+
+    fs::write(
+        &config,
+        "advisory = [\"stop-continue\", \"who-implements\"]\n",
+    )
+    .unwrap();
+    success(fixture.install(&[]));
+    let installed = fs::read_to_string(&claude).unwrap();
+    assert!(installed.contains(foreign));
+    let settings: serde_json::Value = serde_json::from_str(&installed).unwrap();
+    let hooks = &settings["hooks"];
+    for (event, name) in [
+        ("Stop", "stop-continue"),
+        ("UserPromptSubmit", "who-implements"),
+    ] {
+        let groups = hooks[event].as_array().unwrap();
+        assert_eq!(groups.len(), 2);
+        let command = groups[1]["hooks"][0]["command"].as_str().unwrap();
+        assert!(command.ends_with(&format!(" hook claude:advisory:{name}")));
+    }
+    assert!(
+        hooks["UserPromptSubmit"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .ends_with(" hook claude:UserPromptSubmit")
+    );
+    let codex = fs::read_to_string(fixture.home.join(".codex/hooks.json")).unwrap();
+    assert!(!codex.contains("advisory"));
+    success(fixture.install(&[]));
+    assert_eq!(fs::read_to_string(claude).unwrap(), installed);
+}
