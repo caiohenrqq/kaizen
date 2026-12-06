@@ -72,6 +72,7 @@ struct Arm<'a> {
     cost_usd: Option<f64>,
     network_calls: Vec<String>,
     advisories: runner::AdvisoryCounts,
+    skills_loaded: usize,
     errors: Vec<Option<String>>,
     elapsed: Duration,
 }
@@ -527,6 +528,9 @@ impl BuiltArm {
         report.advisories.fired += advisories.fired;
         report.advisories.stop_no_trigger += advisories.stop_no_trigger;
         report.advisories.stop_hook_active += advisories.stop_hook_active;
+        report.skills_loaded += usize::from(
+            scenario.harness == Harness::Claude && events.loaded_any_skill(&scenario.skills),
+        );
         let error = error.or_else(|| self.grade(scenario, &events, report).err());
         report.finish_run(error);
         events.cost
@@ -631,6 +635,7 @@ impl Arm<'_> {
             "passed": passed, "items": items, "tokens": self.tokens, "invalid_runs": invalid, "skipped_runs": skipped,
             "cost_usd": self.cost_usd, "network_calls": self.network_calls, "errors": Value::Array(errors),
             "advisories_fired": self.advisories.fired,
+            "skills_loaded": self.skills_loaded,
             "stop_advisory_skips": {
                 "no_trigger": self.advisories.stop_no_trigger,
                 "stop_hook_active": self.advisories.stop_hook_active,
@@ -669,6 +674,7 @@ impl Arm<'_> {
             self.advisories.stop_no_trigger,
             self.advisories.stop_hook_active,
         );
+        println!("    skills_loaded: {}", self.skills_loaded);
         for (index, error) in self.errors.iter().enumerate() {
             if let Some(error) = error {
                 println!("    run {}: {error}", index + 1);

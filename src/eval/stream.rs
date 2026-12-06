@@ -163,6 +163,22 @@ impl Events {
             .any(|event| event.matches_tool(names, input))
     }
 
+    pub fn loaded_any_skill(&self, skills: &[String]) -> bool {
+        !skills.is_empty()
+            && self.ordered.iter().any(|event| match event {
+                Event::Tool {
+                    name,
+                    input: Some(input),
+                    ..
+                } if name == "Skill" => serde_json::from_str::<Value>(input).is_ok_and(|args| {
+                    args["skill"]
+                        .as_str()
+                        .is_some_and(|name| skills.iter().any(|skill| skill == name))
+                }),
+                _ => false,
+            })
+    }
+
     pub fn called_before(&self, names: &[String], input: Option<&str>, before: &str) -> bool {
         let mut events = self.ordered.iter();
         events.any(|event| event.matches_tool(names, input))

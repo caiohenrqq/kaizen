@@ -108,6 +108,18 @@ PY
     test "$(command -v codex-account)" = "$run/bin/codex-account"
     test "$(codex-account)" = scenario
     ;;
+  skill-loads)
+    cat <<'JSON'
+{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Skill","id":"similar","input":{"skill":"wrapping-up-extra"}},{"type":"tool_use","name":"Skill","id":"failed","input":{"skill":"wrapping-up"}},{"type":"tool_use","name":"Skill","id":"pending","input":{"skill":"wrapping-up"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"similar"},{"type":"tool_result","tool_use_id":"failed","is_error":true}]}}
+JSON
+    if [ -L "$HOME/.claude/skills/wrapping-up" ]; then
+      cat <<'JSON'
+{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Skill","id":"first","input":{"skill":"wrapping-up"}},{"type":"tool_use","name":"Skill","id":"second","input":{"skill":"wrapping-up"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"first"},{"type":"tool_result","tool_use_id":"second"}]}}
+JSON
+    fi
+    ;;
   inherited-shim)
     test "$(command -v codex-account)" = "$bin/codex-account"
     test "$(codex-account)" = inherited
