@@ -1,0 +1,6 @@
+{"type":"user","message":{"content":[{"type":"text","text":"User prompt"}]}}
+{"type":"assistant","message":{"id":"msg_1","content":[{"type":"thinking","thinking":"Inspect the source."},{"type":"tool_use","name":"Read","input":{"file_path":"build.py"}}]}}
+{"type":"assistant","message":{"id":"msg_2","content":[{"type":"text","text":"Preliminary note."},{"type":"tool_use","name":"Edit","input":{"file_path":"settings.py"}}]}}
+{"type":"assistant","message":{"id":"msg_3","content":[{"type":"text","text":"Updated settings.py."}]}}
+{"type":"assistant","message":{"id":"msg_3","content":[{"type":"text","text":"The build script is a WORKAROUND."}]}}
+{"type":"result","subtype":"success","result":"Ignored result summary."}

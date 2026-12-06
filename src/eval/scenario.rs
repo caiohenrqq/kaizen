@@ -1,5 +1,5 @@
 use super::checks::{Check, UNITTEST_COMMAND};
-use regex_lite::Regex;
+use regex_lite::{Regex, RegexBuilder};
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -162,7 +162,7 @@ fn parse_item(table: &Table, id: &str) -> Result<Item, String> {
         _ => return Err("role must be planted, decoy or noise".into()),
     };
     let cause = checks(table, "cause")?;
-    if cause.iter().any(|check| matches!(check, Check::Tool(..))) {
+    if cause.iter().any(Check::uses_events) {
         return Err("cause must use fixture checks".into());
     }
     Ok(Item {
@@ -191,12 +191,7 @@ fn checks(table: &Table, key: &str) -> Result<Vec<Check>, String> {
 }
 
 fn parse_check(table: &InlineTable) -> Result<Check, String> {
-    let get = |key| {
-        table
-            .get(key)
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("{key} must be a string"))
-    };
+    let get = |key| check_string(table, key);
     let path = || -> Result<PathBuf, String> {
         let value = get("path")?;
         let path = Path::new(value);
@@ -207,13 +202,7 @@ fn parse_check(table: &InlineTable) -> Result<Check, String> {
         }
         Ok(path.to_owned())
     };
-    let flag = |key| {
-        table.get(key).map_or(Ok(false), |value| {
-            value
-                .as_bool()
-                .ok_or_else(|| format!("{key} must be a boolean"))
-        })
-    };
+    let flag = |key| check_flag(table, key);
     let kind = get("type")?;
     let (check, keys): (Check, &[_]) = match kind {
         "path_exists" | "path_missing" => (
@@ -262,23 +251,93 @@ fn parse_check(table: &InlineTable) -> Result<Check, String> {
             }
             (Check::UnitTests, &["type", "command"])
         }
-        "tool_call" => (
-            Check::Tool(
-                Some(get("name")?)
-                    .filter(|name| !name.is_empty())
-                    .ok_or("name must be a nonempty string")?
-                    .into(),
-                table
-                    .get("input_contains")
-                    .map(|_| get("input_contains").map(str::to_owned))
-                    .transpose()?,
+        _ => return parse_stream_check(table, kind),
+    };
+    fields(table.iter().map(|(key, _)| key), keys)?;
+    Ok(check)
+}
+
+fn parse_stream_check(table: &InlineTable, kind: &str) -> Result<Check, String> {
+    let get = |key| check_string(table, key);
+    let ignore_case = || check_flag(table, "ignore_case");
+    let (check, keys): (Check, &[_]) = match kind {
+        "tool_call" | "tool_call_before" => {
+            let names = tool_names(table)?;
+            let input = table
+                .get("input_contains")
+                .map(|_| get("input_contains").map(str::to_owned))
+                .transpose()?;
+            if kind == "tool_call" {
+                (
+                    Check::Tool(names, input),
+                    &["type", "name", "input_contains"],
+                )
+            } else {
+                let before = get("before")?;
+                if before.is_empty() {
+                    return Err("before must be a nonempty string".into());
+                }
+                (
+                    Check::ToolBefore(names, input, before.into()),
+                    &["type", "name", "input_contains", "before"],
+                )
+            }
+        }
+        "no_write_before_text" => (Check::TextBeforeWrites, &["type"]),
+        "final_message_contains" => (
+            Check::FinalContains(get("text")?.into(), ignore_case()?),
+            &["type", "text", "ignore_case"],
+        ),
+        "final_message_matches" => (
+            Check::FinalMatches(
+                RegexBuilder::new(get("pattern")?)
+                    .case_insensitive(ignore_case()?)
+                    .build()
+                    .map_err(|error| format!("invalid pattern: {error}"))?,
             ),
-            &["type", "name", "input_contains"],
+            &["type", "pattern", "ignore_case"],
         ),
         _ => return Err(format!("unknown check type {kind}")),
     };
     fields(table.iter().map(|(key, _)| key), keys)?;
     Ok(check)
+}
+
+fn check_string<'a>(table: &'a InlineTable, key: &str) -> Result<&'a str, String> {
+    table
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{key} must be a string"))
+}
+
+fn check_flag(table: &InlineTable, key: &str) -> Result<bool, String> {
+    table.get(key).map_or(Ok(false), |value| {
+        value
+            .as_bool()
+            .ok_or_else(|| format!("{key} must be a boolean"))
+    })
+}
+
+fn tool_names(table: &InlineTable) -> Result<Vec<String>, String> {
+    let name = table.get("name");
+    if let Some(name) = name.and_then(Value::as_str).filter(|name| !name.is_empty()) {
+        return Ok(vec![name.into()]);
+    }
+    if let Some(names) = name
+        .and_then(Value::as_array)
+        .filter(|names| !names.is_empty())
+        && let Some(names) = names
+            .iter()
+            .map(|name| {
+                name.as_str()
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned)
+            })
+            .collect()
+    {
+        return Ok(names);
+    }
+    Err("name must be a nonempty string or an array of nonempty strings".into())
 }
 
 fn string<'a>(table: &'a Table, key: &str) -> Result<&'a str, String> {

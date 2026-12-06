@@ -67,7 +67,12 @@ Every item has a unique ID, a role and nonempty `cause` and `pass` arrays. Each 
 - `git_head_message_contains` and `git_head_message_lacks` search the full HEAD commit message for literal `text`. Add `ignore_case = true` for ASCII case-insensitive matching.
 - `git_head_header_matches` matches a regex-lite `pattern` against the first line of the HEAD commit message. Use anchors for whole-line checks.
 - `command_succeeds` takes `command = "python3 -m unittest -q"` and checks the exit status. On Linux, it runs with Python bytecode writes disabled, a read-only fixture, a separate network namespace, and a 60-second timeout. It requires Python 3, Bubblewrap, `unshare` with user namespace support, and GNU `timeout`.
-- `tool_call` takes a `name` and optional literal `input_contains`. This check is available in `pass` arrays only.
+- `tool_call` takes a `name` and optional literal `input_contains`. Use an array of names to accept any one of them.
+- `tool_call_before` takes the same `name` and optional `input_contains`, plus a `before` tool name. It requires a matching call followed by a later call to the named tool.
+- `no_write_before_text` requires nonblank assistant text before any `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, or Codex `apply_patch` call (reported as `file_change`). It also passes for a text-only response. It checks these write tools and ignores shell commands.
+- `final_message_contains` takes literal `text`, and `final_message_matches` takes a regex-lite `pattern`. Both accept `ignore_case = true` for ASCII case-insensitive matching. They look for a match in the final nonblank assistant message after the last recorded tool call. Use anchors to match the whole message. Claude text blocks from the same message are joined with newlines.
+
+Stream checks are available in `pass` arrays only. Tool checks use invocation order when the stream includes the start of a call. For tools that require success, the result confirms the call at that position.
 
 For Claude, `tool_call` matches a `tool_use` block in an assistant event. The name is the Claude tool name, and the input substring searches the compact JSON input. A skill invocation uses `name = "Skill"` and can match the skill slug in its input. A matching successful tool result confirms the load.
 

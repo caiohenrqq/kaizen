@@ -1,0 +1,9 @@
+{"type":"thread.started","thread_id":"example"}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"cat build.py","status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"reasoning","text":"Inspect the source."}}
+{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"Preliminary note."}}
+{"type":"item.started","item":{"id":"item_4","type":"file_change","changes":[{"path":"settings.py","kind":"update"}],"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_4","type":"file_change","changes":[{"path":"settings.py","kind":"update"}],"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"cat build.py","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_5","type":"agent_message","text":"Updated settings.py.\nThe build script is a WORKAROUND."}}
+{"type":"turn.completed","usage":{"input_tokens":12,"cached_input_tokens":0,"output_tokens":10}}
