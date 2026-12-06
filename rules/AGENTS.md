@@ -33,7 +33,7 @@ Write each rule as `- ID | status | YYYY-MM-DD | instruction`. Start section des
 - GIT-008 | active | 2027-03-04 | List verification commands, skipped checks, remaining risks, and breaking changes in the pull request.
 - GIT-009 | active | 2027-03-04 | Reserve version bumps for release changes. Read the version from its source in tests.
 - GIT-010 | active | 2027-03-04 | Apply new conventions to future work. Preserve merged history.
-- GIT-011 | trial | 2026-12-05 | Assign the owner to every issue and pull request you create or start working on. Use `--assignee @me`.
+- GIT-011 | trial | 2027-03-04 | Assign the owner to every issue and pull request you create or start working on. Use `--assignee @me`.
 - CODE-001 | active | 2027-03-04 | Keep each fact in one place. Read shared rules, lists, and types from their source.
 - CODE-002 | active | 2027-03-04 | Look for existing helpers, types, and test patterns first. Remove duplication in the touched concern within the existing architecture.
 - CODE-004 | active | 2027-03-04 | Define and validate contracts at boundaries. Use validated contracts internally. Preserve precise types when fixing callers.
