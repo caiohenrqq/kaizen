@@ -424,6 +424,7 @@ impl BuiltArm {
         let fixture = scratch.0.join("fixture");
         fixture::build(source, &fixture)?;
         validate_causes(scenario, &fixture)?;
+        runner::install_shims(source, &scratch.0.join("bin"))?;
         Ok(Self { scratch, fixture })
     }
 

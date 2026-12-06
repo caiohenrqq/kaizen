@@ -161,7 +161,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn copy_plain_file(from: &Path, to: &Path) -> Result<(), String> {
+pub(super) fn copy_plain_file(from: &Path, to: &Path) -> Result<(), String> {
     let metadata = fs::symlink_metadata(from).map_err(|error| at(from, &error))?;
     if !metadata.is_file() {
         return Err(format!("{}: expected a regular file", from.display()));
