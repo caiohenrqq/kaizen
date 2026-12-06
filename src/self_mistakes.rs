@@ -68,8 +68,10 @@ pub(crate) fn prepare(text: &str) -> Option<String> {
     Some(format!("{}{gap}{}", &text[..head], &text[tail..]))
 }
 
+type Item = Result<Option<String>, &'static str>;
+
 pub(crate) struct Classified {
-    pub summaries: Vec<Option<String>>,
+    pub items: Result<Vec<Item>, &'static str>,
     pub cost: f64,
 }
 
@@ -105,39 +107,42 @@ pub(crate) fn classify(
         .and_then(|data| data.get("items"))
         .and_then(Value::as_array)
         .ok_or_else(|| context("invalid self-mistake classifier response"))?;
-    if items.len() != replies.len() {
-        return Err(context("wrong number of self-mistake verdicts"));
+    let items = if items.len() == replies.len() {
+        Ok(items
+            .iter()
+            .zip(replies)
+            .map(|(item, input)| validate_item(item, input))
+            .collect())
+    } else {
+        Err("wrong number of self-mistake verdicts")
+    };
+    Ok(Classified { items, cost })
+}
+
+fn validate_item(item: &Value, input: &str) -> Item {
+    let item = item
+        .as_object()
+        .filter(|item| item.len() == 2)
+        .ok_or("invalid self-mistake classifier response")?;
+    match (
+        item.get("self_mistake").and_then(Value::as_bool),
+        item.get("summary"),
+    ) {
+        (Some(false), Some(Value::Null)) => Ok(None),
+        (Some(true), Some(Value::String(text))) if retro::one_line(text, 120) => {
+            // An extract can contain sensitive details even after credential scrubbing.
+            let summary = if copies_reply(input, text)
+                || text.contains(['/', '\\', '@', '<', '>', '&', '[', '|', '`'])
+                || text.to_ascii_lowercase().contains("http")
+            {
+                GENERIC.into()
+            } else {
+                text.clone()
+            };
+            Ok(Some(summary))
+        }
+        _ => Err("invalid self-mistake summary"),
     }
-    let summaries = items
-        .iter()
-        .zip(replies)
-        .map(|(item, input)| {
-            let item = item
-                .as_object()
-                .filter(|item| item.len() == 2)
-                .ok_or_else(|| context("invalid self-mistake classifier response"))?;
-            match (
-                item.get("self_mistake").and_then(Value::as_bool),
-                item.get("summary"),
-            ) {
-                (Some(false), Some(Value::Null)) => Ok(None),
-                (Some(true), Some(Value::String(text))) if retro::one_line(text, 120) => {
-                    // An extract can contain sensitive details even after credential scrubbing.
-                    let summary = if copies_reply(input, text)
-                        || text.contains(['/', '\\', '@', '<', '>', '&', '[', '|', '`'])
-                        || text.to_ascii_lowercase().contains("http")
-                    {
-                        GENERIC.into()
-                    } else {
-                        text.clone()
-                    };
-                    Ok(Some(summary))
-                }
-                _ => Err(context("invalid self-mistake summary")),
-            }
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(Classified { summaries, cost })
 }
 
 fn copies_reply(input: &str, summary: &str) -> bool {
@@ -174,7 +179,13 @@ impl Turn<'_> {
 
 pub(crate) struct Scan {
     pub pending: Vec<Value>,
-    pub deferred: usize,
+    pub deferred: Deferrals,
+}
+
+#[derive(Default)]
+pub(crate) struct Deferrals {
+    pub budget: usize,
+    pub response: usize,
 }
 
 pub(crate) fn scan(
@@ -198,6 +209,7 @@ pub(crate) fn scan(
             .as_u64()
             .is_some_and(|stamp| window.contains(&stamp))
     });
+    let mut cache_dirty = old_count != cache.len();
     let turns = recent_turns(&sessions, &emitted, &window)?;
     let mut pending = Vec::new();
     let mut uncached = Vec::new();
@@ -213,12 +225,22 @@ pub(crate) fn scan(
 
     let mut remaining = BUDGET_USD;
     let mut offset = 0;
+    let mut deferred = Deferrals::default();
     while offset < uncached.len() && remaining > 0.0 {
         let batch = batch(&uncached[offset..]);
         let texts: Vec<_> = batch.iter().map(|turn| turn.text.as_str()).collect();
         let reply = classify(cwd, &texts, remaining, persist)?;
         remaining -= reply.cost;
-        for (turn, summary) in batch.iter().zip(reply.summaries) {
+        offset += batch.len();
+        let Ok(items) = reply.items else {
+            deferred.response += batch.len();
+            continue;
+        };
+        for (turn, item) in batch.iter().zip(items) {
+            let Ok(summary) = item else {
+                deferred.response += 1;
+                continue;
+            };
             let summary = summary.map(|text| {
                 let lower = text.to_lowercase();
                 if safe_summary(&text)
@@ -241,13 +263,14 @@ pub(crate) fn scan(
                 turn.id.clone(),
                 json!({"timestamp": turn.timestamp, "summary": summary}),
             );
+            cache_dirty = true;
         }
-        offset += batch.len();
-        if persist {
+        if persist && cache_dirty {
             save_cache(&path, &version, &cache)?;
+            cache_dirty = false;
         }
     }
-    if persist && offset == 0 && old_count != cache.len() {
+    if persist && cache_dirty {
         save_cache(&path, &version, &cache)?;
     }
     if persist && !pending.is_empty() {
@@ -259,10 +282,8 @@ pub(crate) fn scan(
                 .map_err(|error| format!("cannot append self-mistake event: {error}"))?;
         }
     }
-    Ok(Scan {
-        pending,
-        deferred: uncached.len() - offset,
-    })
+    deferred.budget = uncached.len() - offset;
+    Ok(Scan { pending, deferred })
 }
 
 fn emitted_turns(state: &Path) -> Result<HashSet<String>, String> {

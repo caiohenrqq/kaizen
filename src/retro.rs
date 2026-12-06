@@ -537,10 +537,21 @@ fn plan(
             evidence.self_mistakes_today
         ));
     }
-    if evidence.deferred_turns > 0 {
+    if evidence.deferred_turns.budget > 0 {
         summary.local.push(format!(
             "- Self-mistake classifier deferred {} turns after reaching its budget.",
-            evidence.deferred_turns
+            evidence.deferred_turns.budget
+        ));
+    }
+    let invalid_replies = evidence.deferred_turns.response;
+    if invalid_replies > 0 {
+        let turns = if invalid_replies == 1 {
+            "turn"
+        } else {
+            "turns"
+        };
+        summary.local.push(format!(
+            "- Self-mistake classifier deferred {invalid_replies} {turns} due to invalid model replies."
         ));
     }
     let program = fs::read_to_string(cwd.join(PROGRAM))
