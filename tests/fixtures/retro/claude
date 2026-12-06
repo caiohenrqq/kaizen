@@ -20,18 +20,24 @@ case "$model" in
             [ "$(printf '%s' "$prompt" | wc -c)" -le 131072 ]
             printf '%s\n' "$replies" | jq -e 'all(.[]; utf8bytelength <= 4096)' >/dev/null
             printf '%s\n' "$replies" | jq -c '.' >> "$FIXTURE_ROOT/reply-batches"
+            printf '%s\n' "${13}" >> "$FIXTURE_ROOT/reply-budgets"
             if [ "$RETRO_CASE" = invalid-self-mistake ]; then
                 printf '%s\n' "$replies" | jq '
                   {is_error:false, subtype:"success", total_cost_usd:0.0123,
-                   structured_output:{items:map({self_mistake:true})}}'
+                   structured_output:{items:null}}'
             else
-                printf '%s\n' "$replies" | jq '
+                printf '%s\n' "$replies" | jq --arg mode "$RETRO_CASE" --argjson batch "$(wc -l < "$FIXTURE_ROOT/reply-batches")" '
                   {is_error:false, subtype:"success", total_cost_usd:0.0123,
                    structured_output:{items:map(
                      if startswith("I broke the parser")
                      then {self_mistake:true, summary:"An edit introduced a parser regression."}
                      else {self_mistake:false, summary:null}
-                     end)}}'
+                     end)}}
+                  | if $mode == "self-mistake-invalid-item" then
+                        .structured_output.items[0] = {self_mistake:true}
+                    elif $mode == "self-mistake-short-batch" and $batch == 1 then
+                        .structured_output.items |= .[:-1]
+                    else . end'
             fi
             exit
         fi

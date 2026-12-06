@@ -74,9 +74,12 @@ pub(super) fn run(cwd: &Path, runs: usize, mut budget: f64, json: bool) -> Resul
             return Err("self-mistake eval budget exhausted".into());
         }
         let reply = self_mistakes::classify(cwd, &texts, budget, false)?;
+        let invalid = |message| format!("{message} (classifier cost ${:.4})", reply.cost);
+        let items = reply.items.map_err(invalid)?;
         budget -= reply.cost;
         let (mut tp, mut fp, mut missed, mut critical) = (0, 0, 0, 0);
-        for (label, summary) in labels.iter().zip(reply.summaries) {
+        for (label, item) in labels.iter().zip(items) {
+            let summary = item.map_err(invalid)?;
             match (label.self_mistake, summary.is_some()) {
                 (true, true) => tp += 1,
                 (true, false) => missed += 1,

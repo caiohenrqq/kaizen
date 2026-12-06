@@ -2587,6 +2587,97 @@ fn daily_and_weekly_share_self_mistake_verdicts_and_mining_citations() {
 }
 
 #[test]
+fn self_mistake_count_mismatch_defers_the_batch_and_charges_its_cost() {
+    let f = Fixture::new();
+    let project = f.root.join("home/.claude/projects/example");
+    fs::create_dir_all(&project).unwrap();
+    for signal in ["session_start", "session_end"] {
+        f.log(&json!({"timestamp":unix_time_ms(), "signal":signal,
+                     "harness":"claude", "session_id":"many-replies"}));
+    }
+    let stamp = format!("{}T00:00:00.001Z", days_ago(0));
+    let reply = "Ordinary reply. ".repeat(256);
+    let records: Vec<_> = (0..40)
+        .flat_map(|id| {
+            [
+                json!({"type":"user", "uuid":format!("user-{id}"), "timestamp":stamp,
+                       "message":{"content":"Review the parser."}}),
+                json!({"type":"assistant", "uuid":format!("reply-{id}"), "timestamp":stamp,
+                       "message":{"id":format!("reply-{id}"), "stop_reason":"end_turn",
+                                  "content":[{"type":"text", "text":reply}]}}),
+            ]
+        })
+        .collect();
+    fs::write(project.join("many-replies.jsonl"), json_lines(&records)).unwrap();
+
+    success(f.daily("self-mistake-short-batch", "2026-12-07"));
+
+    let batches = fs::read_to_string(f.root.join("reply-batches")).unwrap();
+    let sizes: Vec<_> = batches
+        .lines()
+        .map(|line| serde_json::from_str::<Vec<String>>(line).unwrap().len())
+        .collect();
+    assert_eq!(sizes.len(), 2);
+    assert_eq!(sizes.iter().sum::<usize>(), 40);
+    let budgets = fs::read_to_string(f.root.join("reply-budgets")).unwrap();
+    assert_eq!(budgets, "1\n0.9877\n");
+    let summary = fs::read_to_string(f.state.join("retro-daily-2026-12-07.md")).unwrap();
+    assert!(summary.contains(&format!(
+        "Self-mistake classifier deferred {} turns due to invalid model replies.",
+        sizes[0]
+    )));
+    assert!(!summary.contains("after reaching its budget"));
+    assert_eq!(cached_self_mistakes(&f), sizes[1]);
+}
+
+#[test]
+fn invalid_self_mistake_item_defers_only_its_turn() {
+    let f = Fixture::new();
+    record_self_mistake_transcripts(&f);
+
+    success(f.daily("self-mistake-invalid-item", "2026-12-07"));
+
+    let summary = fs::read_to_string(f.state.join("retro-daily-2026-12-07.md")).unwrap();
+    assert!(
+        summary.contains("Self-mistake classifier deferred 1 turn due to invalid model replies.")
+    );
+    assert!(!summary.contains("after reaching its budget"));
+    assert_eq!(cached_self_mistakes(&f), 2);
+}
+
+#[test]
+fn self_mistake_eval_rejects_count_mismatches_and_invalid_items() {
+    for (case, error) in [
+        (
+            "self-mistake-short-batch",
+            "wrong number of self-mistake verdicts",
+        ),
+        (
+            "self-mistake-invalid-item",
+            "invalid self-mistake classifier response",
+        ),
+    ] {
+        let f = Fixture::new();
+        let output = f
+            .cmd(env!("CARGO_BIN_EXE_kaizen"))
+            .current_dir(&f.repo)
+            .env("RETRO_CASE", case)
+            .args(["eval", "--self-mistakes", "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(output.stdout.clone()).unwrap(), "");
+        failure(output, error);
+        assert!(!f.state.join("evals.jsonl").exists());
+    }
+}
+
+fn cached_self_mistakes(f: &Fixture) -> usize {
+    let text = fs::read_to_string(f.state.join("self-mistake-verdicts.json")).unwrap();
+    let cache: serde_json::Value = serde_json::from_str(&text).unwrap();
+    cache["turns"].as_object().unwrap().len()
+}
+
+#[test]
 fn malformed_self_mistake_reply_leaves_the_batch_unrecorded() {
     let f = Fixture::new();
     record_self_mistake_transcripts(&f);
