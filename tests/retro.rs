@@ -518,6 +518,42 @@ fn dry_run_prints_the_validated_diff_and_summary() {
 }
 
 #[test]
+fn daily_writes_preview_when_a_noise_item_carries_a_project() {
+    let f = Fixture::new();
+    f.log_event(0, 1, "compaction", "project-marker");
+    f.log_event(0, 2, "failure_loop", "sample");
+
+    success(f.daily("librarian-noise-project", "2026-12-03"));
+
+    let summary = fs::read_to_string(f.state.join("retro-daily-2026-12-03.md")).unwrap();
+    assert!(summary.contains("Librarian: 1 invalid item dropped, 0 events omitted."));
+    assert!(summary.contains("Classified 1 events (1 new_lesson)."));
+    assert!(summary.contains("- new_lesson. Use the shared helper."));
+    assert!(!f.root.join("notification").exists());
+    f.assert_no_publish();
+}
+
+#[test]
+fn librarian_reports_unknown_duplicate_malformed_and_omitted_events() {
+    let f = Fixture::new();
+    for offset in 1..=3 {
+        f.log_event(0, offset, "failure_loop", "sample");
+    }
+    success(f.retro("librarian-bad-items", &["--dry-run"]));
+    let summary = f.summary().1;
+    for line in [
+        "Librarian: 3 invalid items dropped, 1 event omitted.",
+        "librarian returned an unknown evidence hash",
+        "librarian classified an event twice",
+        "librarian returned an invalid classification item",
+        "Classified 1 events (1 new_lesson).",
+    ] {
+        assert!(summary.contains(line), "{summary}");
+    }
+    f.assert_no_publish();
+}
+
+#[test]
 fn daily_previews_without_touching_weekly_state_or_running_evals() {
     let f = eval_fixture(&[
         ("tagged", "CODE-003", "worse"),
