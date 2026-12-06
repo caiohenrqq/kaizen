@@ -85,7 +85,14 @@ case "$2" in
         fi
         base=$(cat "$FIXTURE_ROOT/base")
         head=$(cat "$FIXTURE_ROOT/head")
-        git -C "$FIXTURE_ROOT/remote.git" update-ref "refs/heads/$base" "refs/heads/$head"
+        if [ -f "$FIXTURE_ROOT/checkout-hotfix" ]; then
+            git worktree add --quiet "$FIXTURE_ROOT/hotfix" "$head"
+        fi
+        if [ ! -f "$FIXTURE_ROOT/missing-patch" ]; then
+            cd "$FIXTURE_ROOT/remote.git"
+            rebased=$(git commit-tree "$head^{tree}" -p "$base" -m "Rebased hotfix")
+            git update-ref "refs/heads/$base" "$rebased"
+        fi
         echo MERGED
         ;;
     *) exit 99 ;;
@@ -245,12 +252,52 @@ fn opens_an_auto_rebase_pr_and_updates_default_after_merge() {
         fixture.git(&fixture.repo, &["branch", "--show-current"]),
         "trunk\n"
     );
+    assert_ne!(
+        fixture.git(&fixture.remote, &["rev-parse", &branch]),
+        fixture.git(&fixture.remote, &["rev-parse", "trunk"])
+    );
+    assert_eq!(
+        fixture.git(&fixture.repo, &["branch", "--list", &branch]),
+        ""
+    );
     assert_eq!(fixture.git(&fixture.repo, &["status", "--porcelain"]), "");
     assert_eq!(fixture.git(&fixture.remote, &["tag"]), "");
     assert!(
         fs::read_to_string(fixture.repo.join("retro/operations.tsv"))
             .unwrap()
             .contains("\tchange\tCODE-001\tCODE-001\topen\thotfix\t\t\n")
+    );
+}
+
+#[test]
+fn keeps_a_hotfix_branch_with_an_unmerged_patch() {
+    let fixture = Fixture::new();
+    fixture.write(&INITIAL.replace("original helper", "shared helper"));
+    fs::write(fixture.root.join("missing-patch"), "").unwrap();
+
+    let output = success(fixture.hotfix("CODE-001"));
+    let branch = fixture.published_branch();
+    assert!(output.contains(&format!(
+        "Kept {branch}: some changes are missing from trunk."
+    )));
+    assert_eq!(
+        fixture.git(&fixture.repo, &["rev-parse", &branch]),
+        fixture.git(&fixture.remote, &["rev-parse", &branch])
+    );
+}
+
+#[test]
+fn keeps_a_merged_hotfix_branch_checked_out_in_another_worktree() {
+    let fixture = Fixture::new();
+    fixture.write(&INITIAL.replace("original helper", "shared helper"));
+    fs::write(fixture.root.join("checkout-hotfix"), "").unwrap();
+
+    let output = success(fixture.hotfix("CODE-001"));
+    let branch = fixture.published_branch();
+    assert!(output.contains(&format!("Kept {branch}: checked out in another worktree.")));
+    assert_eq!(
+        fixture.git(&fixture.root.join("hotfix"), &["branch", "--show-current"]),
+        format!("{branch}\n")
     );
 }
 
@@ -323,6 +370,11 @@ fn updates_a_linked_worktree_without_moving_default_in_another_checkout() {
     );
     assert_eq!(fixture.git(&default, &["rev-parse", "HEAD"]), before);
     assert_eq!(fixture.git(&default, &["status", "--porcelain"]), "");
+    let branch = fixture.published_branch();
+    assert_eq!(
+        fixture.git(&fixture.repo, &["branch", "--list", &branch]),
+        ""
+    );
 }
 
 #[test]

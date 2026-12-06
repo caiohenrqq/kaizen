@@ -114,6 +114,22 @@ fn submit(id: &str, evidence: &str) -> Result<(), String> {
     update_checkout(default, base, &head, &original)
         .map_err(|error| format!("Hotfix PR {pr} merged, but checkout update failed: {error}"))?;
     println!("Updated {default} after the hotfix merged.");
+    if let Err(reason) = delete_merged_branch(default, &branch) {
+        println!("Kept {branch}: {reason}");
+    }
+    Ok(())
+}
+
+fn delete_merged_branch(default: &str, branch: &str) -> Result<(), String> {
+    if branch_in_use(branch)? {
+        return Err("checked out in another worktree.".into());
+    }
+    // HEAD follows the updated default tip even when the local default is checked out elsewhere.
+    let cherry = git::run(&["cherry", "HEAD", &format!("refs/heads/{branch}")])?;
+    if cherry.lines().any(|line| !line.starts_with("- ")) {
+        return Err(format!("some changes are missing from {default}."));
+    }
+    git::run(&["branch", "-D", "--", branch])?;
     Ok(())
 }
 
@@ -121,15 +137,7 @@ fn update_checkout(default: &str, base: &str, head: &str, original: &str) -> Res
     ensure_edit_unchanged(head, original)?;
     let default_ref = format!("refs/heads/{default}");
     let current_ref = git::run(&["rev-parse", "--symbolic-full-name", "HEAD"])?;
-    let default_worktree = git::run(&[
-        "branch",
-        "--list",
-        "--format=%(worktreepath)",
-        "--",
-        default,
-    ])?;
-    let default_in_use =
-        current_ref.trim_end() != default_ref && !default_worktree.trim_end().is_empty();
+    let default_in_use = current_ref.trim_end() != default_ref && branch_in_use(default)?;
     git::run(&["restore", "--worktree", "--", RULES])?;
     if default_in_use {
         // Advancing the shared branch would leave the other worktree's index behind.
@@ -139,6 +147,11 @@ fn update_checkout(default: &str, base: &str, head: &str, original: &str) -> Res
         git::run(&["switch", "--no-overwrite-ignore", "--", default])?;
     }
     fast_forward(&mut Command::new("git"), default)
+}
+
+fn branch_in_use(branch: &str) -> Result<bool, String> {
+    let worktree = git::run(&["branch", "--list", "--format=%(worktreepath)", "--", branch])?;
+    Ok(!worktree.trim_end().is_empty())
 }
 
 fn ensure_edit_unchanged(head: &str, original: &str) -> Result<(), String> {
