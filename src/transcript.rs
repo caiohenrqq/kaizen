@@ -1,7 +1,9 @@
 mod prompt;
+mod reply;
 mod skeleton;
 
 pub(crate) use prompt::{PromptDedup, claude_owner, prompts};
+pub(crate) use reply::{replies, reply_id};
 pub(crate) use skeleton::{Skeleton, text_blocks};
 
 use crate::{date, local};

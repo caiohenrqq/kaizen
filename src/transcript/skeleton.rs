@@ -18,6 +18,7 @@ pub(crate) struct Skeleton {
     head_bytes: usize,
     tail_bytes: usize,
     next: usize,
+    turns: Vec<(String, usize)>,
 }
 
 struct Line {
@@ -46,6 +47,28 @@ impl Skeleton {
             Harness::Codex => entries(path, &mut |entry| reader.codex(entry, seen))?,
         }
         Ok(reader.skeleton)
+    }
+
+    pub(crate) fn turn_contains(
+        &self,
+        harness: Harness,
+        session: &str,
+        turn: &str,
+        [first, last]: [usize; 2],
+    ) -> bool {
+        self.turns.iter().enumerate().any(|(index, (id, start))| {
+            *start <= first
+                && self.turns.get(index + 1).is_none_or(|(_, end)| last < *end)
+                && super::reply_id(harness, session, id) == turn
+        })
+    }
+
+    fn start_turn(&mut self, id: Option<&str>) {
+        if let Some(id) = id
+            && self.turns.last().is_none_or(|(last, _)| last != id)
+        {
+            self.turns.push((id.into(), self.next + 1));
+        }
     }
 
     fn lines(&self) -> impl Iterator<Item = &Line> {
@@ -200,6 +223,10 @@ impl Extractor {
                 }
             }
             Some("user") => {
+                let owner = (!subagent).then(|| prompt::claude_owner(entry)).flatten();
+                if owner.is_some() {
+                    self.skeleton.start_turn(uuid);
+                }
                 for block in blocks
                     .filter(|block| block["type"] == "tool_result" && block["is_error"] == true)
                 {
@@ -207,8 +234,7 @@ impl Extractor {
                         self.error(&block["content"]);
                     }
                 }
-                if !subagent
-                    && let Some(raw) = prompt::claude_owner(entry)
+                if let Some(raw) = owner
                     && self.first("owner", uuid, entry)
                     && let Some(text) = seen.take(Harness::Claude, entry, &raw)
                 {
@@ -237,6 +263,9 @@ impl Extractor {
         let payload = &entry["payload"];
         let call_id = payload["call_id"].as_str();
         match (entry["type"].as_str(), payload["type"].as_str()) {
+            (Some("event_msg"), Some("task_started" | "turn_started")) => {
+                self.skeleton.start_turn(payload["turn_id"].as_str());
+            }
             (Some("event_msg"), Some("user_message" | "item_completed")) => {
                 if let Some(raw) = prompt::codex_owner(entry)
                     && self.first("owner", None, entry)

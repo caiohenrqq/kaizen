@@ -3,7 +3,7 @@ mod github;
 use crate::{
     corrections, date,
     eval::{EvalRow, benchmark_history, qualified_corrections},
-    ledger, local,
+    ledger, local, self_mistakes,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,6 +17,7 @@ struct Counts {
     corrections: u32,
     classifier_corrections: u32,
     failure_loops: u32,
+    self_mistakes: u32,
     compactions: u32,
     tokens: Option<local::Tokens>,
 }
@@ -27,6 +28,7 @@ enum Signal {
     Correction,
     ClassifierCorrection,
     FailureLoop,
+    SelfMistake,
     Compaction,
     Usage(local::Tokens),
 }
@@ -38,6 +40,7 @@ impl Counts {
             Signal::Correction => self.corrections += 1,
             Signal::ClassifierCorrection => self.classifier_corrections += 1,
             Signal::FailureLoop => self.failure_loops += 1,
+            Signal::SelfMistake => self.self_mistakes += 1,
             Signal::Compaction => self.compactions += 1,
             Signal::Usage(tokens) => self.tokens.get_or_insert_default().add(tokens),
         }
@@ -49,6 +52,7 @@ impl Counts {
             "sessions": self.sessions,
             "corrections": self.corrections,
             "failure_loops": self.failure_loops,
+            "self_mistakes": self.self_mistakes,
             "compactions": self.compactions,
             "per_10_sessions": {
                 "corrections": rate(self.corrections),
@@ -276,7 +280,7 @@ pub(crate) fn run(options: &Options) -> Result<(), String> {
         Path::new("."),
         &state,
         &repos,
-        &[],
+        std::iter::empty(),
         |_, _, _| Ok(()),
     )?;
     if options.json {
@@ -287,23 +291,29 @@ pub(crate) fn run(options: &Options) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn report(
+pub(crate) fn report<'a>(
     today: u64,
     weeks: usize,
     checkout: &Path,
     state: &Path,
     repos: &BTreeSet<(String, String)>,
-    pending: &[corrections::Correction],
+    pending: impl Iterator<Item = &'a Value>,
     mut observe: impl FnMut(&str, &Value, bool) -> Result<(), String>,
 ) -> Result<Value, String> {
     let mut report = Report::new(today, weeks)?;
     report.qualified_corrections = qualified_corrections(state)?;
-    let mut correction_ids = BTreeSet::new();
+    let mut classifier_ids = BTreeSet::new();
     let mut count = |line: &str, event: &Value| {
-        if corrections::is_classifier(event)
-            && let Some(id) = event["prompt_id"].as_str()
-            && !correction_ids.insert(id.to_owned())
-        {
+        let identity = if corrections::is_classifier(event) {
+            event["prompt_id"].as_str().map(|id| ("correction", id))
+        } else if event["signal"] == self_mistakes::SIGNAL {
+            event["turn_id"]
+                .as_str()
+                .map(|id| (self_mistakes::SIGNAL, id))
+        } else {
+            None
+        };
+        if identity.is_some_and(|(signal, id)| !classifier_ids.insert((signal, id.to_owned()))) {
             return Ok(());
         }
         if event["signal"] == SignalQuality::SIGNAL {
@@ -323,8 +333,8 @@ pub(crate) fn report(
             .map_err(|error| format!("invalid event JSON ({:?})", error.classify()))?;
         count(line, &event)
     })?;
-    for correction in pending.iter().filter(|correction| correction.new) {
-        count(&correction.event.to_string(), &correction.event)?;
+    for event in pending {
+        count(&event.to_string(), event)?;
     }
     report.has_ledger = local::read_lines(&checkout.join(ledger::PATH), false, |line| {
         count_rule(&mut report, line)
@@ -352,6 +362,7 @@ fn count_event(report: &mut Report, event: &Value) -> Result<(), String> {
         "correction" if corrections::is_classifier(event) => Signal::ClassifierCorrection,
         "correction" => Signal::Correction,
         "failure_loop" => Signal::FailureLoop,
+        self_mistakes::SIGNAL => Signal::SelfMistake,
         "compaction" => Signal::Compaction,
         "session_end" | "session_usage" => {
             let Ok(tokens) = local::Tokens::deserialize(&event["tokens"]) else {
@@ -513,10 +524,11 @@ fn print_table(report: &Value) {
         return;
     };
     println!(
-        "{:8} {:>8} {:>11} {:>11} {:>11} {:>11} {:>11} {:>11} {:>11} {:>6} {:>7} {:>7} {:>6} {:>7} {:>6}  Group",
+        "{:8} {:>8} {:>11} {:>13} {:>11} {:>11} {:>11} {:>11} {:>11} {:>11} {:>6} {:>7} {:>7} {:>6} {:>7} {:>6}  Group",
         "Week",
         "Sessions",
         "Corrections",
+        "Self-mistakes",
         "Loops",
         "Compactions",
         "Input",
@@ -594,6 +606,9 @@ fn print_local(week: &str, counts: &Value) {
         let count = display_count(&counts[signal]);
         let rate = display_rate(&counts["per_10_sessions"][signal]);
         print!(" {:>11}", format!("{count}/{rate}"));
+        if signal == "corrections" {
+            print!(" {:>13}", display_count(&counts["self_mistakes"]));
+        }
     }
     for field in ["input", "cached_input", "output"] {
         print!(" {:>11}", display_count(&counts["tokens"][field]));

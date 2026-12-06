@@ -132,7 +132,7 @@ impl TrialHistory {
         };
         let mut previous = None;
         history::read(state, |value| {
-            if super::corrections::is_score(&value) {
+            if super::corrections::is_score(&value) || super::self_mistakes::is_score(&value) {
                 previous = None;
                 return Ok(());
             }

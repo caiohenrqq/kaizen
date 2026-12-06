@@ -13,7 +13,9 @@ use crate::stats::SignalQuality;
 use crate::{check, check::RULES, date, git, install, ledger, local};
 use evidence::Evidence;
 pub(crate) use evidence::hash;
-pub(crate) use model::{enclosed_json, structured_claude};
+pub(crate) use model::{
+    enclosed_json, list_schema, one_line, structured_claude, structured_claude_budgeted,
+};
 use operations::{Operations, Status};
 pub(crate) use operations::{PATH as OPERATIONS, hotfix as record_hotfix, record};
 use publish::{Checkout, Issue, git_at};
@@ -528,6 +530,19 @@ fn plan(
         mode,
     )?;
     summary.trend(&evidence.trend);
+    if mode == Mode::Daily {
+        summary.local.push(format!(
+            "- Self-mistakes on {} UTC: {}.",
+            date::iso_date(today),
+            evidence.self_mistakes_today
+        ));
+    }
+    if evidence.deferred_turns > 0 {
+        summary.local.push(format!(
+            "- Self-mistake classifier deferred {} turns after reaching its budget.",
+            evidence.deferred_turns
+        ));
+    }
     let program = fs::read_to_string(cwd.join(PROGRAM))
         .map_err(|error| format!("cannot read retro program: {error}"))?;
     let (librarian, mining_program, editor) = program_sections(&program)?;

@@ -105,6 +105,7 @@ impl Fixture {
             .env("FIXTURE_GIT", git)
             .env("FIXTURE_EMAIL", ["fixture", "example.invalid"].join("@"))
             .env("HOME", self.root.join("home"))
+            .env("CODEX_HOME", self.root.join("home/.codex"))
             .env("XDG_STATE_HOME", self.root.join("state"))
             .env("XDG_CONFIG_HOME", self.root.join("config"))
             .env("GIT_CONFIG_GLOBAL", self.root.join("gitconfig"))
@@ -2356,4 +2357,213 @@ fn correction_sessions(f: &Fixture) -> PathBuf {
          "item":{"type":"UserMessage","id":"codex-turn","content":[{"type":"text","text":"Check the form."}]}}}))).unwrap();
     f.log(&json!({"timestamp":now, "signal":"correction", "source":"hook", "harness":"claude", "session_id":"original"}));
     codex_home
+}
+
+fn record_self_mistake_transcripts(f: &Fixture) {
+    let now = unix_time_ms();
+    let project = f.root.join("home/.claude/projects/example");
+    let codex = f
+        .root
+        .join("home/.codex/sessions")
+        .join(days_ago(0).replace('-', "/"));
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&codex).unwrap();
+    for (harness, session, flags) in [
+        ("claude", "example-claude", json!({})),
+        ("codex", "example-codex", json!({})),
+        ("claude", "example-delegated", json!({"delegated":true})),
+        ("claude", "example-retro", json!({"retro":true})),
+        ("claude", "example-eval", json!({"eval":true})),
+    ] {
+        for signal in ["session_start", "session_end"] {
+            let mut event =
+                json!({"signal":signal, "timestamp":now, "harness":harness, "session_id":session});
+            event
+                .as_object_mut()
+                .unwrap()
+                .extend(flags.as_object().unwrap().clone());
+            f.log(&event);
+        }
+    }
+
+    let prior = format!("{}T23:59:59.999Z", days_ago(1));
+    let midnight = format!("{}T00:00:00.001Z", days_ago(0));
+    let owner = |id: &str| {
+        json!({"type":"user","uuid":id,"timestamp":prior,
+        "message":{"content":"Review the parser."}})
+    };
+    let reply = |id: &str, stop: &str, text: &str| {
+        json!({"type":"assistant","uuid":id,"timestamp":midnight,
+        "message":{"id":id,"stop_reason":stop,"content":[{"type":"text","text":text}]}})
+    };
+    let mut sidechain = reply("sidechain", "end_turn", "Sidechain admission.");
+    sidechain["isSidechain"] = json!(true);
+    let final_reply = reply(
+        "final",
+        "end_turn",
+        "I broke the parser and caused the tests to fail\n> Quoted private example.\n~~~text\nFenced private example.\n~~~",
+    );
+    let claude_records = [
+        owner("owner"),
+        sidechain,
+        reply("interim", "tool_use", "Commentary admission."),
+        final_reply.clone(),
+        final_reply,
+        owner("negative"),
+        reply("failed", "end_turn", "Tests failed in the existing parser"),
+        owner("incomplete"),
+        reply("partial", "tool_use", "Incomplete Claude admission."),
+    ];
+    for session in [
+        "example-claude",
+        "example-delegated",
+        "example-retro",
+        "example-eval",
+    ] {
+        fs::write(
+            project.join(format!("{session}.jsonl")),
+            json_lines(&claude_records),
+        )
+        .unwrap();
+    }
+
+    write_self_mistake_rollout(&codex, &midnight);
+}
+
+fn write_self_mistake_rollout(codex: &Path, midnight: &str) {
+    let codex_event = |kind: &str, id: &str| {
+        json!({"timestamp":midnight,"type":"event_msg",
+        "payload":{"type":kind,"turn_id":id}})
+    };
+    let codex_reply = |phase: &str, text: &str| {
+        json!({"timestamp":midnight,"type":"response_item",
+        "payload":{"type":"message","role":"assistant","phase":phase,"content":[{"type":"output_text","text":text}]}})
+    };
+    let user = |id| {
+        let mut entry = codex_event("user_message", id);
+        entry["payload"]["message"] = json!("Check this parser.");
+        entry
+    };
+    let mut child = codex_event("task_started", "child");
+    child["payload"]["root_turn_id"] = json!("parent");
+    let completed = codex_event("task_complete", "codex-turn");
+    let records = [
+        codex_event("task_started", "codex-turn"),
+        user("codex-turn"),
+        codex_reply("commentary", "Progress admission."),
+        codex_reply(
+            "final_answer",
+            "I broke the parser and caused the tests to fail",
+        ),
+        completed.clone(),
+        completed,
+        child,
+        user("child"),
+        codex_reply("final_answer", "Subagent admission."),
+        codex_event("task_complete", "child"),
+        codex_event("task_started", "unfinished"),
+        user("unfinished"),
+        codex_reply("final_answer", "Incomplete Codex admission."),
+    ];
+    fs::write(
+        codex.join("rollout-test-example-codex.jsonl"),
+        json_lines(&records),
+    )
+    .unwrap();
+}
+
+fn json_lines(records: &[serde_json::Value]) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    for record in records {
+        writeln!(text, "{record}").unwrap();
+    }
+    text
+}
+
+#[test]
+fn daily_and_weekly_share_self_mistake_verdicts_and_mining_citations() {
+    let f = Fixture::new();
+    record_self_mistake_transcripts(&f);
+    success(f.daily("self-mistake", "2026-12-07"));
+    let summary = fs::read_to_string(f.state.join("retro-daily-2026-12-07.md")).unwrap();
+    assert!(summary.contains(&format!("Self-mistakes on {} UTC: 2.", days_ago(0))));
+    assert!(summary.contains("An edit introduced a parser regression. (2 sessions"));
+    assert!(!summary.contains("Changed the parser incorrectly."));
+    success(f.daily("self-mistake", "2026-12-07"));
+    success(f.retro("self-mistake", &[]));
+    let batches = fs::read_to_string(f.root.join("reply-batches")).unwrap();
+    assert_eq!(batches.lines().count(), 1);
+    let batch: Vec<String> = serde_json::from_str(batches.trim()).unwrap();
+    assert_eq!(batch.len(), 3);
+    assert_eq!(
+        batch
+            .iter()
+            .filter(|text| *text == "I broke the parser and caused the tests to fail")
+            .count(),
+        2
+    );
+    assert!(
+        batch
+            .iter()
+            .any(|text| text == "Tests failed in the existing parser")
+    );
+    let events = fs::read_to_string(f.state.join("events.jsonl")).unwrap();
+    let positives: Vec<serde_json::Value> = events
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|event: &serde_json::Value| event["signal"] == "self_mistake")
+        .collect();
+    assert_eq!(positives.len(), 2);
+    assert_ne!(positives[0]["turn_id"], positives[1]["turn_id"]);
+    assert!(
+        positives
+            .iter()
+            .all(|event| event["timestamp"].as_u64().unwrap() % 86_400_000 == 1)
+    );
+    assert!(!events.contains("I broke the parser"));
+
+    let stats = |args: &[&str]| {
+        success(
+            f.cmd(env!("CARGO_BIN_EXE_kaizen"))
+                .current_dir(&f.repo)
+                .args(["stats", "--weeks", "1"])
+                .args(args)
+                .output()
+                .unwrap(),
+        )
+    };
+    let json: serde_json::Value = serde_json::from_str(&stats(&["--json"])).unwrap();
+    let week = &json["weeks"][0];
+    assert_eq!(week["local"]["self_mistakes"], 2);
+    assert_eq!(week["local"]["corrections"], 0);
+    assert_eq!(week["friction_per_10_sessions"], 0.0);
+    assert!(stats(&[]).contains("Self-mistakes"));
+    let ledger = f.remote(&["show", "main:retro/ledger.tsv"]);
+    assert_eq!(
+        ledger
+            .matches("An edit introduced a parser regression.")
+            .count(),
+        1
+    );
+    assert!(!ledger.contains("Changed the parser incorrectly."));
+    assert!(!ledger.contains("I broke the parser"));
+}
+
+#[test]
+fn malformed_self_mistake_reply_leaves_the_batch_unrecorded() {
+    let f = Fixture::new();
+    record_self_mistake_transcripts(&f);
+    let output = f.daily("invalid-self-mistake", "2026-12-07");
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("invalid self-mistake classifier response")
+    );
+    assert!(!f.state.join("self-mistake-verdicts.json").exists());
+    assert!(
+        !fs::read_to_string(f.state.join("events.jsonl"))
+            .unwrap()
+            .contains("self_mistake")
+    );
 }

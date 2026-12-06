@@ -24,6 +24,10 @@ The weekly retro sends one batch of distinct text prompts from tracked owner ses
 
 Run `kaizen eval --corrections --runs 2` from the checkout to score the classifier. The command reads `$XDG_STATE_HOME/kaizen/labels/corrections.jsonl`, whose rows have `text` and boolean `correction` fields. It prints precision, recall, and estimated model cost per run and appends aggregate scores to the local `evals.jsonl`. Each of the two latest scores must reach 0.8 precision and 0.8 recall before classifier events contribute to friction or trial verdicts.
 
+Daily and weekly retro classify completed final replies from tracked Claude and Codex owner sessions over the last seven UTC days. Kaizen removes quotes and fenced text, scrubs credentials, and caps each reply at 4 KiB before sending batches to Sonnet. Classifier calls share a $1 limit per scan. Daily and weekly publishing cache both verdicts by turn and classifier version and record each positive once in the local event log. The daily report counts admissions by UTC reply date. Stats report a separate self-mistake count. Mining uses redacted one-line summaries and opaque turn citations.
+
+Run `kaizen eval --self-mistakes --runs 2 --budget-usd 1` to score the built-in synthetic fixture. Each of the two latest scores for the classifier version must reach 90% precision, 80% recall, and zero false positives on the critical bug and test cases before admissions enter trial measurement.
+
 The weekly summary reports signal quality counts. A weekly run that gathers new evidence appends a `signal_quality` event with the ISO week and counts to `$XDG_STATE_HOME/kaizen/events.jsonl`. Dry runs and daily previews show the counts in their terminal output only.
 
 ## Trial verdicts

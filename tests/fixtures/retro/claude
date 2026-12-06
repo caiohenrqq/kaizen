@@ -14,6 +14,27 @@ printf '%s\n' "$model" >> "$FIXTURE_ROOT/models"
 prompt=$(cat)
 case "$model" in
     sonnet)
+        replies=$(printf '%s\n' "$prompt" | sed -n '/^<reply-data>$/,/^<\/reply-data>$/p' | sed '1d;$d')
+        if [ -n "$replies" ]; then
+            [ "${12}" = --max-budget-usd ]
+            [ "$(printf '%s' "$prompt" | wc -c)" -le 131072 ]
+            printf '%s\n' "$replies" | jq -e 'all(.[]; utf8bytelength <= 4096)' >/dev/null
+            printf '%s\n' "$replies" | jq -c '.' >> "$FIXTURE_ROOT/reply-batches"
+            if [ "$RETRO_CASE" = invalid-self-mistake ]; then
+                printf '%s\n' "$replies" | jq '
+                  {is_error:false, subtype:"success", total_cost_usd:0.0123,
+                   structured_output:{items:map({self_mistake:true})}}'
+            else
+                printf '%s\n' "$replies" | jq '
+                  {is_error:false, subtype:"success", total_cost_usd:0.0123,
+                   structured_output:{items:map(
+                     if startswith("I broke the parser")
+                     then {self_mistake:true, summary:"An edit introduced a parser regression."}
+                     else {self_mistake:false, summary:null}
+                     end)}}'
+            fi
+            exit
+        fi
         prompts=$(printf '%s\n' "$prompt" | sed -n '/^<prompt-data>$/,/^<\/prompt-data>$/p' | sed '1d;$d')
         if [ -n "$prompts" ]; then
             printf '%s\n' "$prompts" | jq -e 'length' >> "$FIXTURE_ROOT/classifier-batches"
@@ -50,6 +71,10 @@ case "$model" in
                     {items: map(
                         if $mode == "correction-classifier" then
                             []
+                        elif $mode == "self-mistake" then
+                            if .session == "claude-example-claude" then
+                                [{session, kind: "mistake", lines: [1, 1], summary: "Changed the parser incorrectly."}]
+                            else [] end
                         elif $mode == "signal-quality" then
                             if (.session | endswith("memory")) then
                                 [{session, kind: "mistake", lines: [1, 1], summary: "Apply the stored helper rule.", memory_miss: true}]

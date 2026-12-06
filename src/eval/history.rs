@@ -253,7 +253,7 @@ pub(crate) struct Benchmarks {
 pub(crate) fn benchmark_history(state: &Path, through: u64) -> Result<Benchmarks, String> {
     let mut result = Benchmarks::default();
     read(state, |value| {
-        if super::corrections::is_score(&value) {
+        if super::corrections::is_score(&value) || super::self_mistakes::is_score(&value) {
             return Ok(());
         }
         let row: EvalRow = serde_json::from_value(value)

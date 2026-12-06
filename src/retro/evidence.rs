@@ -1,6 +1,6 @@
 use super::{Mode, command, model, trial};
 use crate::{
-    corrections, date, git, hook, ledger, local, scrub,
+    corrections, date, git, hook, ledger, local, scrub, self_mistakes,
     stats::{self, SignalQuality},
 };
 use serde_json::Value;
@@ -24,6 +24,13 @@ pub(super) struct Session {
     pub repo_commit: Option<String>,
 }
 
+pub(super) struct Admission {
+    pub turn: String,
+    pub session: String,
+    pub timestamp: u64,
+    pub summary: String,
+}
+
 pub(super) struct Evidence {
     pub timestamps: BTreeMap<String, u64>,
     pub repos: BTreeSet<(String, String)>,
@@ -32,6 +39,9 @@ pub(super) struct Evidence {
     pub production: trial::Production,
     pub transcripts: BTreeMap<String, Session>,
     pub correction_sessions: BTreeSet<String>,
+    pub admissions: Vec<Admission>,
+    pub self_mistakes_today: usize,
+    pub deferred_turns: usize,
     pub week_start: u64,
     private: BTreeSet<String>,
     configured_repos: BTreeSet<String>,
@@ -57,9 +67,15 @@ impl Evidence {
         if mode == Mode::Publish {
             corrections::append(state, &corrections)?;
         }
+        let qualified_self_mistakes = crate::eval::qualified_self_mistakes(state)?;
+        let version = self_mistakes::version();
         let repos = stats::repos()?;
         let mut evidence = Self::new(cwd, &repos)?;
+        let scan = self_mistakes::scan(cwd, state, today, mode != Mode::DryRun, |summary| {
+            evidence.public_text(summary, 120)
+        })?;
         evidence.week_start = date::monday(today);
+        evidence.deferred_turns = scan.deferred;
         let snippets: BTreeMap<_, _> = corrections
             .iter()
             .filter_map(|correction| {
@@ -76,8 +92,21 @@ impl Evidence {
             cwd,
             state,
             &repos,
-            &corrections,
+            corrections
+                .iter()
+                .filter(|correction| correction.new)
+                .map(|correction| &correction.event)
+                .chain(scan.pending.iter()),
             |line, event, qualified| {
+                if event["signal"] == self_mistakes::SIGNAL {
+                    return evidence.admit(
+                        cwd,
+                        &window,
+                        earliest,
+                        event,
+                        qualified_self_mistakes && event["classifier_version"] == version,
+                    );
+                }
                 let snippet = event["prompt_id"]
                     .as_str()
                     .and_then(|id| snippets.get(id).copied());
@@ -116,6 +145,9 @@ impl Evidence {
             production: trial::Production::default(),
             transcripts: BTreeMap::new(),
             correction_sessions: BTreeSet::new(),
+            admissions: Vec::new(),
+            self_mistakes_today: 0,
+            deferred_turns: 0,
             week_start: 0,
             private: BTreeSet::new(),
             configured_repos: repos.iter().map(|(_, name)| name.clone()).collect(),
@@ -166,6 +198,66 @@ impl Evidence {
         if let Some(id) = event["session_id"].as_str().filter(|id| id.len() >= 8) {
             self.private.insert(id.to_lowercase());
         }
+    }
+
+    fn admit(
+        &mut self,
+        cwd: &Path,
+        window: &std::ops::RangeInclusive<u64>,
+        earliest: u64,
+        event: &Value,
+        qualified: bool,
+    ) -> Result<(), String> {
+        self.protect_event(event);
+        let timestamp = event["timestamp"]
+            .as_u64()
+            .ok_or("invalid self-mistake timestamp")?;
+        let day = date::day_from_millis(timestamp);
+        let turn = event["turn_id"]
+            .as_str()
+            .ok_or("missing self-mistake turn ID")?;
+        let summary = event["summary"]
+            .as_str()
+            .ok_or("missing self-mistake summary")?;
+        let (Some(harness), Some(session)) =
+            (event["harness"].as_str(), event["session_id"].as_str())
+        else {
+            return Err("missing self-mistake session".into());
+        };
+        if day == *window.end() {
+            self.self_mistakes_today += 1;
+        }
+        if summary == self_mistakes::GENERIC || !self.public_text(summary, 120) {
+            return Ok(());
+        }
+        if window.contains(&day) {
+            self.admissions.push(Admission {
+                turn: turn.into(),
+                session: format!("{harness}-{session}"),
+                timestamp,
+                summary: summary.into(),
+            });
+        }
+        if qualified
+            && timestamp >= earliest
+            && let Some(session) = trial::session_key(event)
+        {
+            let hash = hash(cwd, &format!("{}\n{turn}", self_mistakes::SIGNAL))?;
+            self.production.events.insert(
+                hash,
+                trial::Friction {
+                    session,
+                    timestamp,
+                    event: Event {
+                        day,
+                        signal: self_mistakes::SIGNAL.into(),
+                        project: event["repo"].as_str().map(str::to_owned),
+                        snippet: Some(summary.into()),
+                    },
+                },
+            );
+        }
+        Ok(())
     }
 
     fn observe(

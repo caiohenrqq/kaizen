@@ -163,7 +163,7 @@ struct Proposals {
     operations: Vec<Proposal>,
 }
 
-fn list_schema(key: &str, required: &[&str], properties: &Value) -> Value {
+pub(crate) fn list_schema(key: &str, required: &[&str], properties: &Value) -> Value {
     json!({
         "type": "object", "additionalProperties": false, "required": [key],
         "properties": {(key): {
@@ -325,6 +325,17 @@ pub(crate) fn structured_claude(
     prompt: &str,
     record_usage: bool,
 ) -> Result<StructuredReply, String> {
+    structured_claude_budgeted(cwd, model, schema, prompt, record_usage, None)
+}
+
+pub(crate) fn structured_claude_budgeted(
+    cwd: &Path,
+    model: &str,
+    schema: &Value,
+    prompt: &str,
+    record_usage: bool,
+    budget: Option<f64>,
+) -> Result<StructuredReply, String> {
     let label = format!("Claude {model}");
     let schema = schema.to_string();
     let args = [
@@ -340,7 +351,12 @@ pub(crate) fn structured_claude(
         "--json-schema",
         &schema,
     ];
-    let output = git::input(command("claude", cwd).args(args), &label, prompt.as_bytes())?;
+    let mut agent = command("claude", cwd);
+    agent.args(args);
+    if let Some(budget) = budget {
+        agent.args(["--max-budget-usd", &budget.to_string()]);
+    }
+    let output = git::input(&mut agent, &label, prompt.as_bytes())?;
     let envelope = serde_json::from_slice::<Value>(&output.stdout);
     if record_usage && let Ok(envelope) = &envelope {
         let _ = hook::record_retro_usage(cwd, envelope);
@@ -368,7 +384,7 @@ pub(crate) fn structured_claude(
     })
 }
 
-pub(super) fn one_line(text: &str, limit: usize) -> bool {
+pub(crate) fn one_line(text: &str, limit: usize) -> bool {
     !text.is_empty()
         && text.trim() == text
         && text.chars().count() <= limit

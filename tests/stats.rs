@@ -153,7 +153,7 @@ fn reports_weekly_schema_with_missing_sources_and_zero_sessions() {
         json!({
             "week": fixture.date(3, "+%G-W%V"),
             "local": {
-                "sessions": 0, "corrections": 0, "failure_loops": 0, "compactions": 0,
+                "sessions": 0, "corrections": 0, "failure_loops": 0, "self_mistakes": 0, "compactions": 0,
                 "per_10_sessions": {"corrections": null, "failure_loops": null, "compactions": null},
             },
             "by_harness": {}, "by_repository": {}, "github": null,
@@ -164,7 +164,7 @@ fn reports_weekly_schema_with_missing_sources_and_zero_sessions() {
     assert_eq!(
         weeks[1]["local"],
         json!({
-            "sessions": 2, "corrections": 1, "failure_loops": 1, "compactions": 1,
+            "sessions": 2, "corrections": 1, "failure_loops": 1, "self_mistakes": 0, "compactions": 1,
             "per_10_sessions": {"corrections": 5.0, "failure_loops": 5.0, "compactions": 5.0},
         })
     );

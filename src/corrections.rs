@@ -62,18 +62,34 @@ pub(crate) fn classify<'a>(
     })
 }
 
-struct SessionRecord {
-    harness: hook::Harness,
-    id: String,
-    repo: Option<String>,
+pub(crate) struct SessionRecord {
+    pub harness: hook::Harness,
+    pub id: String,
+    pub repo: Option<String>,
     earliest: u64,
     latest: u64,
+    ended: bool,
     delegated: bool,
 }
 
-fn sessions(
+impl SessionRecord {
+    pub fn may_overlap(&self, window: &Range<u64>) -> bool {
+        self.earliest < window.end && (!self.ended || self.latest >= window.start)
+    }
+
+    pub fn path(&self) -> Option<std::path::PathBuf> {
+        match self.harness {
+            hook::Harness::Claude => transcript::claude_transcript(&self.id),
+            hook::Harness::Codex => UNIX_EPOCH
+                .checked_add(Duration::from_millis(self.latest))
+                .and_then(|time| transcript::codex_rollout(&self.id, time)),
+        }
+    }
+}
+
+pub(crate) fn sessions(
     state: &Path,
-    window: &Range<u64>,
+    correction_window: Option<&Range<u64>>,
 ) -> Result<(Vec<SessionRecord>, HashSet<String>), String> {
     let mut sessions = BTreeMap::<_, SessionRecord>::new();
     let mut emitted = HashSet::new();
@@ -81,9 +97,9 @@ fn sessions(
         let event: Value = serde_json::from_str(line)
             .map_err(|error| format!("invalid event JSON ({:?})", error.classify()))?;
         if is_classifier(&event)
-            && event["timestamp"]
-                .as_u64()
-                .is_some_and(|stamp| window.contains(&stamp))
+            && event["timestamp"].as_u64().is_some_and(|stamp| {
+                correction_window.is_some_and(|window| window.contains(&stamp))
+            })
             && let Some(id) = event["prompt_id"].as_str()
         {
             emitted.insert(id.to_owned());
@@ -117,11 +133,13 @@ fn sessions(
                 repo: repo.map(str::to_owned),
                 earliest: stamp,
                 latest: stamp,
+                ended: false,
                 delegated: false,
             });
         session.earliest = session.earliest.min(stamp);
         if session.latest <= stamp {
             session.latest = stamp;
+            session.ended = event["signal"] == "session_end";
             if let Some(repo) = repo {
                 session.repo = Some(repo.into());
             }
@@ -146,20 +164,14 @@ pub(crate) struct Correction {
 pub(crate) fn weekly(cwd: &Path, state: &Path, today: u64) -> Result<Vec<Correction>, String> {
     let start = date::millis_at_day(date::monday(today));
     let window = start..date::millis_at_day(today + 1);
-    let (records, emitted) = sessions(state, &window)?;
+    let (records, emitted) = sessions(state, Some(&window))?;
     let mut prompts = Vec::new();
     let mut seen = transcript::PromptDedup::default();
     for session in &records {
         if session.earliest >= window.end {
             continue;
         }
-        let path = match session.harness {
-            hook::Harness::Claude => transcript::claude_transcript(&session.id),
-            hook::Harness::Codex => UNIX_EPOCH
-                .checked_add(Duration::from_millis(session.latest))
-                .and_then(|time| transcript::codex_rollout(&session.id, time)),
-        };
-        let Some(path) = path else { continue };
+        let Some(path) = session.path() else { continue };
         let result =
             transcript::prompts(&path, session.harness, &window, &mut seen, |stamp, text| {
                 prompts.push((session, stamp, text));
