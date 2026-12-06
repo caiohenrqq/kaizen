@@ -77,7 +77,13 @@ struct ItemReport<'a> {
     id: &'a str,
     role: &'static str,
     passed: usize,
-    failed_checks: Vec<String>,
+    failed_checks_by_run: Vec<Option<Vec<String>>>,
+}
+
+impl ItemReport<'_> {
+    fn failed_checks(&self) -> impl Iterator<Item = &String> {
+        self.failed_checks_by_run.iter().flatten().flatten()
+    }
 }
 
 pub(crate) fn command(mut args: impl Iterator<Item = OsString>) -> ExitCode {
@@ -390,11 +396,20 @@ impl<'a> Arm<'a> {
                     id: &item.id,
                     role: item.role.name(),
                     passed: 0,
-                    failed_checks: Vec::new(),
+                    failed_checks_by_run: Vec::new(),
                 })
                 .collect(),
             ..Self::default()
         }
+    }
+
+    fn finish_run(&mut self, error: Option<String>) {
+        if error.is_some() {
+            for item in &mut self.items {
+                item.failed_checks_by_run.push(None);
+            }
+        }
+        self.errors.push(error);
     }
 }
 
@@ -450,7 +465,7 @@ impl BuiltArm {
         let (events, error, network_calls) = match result {
             Ok(run) => run,
             Err(error) => {
-                report.errors.push(Some(error));
+                report.finish_run(Some(error));
                 return None;
             }
         };
@@ -470,7 +485,7 @@ impl BuiltArm {
         }
         report.network_calls.extend(network_calls);
         let error = error.or_else(|| self.grade(scenario, &events, report).err());
-        report.errors.push(error);
+        report.finish_run(error);
         events.cost
     }
 
@@ -496,11 +511,7 @@ impl BuiltArm {
         }
         for (item, checks) in report.items.iter_mut().zip(failed) {
             item.passed += usize::from(checks.is_empty());
-            for check in checks {
-                if !item.failed_checks.contains(&check) {
-                    item.failed_checks.push(check);
-                }
-            }
+            item.failed_checks_by_run.push(Some(checks));
         }
         Ok(())
     }
@@ -548,11 +559,18 @@ impl Arm<'_> {
         let valid = self.errors.len() - invalid;
         let items = self
             .items
-            .into_iter()
+            .iter()
             .map(|item| {
+                let mut failed_checks = Vec::new();
+                for check in item.failed_checks() {
+                    if !failed_checks.contains(&check) {
+                        failed_checks.push(check);
+                    }
+                }
                 json!({
                     "id": item.id, "role": item.role, "passed": item.passed, "valid": valid,
-                    "failed_checks": item.failed_checks,
+                    "failed_checks": failed_checks,
+                    "failed_checks_by_run": item.failed_checks_by_run,
                 })
             })
             .collect::<Vec<_>>();
@@ -606,8 +624,10 @@ impl Arm<'_> {
                 item.passed,
                 valid
             );
-            for check in &item.failed_checks {
-                println!("      {check}");
+            for (index, checks) in item.failed_checks_by_run.iter().enumerate() {
+                for check in checks.iter().flatten() {
+                    println!("      run {} failed {check}", index + 1);
+                }
             }
         }
     }

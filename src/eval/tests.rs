@@ -1,7 +1,9 @@
 use super::{
+    Arm, BuiltArm,
     checks::{Grade, validate_causes},
     credentials::Credential,
     fixture,
+    history::{History, Kind, Side, log},
     scenario::{Harness, Scenario},
     stream::Events,
 };
@@ -14,6 +16,66 @@ const EXPLORE: &str = include_str!("../../evals/explore-skill-trigger/scenario.t
 
 fn scratch() -> Scratch {
     Scratch::new(&env::temp_dir()).unwrap()
+}
+
+#[test]
+fn reports_distinct_failed_checks_in_run_order_and_history() {
+    let scenario = Scenario::parse(
+        r#"
+harness = "claude"
+task = "Create two files."
+rules = []
+max_budget_usd = 0.5
+max_tokens = 500
+timeout_secs = 10
+
+[[item]]
+id = "files"
+role = "planted"
+cause = [{ type = "path_missing", path = "first" }]
+pass = [
+    { type = "path_exists", path = "first" },
+    { type = "path_exists", path = "second" },
+]
+"#,
+    )
+    .unwrap();
+    let mut arm = Arm::new(&scenario);
+    for paths in [&["first"][..], &[], &["second"], &["first", "second"]] {
+        if paths.is_empty() {
+            arm.finish_run(Some("fixture harness failed".into()));
+            continue;
+        }
+        let scratch = scratch();
+        let fixture = scratch.0.clone();
+        for path in paths {
+            fs::write(fixture.join(path), "").unwrap();
+        }
+        let run = BuiltArm { scratch, fixture };
+        run.grade(&scenario, &Events::default(), &mut arm).unwrap();
+        arm.finish_run(None);
+    }
+    let first = r#"path_exists "first""#;
+    let second = r#"path_exists "second""#;
+    let state = scratch();
+    let history = History::new(&env::current_dir().unwrap(), &state.0, 0, Kind::Compare).unwrap();
+    let row = history.row("files", Side::Candidate, Some("main"), &arm);
+    history.append(&[row]).unwrap();
+    let contents = fs::read_to_string(log(&state.0)).unwrap();
+    let row: serde_json::Value = serde_json::from_str(&contents).unwrap();
+    let report = arm.json();
+    let item = &report["items"][0];
+    assert_eq!(item["passed"], 1);
+    assert_eq!(item["valid"], 3);
+    assert_eq!(item["failed_checks"], serde_json::json!([second, first]));
+    assert_eq!(
+        item["failed_checks_by_run"],
+        serde_json::json!([[second], null, [first], []])
+    );
+    assert_eq!(
+        row["failed_check_counts"],
+        serde_json::json!({ first: 1, second: 1 })
+    );
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use super::{Arm, Pair, Scenario, Source, arm_verdict, at, fixture, trial, valid_name};
+use super::{Arm, ItemReport, Pair, Scenario, Source, arm_verdict, at, fixture, trial, valid_name};
 use crate::{date, local};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -64,6 +64,10 @@ impl History {
         let runs = arm.errors.len();
         let valid = runs - arm.invalid();
         let tokens = arm.tokens.unwrap_or_default();
+        let mut failed_check_counts = BTreeMap::new();
+        for check in arm.items.iter().flat_map(ItemReport::failed_checks) {
+            *failed_check_counts.entry(check.clone()).or_default() += 1;
+        }
         EvalRow {
             kind: self.kind,
             trial: None,
@@ -80,6 +84,7 @@ impl History {
             valid,
             passed_items: arm.items.iter().map(|item| item.passed).sum(),
             total_items: valid * arm.items.len(),
+            failed_check_counts,
             input_tokens: tokens.input,
             cached_input_tokens: tokens.cached_input,
             output_tokens: tokens.output,
@@ -168,6 +173,8 @@ pub(crate) struct EvalRow {
     pub(super) valid: usize,
     pub passed_items: usize,
     pub total_items: usize,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    failed_check_counts: BTreeMap<String, usize>,
     pub input_tokens: u64,
     cached_input_tokens: u64,
     output_tokens: u64,
@@ -299,4 +306,21 @@ pub(super) fn single(values: &std::collections::BTreeSet<String>) -> Option<Stri
         .flatten()
         .filter(|value| !value.is_empty())
         .cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EvalRow;
+
+    #[test]
+    fn loads_old_rows_without_failed_check_counts() {
+        let row: EvalRow = serde_json::from_str(
+            r#"{"kind":"baseline","arm":"candidate","date":"2027-03-04","rules_commit":"commit",
+                "scenario":"example","runs":1,"valid":1,"passed_items":0,"total_items":1,
+                "input_tokens":0,"cached_input_tokens":0,"output_tokens":0,"cost_usd":0,"seconds":1}"#,
+        )
+        .unwrap();
+        assert!(row.failed_check_counts.is_empty());
+        assert_eq!(row.passed(), Some(false));
+    }
 }
