@@ -414,11 +414,9 @@ fn publishes_and_tags_the_exact_release_merge_without_rejudging() {
     assert!(full.contains("demo — changed upstream: 1 commits"));
     assert!(full.contains("src/example — changed upstream: 1 commits"));
     assert!(!full.contains("other — changed upstream:"));
-    assert!(
-        fs::read_to_string(f.root.join("notification"))
-            .unwrap()
-            .contains(&tag)
-    );
+    let notification = fs::read_to_string(f.root.join("notification")).unwrap();
+    assert!(notification.starts_with("kaizen retro\n"));
+    assert!(notification.contains(&tag));
     f.assert_clean();
 
     f.log_event(0, 4, "failure_loop", "sample");
@@ -620,8 +618,8 @@ fn daily_retains_the_seven_newest_dated_summaries_and_notifies_on_failure() {
     f.evidence();
     failure(f.daily("invalid-id", "2026-12-03"), "existing category");
     let notification = fs::read_to_string(f.root.join("notification")).unwrap();
-    assert_eq!(notification.lines().count(), 2);
-    assert!(notification.contains("Failed:"));
+    assert_eq!(notification.lines().count(), 3);
+    assert!(notification.starts_with("critical\nkaizen retro\nFailed:"));
     let summary = fs::read_to_string(f.state.join("retro-daily-2026-12-03.md")).unwrap();
     assert!(summary.contains("Failed:"));
     for day in 1..=8 {
@@ -990,6 +988,9 @@ fn stops_on_an_open_retro_or_an_held_lock() {
         .unwrap();
     lock.lock().unwrap();
     failure(f.retro("happy", &[]), "another retro is running");
+    let notification = fs::read_to_string(f.root.join("notification")).unwrap();
+    assert!(notification.starts_with("critical\nkaizen retro\nFailed:"));
+    assert!(notification.ends_with("critical\nkaizen retro\nanother retro is running\n"));
     f.assert_no_publish();
 }
 

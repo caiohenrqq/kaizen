@@ -46,7 +46,7 @@ pub(crate) fn run(mode: Mode) -> Result<(), String> {
     if mode == Mode::Daily
         && let Err(error) = &result
     {
-        notify(Path::new("."), &format!("Failed: {error}"), &[]);
+        notify(Path::new("."), &format!("Failed: {error}"), &[], true);
     }
     result
 }
@@ -77,7 +77,7 @@ fn run_with_summary(mode: Mode) -> Result<(), String> {
         Ok(lock) => lock,
         Err(error) => {
             if mode != Mode::Daily {
-                notify(&root, &error, &[]);
+                notify(&root, &error, &[], true);
             }
             return Err(error);
         }
@@ -122,6 +122,7 @@ fn run_with_summary(mode: Mode) -> Result<(), String> {
                 .err()
                 .map_or(short, |error| format!("Summary write failed: {error}")),
             &summary.core_due,
+            result.is_err() || saved.is_err(),
         );
     }
     drop(lock);
@@ -183,7 +184,7 @@ fn lock(state: &Path) -> Result<fs::File, String> {
     Ok(file)
 }
 
-fn notify(root: &Path, text: &str, core_due: &[String]) {
+fn notify(root: &Path, text: &str, core_due: &[String], failed: bool) {
     let mut short: String = text
         .lines()
         .next()
@@ -195,12 +196,12 @@ fn notify(root: &Path, text: &str, core_due: &[String]) {
         short.push_str("\nCore rules due for review: ");
         short.push_str(&core_due.join(", "));
     }
-    match command("notify-send", root)
-        .args(["--", "kaizen retro", &short])
-        .output()
-    {
+    let mut notification = command("notify-send", root);
+    if failed {
+        notification.args(["-u", "critical"]);
+    }
+    match notification.args(["--", "kaizen retro", &short]).output() {
         Ok(output) if output.status.success() => {}
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
         Ok(output) => eprintln!("notify-send failed ({})", output.status),
         Err(error) => eprintln!("notify-send: {error}"),
     }
