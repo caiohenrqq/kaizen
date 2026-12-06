@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "Usage: kaizen eval [<scenario>] [--base <ref>] [--runs <1-5>] [--json]\n       kaizen eval --baseline [--control none | --scheduled] [--runs <1-5>] [--json]\n       kaizen eval --corrections [--runs <1-5>] [--json]";
+const USAGE: &str = "Usage: kaizen eval [<scenario>] [--base <ref>] [--runs <1-5>] [--budget-usd <amount>] [--json]\n       kaizen eval --baseline [--control none | --scheduled] [--runs <1-5>] [--json]\n       kaizen eval --corrections [--runs <1-5>] [--json]";
 
 #[derive(Default)]
 struct Options {
@@ -43,6 +43,7 @@ struct Options {
     control: Option<Control>,
     corrections: bool,
     runs: Option<usize>,
+    budget_usd: Option<f64>,
 }
 
 enum Control {
@@ -55,6 +56,7 @@ struct Report<'a> {
     harness: &'static str,
     rules: &'a [String],
     base_ref: &'a str,
+    runs: usize,
     candidate: Arm<'a>,
     base: Arm<'a>,
 }
@@ -133,6 +135,15 @@ fn parse(args: impl Iterator<Item = OsString>) -> Option<Options> {
                         .filter(|runs| (1..=5).contains(runs))?,
                 );
             }
+            "--budget-usd" if options.budget_usd.is_none() => {
+                options.budget_usd = Some(
+                    args.next()?
+                        .ok()?
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|amount| amount.is_finite() && *amount >= 0.0)?,
+                );
+            }
             "--control" if options.control.is_none() && args.next()?.ok()? == "none" => {
                 options.control = Some(Control::NoKaizen);
             }
@@ -147,7 +158,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Option<Options> {
         }
     }
     if (options.baseline || options.corrections)
-        && (options.name.is_some() || options.base.is_some())
+        && (options.name.is_some() || options.base.is_some() || options.budget_usd.is_some())
         || options.baseline && options.corrections
         || options.control.is_some() && !options.baseline
     {
@@ -185,6 +196,9 @@ fn run(options: &Options) -> Result<Option<bool>, String> {
     for name in &names {
         data.push(load(&scenarios, name)?);
     }
+    if options.budget_usd.is_some() && data.iter().any(|s| s.harness != Harness::Claude) {
+        return Err("--budget-usd requires Claude scenarios, which report dollar costs".into());
+    }
     let temp = env::temp_dir();
     let scratch = Scratch::new(&temp).map_err(|error| at(&temp, &error))?;
     let candidate = scratch.0.join("candidate");
@@ -207,13 +221,17 @@ fn run(options: &Options) -> Result<Option<bool>, String> {
     let mut outcome = Some(true);
     let sources = [Source::snapshot(&candidate), Source::snapshot(&base)];
     let arm_sources = sources.each_ref().map(Some);
-    let mut budget = Budget(f64::INFINITY);
+    let mut budget = Budget(options.budget_usd.unwrap_or(f64::INFINITY));
+    let runs = options.runs.unwrap_or(1);
     for (first, (name, scenario)) in built.into_iter().zip(names.iter().zip(&data)) {
         let mut pair = Pair::new(scenario);
         first.run(&arm_sources, &checkout, &mut budget, &mut pair.0);
-        let execution = (1..options.runs.unwrap_or(1)).try_for_each(|_| {
-            let next = BuiltScenario::new(name, scenario, &scenarios.join(name), &scratch.0, 2)?;
-            next.run(&arm_sources, &checkout, &mut budget, &mut pair.0);
+        let execution = (1..runs).try_for_each(|_| {
+            if budget.permits(scenario) {
+                let next =
+                    BuiltScenario::new(name, scenario, &scenarios.join(name), &scratch.0, 2)?;
+                next.run(&arm_sources, &checkout, &mut budget, &mut pair.0);
+            }
             Ok::<(), String>(())
         });
         history.append_pair(name, Some(reference), scenario, &sources, &pair)?;
@@ -224,11 +242,15 @@ fn run(options: &Options) -> Result<Option<bool>, String> {
             harness: scenario.harness.name(),
             rules: &scenario.rules,
             base_ref: reference,
+            runs,
             candidate,
             base,
         };
         outcome = combine(outcome, report.candidate.passed(), true);
         outcome = combine(outcome, report.base.passed(), false);
+        if report.candidate.skipped(runs) + report.base.skipped(runs) > 0 {
+            outcome = outcome.map(|_| false);
+        }
         if options.json {
             reports.push(report.json());
         } else {
@@ -523,7 +545,7 @@ impl Report<'_> {
         json!({
             "scenario": self.scenario, "harness": self.harness,
             "rules": self.rules, "base_ref": self.base_ref,
-            "candidate": self.candidate.json(), "base": self.base.json(),
+            "candidate": self.candidate.json(self.runs), "base": self.base.json(self.runs),
         })
     }
 
@@ -538,8 +560,9 @@ impl Report<'_> {
                 self.rules.join(", ")
             }
         );
-        self.candidate.print("candidate");
-        self.base.print(&format!("base ({})", self.base_ref));
+        self.candidate.print("candidate", self.runs);
+        self.base
+            .print(&format!("base ({})", self.base_ref), self.runs);
     }
 }
 
@@ -554,8 +577,13 @@ impl Arm<'_> {
         (runs > invalid).then(|| invalid == 0 && self.items.iter().all(|item| item.passed == runs))
     }
 
-    fn json(self) -> Value {
-        let passed = self.passed();
+    fn skipped(&self, requested: usize) -> usize {
+        requested - self.errors.len()
+    }
+
+    fn json(self, requested: usize) -> Value {
+        let skipped = self.skipped(requested);
+        let passed = self.passed().map(|passed| passed && skipped == 0);
         let invalid = self.invalid();
         let valid = self.errors.len() - invalid;
         let items = self
@@ -580,18 +608,24 @@ impl Arm<'_> {
             errors.push(error.map_or(Value::Null, Value::String));
         }
         json!({
-            "passed": passed, "items": items, "tokens": self.tokens, "invalid_runs": invalid,
+            "passed": passed, "items": items, "tokens": self.tokens, "invalid_runs": invalid, "skipped_runs": skipped,
             "cost_usd": self.cost_usd, "network_calls": self.network_calls, "errors": Value::Array(errors),
         })
     }
 
-    fn print(&self, name: &str) {
+    fn print(&self, name: &str, requested: usize) {
         let invalid = self.invalid();
         let valid = self.errors.len() - invalid;
-        print!(
-            "  {name} {} ({invalid} invalid runs)",
-            arm_verdict(self.passed())
-        );
+        let skipped = self.skipped(requested);
+        let arm_status = if skipped == requested {
+            "skipped"
+        } else {
+            arm_verdict(self.passed().map(|passed| passed && skipped == 0))
+        };
+        print!("  {name} {arm_status} ({invalid} invalid runs)");
+        if skipped > 0 {
+            print!(" ({skipped} runs skipped by budget)");
+        }
         if let Some(tokens) = self.tokens {
             print!(
                 " ({} input, {} cached input, {} output tokens)",

@@ -63,7 +63,7 @@ pass = [
     history.append(&[row]).unwrap();
     let contents = fs::read_to_string(log(&state.0)).unwrap();
     let row: serde_json::Value = serde_json::from_str(&contents).unwrap();
-    let report = arm.json();
+    let report = arm.json(4);
     let item = &report["items"][0];
     assert_eq!(item["passed"], 1);
     assert_eq!(item["valid"], 3);
