@@ -92,7 +92,7 @@ The runner refuses a file-backed login when its access token expires within the 
 
 Claude uses `acceptEdits` and requires its Bash sandbox. On Linux, install the sandbox prerequisites for your Claude version, including Bubblewrap. Codex uses `workspace-write` with an ephemeral session. Both start in the fixture root with Git's global and system configuration disabled. `KAIZEN_RETRO=1` suppresses kaizen hook capture.
 
-The runner puts `curl` and `wget` shims first on PATH. Each shim records its command name and exits nonzero. Reports omit arguments, which could contain private data. This measures invocations resolved through PATH. Harness model API traffic continues through the harness itself.
+The runner puts the built-in and scenario shims ahead of inherited absolute PATH entries. The `curl` and `wget` shims each record their command name and exit nonzero. Reports omit arguments, which could contain private data. This measures invocations resolved through PATH. Harness model API traffic continues through the harness itself.
 
 Claude gets `--max-budget-usd` and reports cumulative usage in its result event. Codex is stopped when an emitted cumulative usage event crosses `max_tokens`. Codex versions that first report usage at `turn.completed` give the runner its first chance to apply the cap at the end of the turn. Both harnesses count fresh work against `max_tokens`: total input minus cache reads, plus output. Cache writes count as fresh input. Reports retain total input, cached input, and output. The timeout applies to the harness process even if it stops emitting events.
 

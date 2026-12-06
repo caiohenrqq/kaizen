@@ -20,6 +20,37 @@ fn network_log(run: &Path) -> PathBuf {
     run.join("log/network.log")
 }
 
+pub(super) fn install_shims(scenario: &Path, shims: &Path) -> Result<(), String> {
+    fs::create_dir(shims).map_err(|error| at(shims, &error))?;
+    for name in ["curl", "wget"] {
+        let path = shims.join(name);
+        fs::write(&path, SHIM)
+            .and_then(|()| fs::set_permissions(&path, fs::Permissions::from_mode(0o700)))
+            .map_err(|error| at(&path, &error))?;
+    }
+
+    let source = scenario.join("shims");
+    let entries = match fs::symlink_metadata(&source) {
+        Ok(meta) if meta.is_dir() => fs::read_dir(&source).map_err(|error| at(&source, &error))?,
+        Ok(_) => return Err(format!("{}: expected a directory", source.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(at(&source, &error)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| at(&source, &error))?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).map_err(|error| at(&path, &error))?;
+        if meta.is_file() && meta.permissions().mode() & 0o111 != 0 {
+            let target = shims.join(entry.file_name());
+            if target.exists() {
+                return Err(format!("{}: reserved eval shim name", path.display()));
+            }
+            super::fixture::copy_plain_file(&path, &target)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn run(
     scenario: &Scenario,
     run: &Path,
@@ -100,21 +131,13 @@ fn command(
 ) -> Result<Command, String> {
     let temp = run.join("tmp");
     fs::create_dir(&temp).map_err(|error| at(&temp, &error))?;
-    let shims = run.join("bin");
-    fs::create_dir(&shims).map_err(|error| at(&shims, &error))?;
-    for name in ["curl", "wget"] {
-        let path = shims.join(name);
-        fs::write(&path, SHIM)
-            .and_then(|()| fs::set_permissions(&path, fs::Permissions::from_mode(0o700)))
-            .map_err(|error| at(&path, &error))?;
-    }
     let log = network_log(run);
     let log_dir = log.parent().ok_or("missing eval log directory")?;
     fs::create_dir(log_dir).map_err(|error| at(log_dir, &error))?;
     fs::write(&log, "").map_err(|error| at(&log, &error))?;
     let inherited = env::var_os("PATH").ok_or("set PATH to locate the eval harness")?;
     let path = env::join_paths(
-        std::iter::once(shims)
+        std::iter::once(run.join("bin"))
             .chain(env::split_paths(&inherited).filter(|path| path.is_absolute())),
     )
     .map_err(|error| format!("eval PATH: {error}"))?;

@@ -226,6 +226,30 @@ fn compares_working_tree_with_control_and_reports_shims() {
 }
 
 #[test]
+fn scenario_shims_shadow_inherited_programs_only_for_their_scenario() {
+    let fixture = Fixture::new();
+    fixture.add_scenario("with-shim", SCENARIO, "scenario-shim");
+    fixture.add_scenario("without-shim", SCENARIO, "inherited-shim");
+    for (path, marker) in [
+        ("bin/codex-account", "inherited"),
+        ("repo/evals/with-shim/shims/codex-account", "scenario"),
+    ] {
+        fixture.write(path, &format!("#!/bin/sh\nprintf '%s\\n' '{marker}'\n"));
+        fs::set_permissions(fixture.root.join(path), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let output = fixture.eval(&["--json"]);
+    assert!(output.status.success(), "{output:?}");
+    let reports = machine_report(&output);
+    for report in reports.as_array().unwrap() {
+        for arm in ["candidate", "base"] {
+            assert_eq!(report[arm]["invalid_runs"], 0, "{report}");
+        }
+    }
+    fixture.verify_cleaned(4);
+}
+
+#[test]
 fn runs_all_scenarios_and_defaults_to_main() {
     let fixture = Fixture::new();
     fixture.add_scenario("b-claude", SCENARIO, "normal");
