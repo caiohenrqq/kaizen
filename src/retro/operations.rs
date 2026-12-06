@@ -259,11 +259,11 @@ pub(super) struct Operations {
 impl Operations {
     pub fn parse(text: &str, today: u64) -> Result<Self, String> {
         let mut operations = Self::default();
-        for line in text
-            .lines()
-            .filter(|line| !line.is_empty() && !matches!(*line, HEADER | LEGACY_HEADER))
-        {
-            let invalid = || format!("invalid row in {PATH}");
+        for (index, line) in text.lines().enumerate() {
+            if line.is_empty() || matches!(line, HEADER | LEGACY_HEADER) {
+                continue;
+            }
+            let invalid = || format!("invalid row {} in {PATH}", index + 1);
             let columns: Vec<_> = line.split('\t').collect();
             let &[day, hash, kind, target, signal, status, ref extra @ ..] = columns.as_slice()
             else {
@@ -673,6 +673,15 @@ fn issue_status(cwd: &Path, url: &str) -> Result<(u64, bool), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn invalid_row_reports_its_file_line_number() {
+        let text = format!("{}\n\ninvalid\n", super::HEADER);
+        assert_eq!(
+            super::Operations::parse(&text, u64::MAX).err().as_deref(),
+            Some("invalid row 3 in retro/operations.tsv")
+        );
+    }
+
     // A row the parser rejects stops every retro and hotfix, so check the committed ledger in CI.
     #[test]
     fn committed_ledger_parses() {
