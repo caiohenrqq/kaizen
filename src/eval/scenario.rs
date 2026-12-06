@@ -260,6 +260,12 @@ fn parse_check(table: &InlineTable) -> Result<Check, String> {
 fn parse_stream_check(table: &InlineTable, kind: &str) -> Result<Check, String> {
     let get = |key| check_string(table, key);
     let ignore_case = || check_flag(table, "ignore_case");
+    let regex = || -> Result<Regex, String> {
+        RegexBuilder::new(get("pattern")?)
+            .case_insensitive(ignore_case()?)
+            .build()
+            .map_err(|error| format!("invalid pattern: {error}"))
+    };
     let (check, keys): (Check, &[_]) = match kind {
         "tool_call" | "tool_call_before" => {
             let names = tool_names(table)?;
@@ -283,18 +289,31 @@ fn parse_stream_check(table: &InlineTable, kind: &str) -> Result<Check, String> 
                 )
             }
         }
-        "no_write_before_text" => (Check::TextBeforeWrites, &["type"]),
+        "tool_call_before_writes" => {
+            let input = get("input_contains")?;
+            let target = get("write_input_contains")?;
+            if input.is_empty() || target.is_empty() {
+                return Err("input_contains and write_input_contains must be nonempty".into());
+            }
+            (
+                Check::ToolBeforeWrites(tool_names(table)?, input.into(), target.into()),
+                &["type", "name", "input_contains", "write_input_contains"],
+            )
+        }
+        "no_write_before_text" => (
+            Check::TextBeforeWrites(if table.contains_key("pattern") {
+                Some(regex()?)
+            } else {
+                None
+            }),
+            &["type", "pattern", "ignore_case"],
+        ),
         "final_message_contains" => (
             Check::FinalContains(get("text")?.into(), ignore_case()?),
             &["type", "text", "ignore_case"],
         ),
         "final_message_matches" => (
-            Check::FinalMatches(
-                RegexBuilder::new(get("pattern")?)
-                    .case_insensitive(ignore_case()?)
-                    .build()
-                    .map_err(|error| format!("invalid pattern: {error}"))?,
-            ),
+            Check::FinalMatches(regex()?),
             &["type", "pattern", "ignore_case"],
         ),
         _ => return Err(format!("unknown check type {kind}")),

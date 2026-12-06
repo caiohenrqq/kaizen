@@ -20,7 +20,8 @@ pub(super) enum Check {
     Header(Regex),
     Tool(Vec<String>, Option<String>),
     ToolBefore(Vec<String>, Option<String>, String),
-    TextBeforeWrites,
+    ToolBeforeWrites(Vec<String>, String, String),
+    TextBeforeWrites(Option<Regex>),
     FinalContains(String, bool),
     FinalMatches(Regex),
 }
@@ -62,7 +63,15 @@ impl fmt::Display for Check {
                 }
                 return write!(f, " before {before:?}");
             }
-            Self::TextBeforeWrites => return f.write_str("no_write_before_text"),
+            Self::ToolBeforeWrites(names, input, target) => {
+                return write!(
+                    f,
+                    "tool_call_before_writes {:?} containing {input:?} before writes containing {target:?}",
+                    names.join(" or ")
+                );
+            }
+            Self::TextBeforeWrites(Some(regex)) => ("no_write_before_text", regex.as_str()),
+            Self::TextBeforeWrites(None) => return f.write_str("no_write_before_text"),
             Self::FinalContains(text, _) => ("final_message_contains", text.as_str()),
             Self::FinalMatches(regex) => ("final_message_matches", regex.as_str()),
         };
@@ -76,7 +85,8 @@ impl Check {
             self,
             Self::Tool(..)
                 | Self::ToolBefore(..)
-                | Self::TextBeforeWrites
+                | Self::ToolBeforeWrites(..)
+                | Self::TextBeforeWrites(..)
                 | Self::FinalContains(..)
                 | Self::FinalMatches(..)
         )
@@ -168,7 +178,12 @@ impl<'a> Grade<'a> {
             Check::ToolBefore(names, input, before) => {
                 Ok(self.events.called_before(names, input.as_deref(), before))
             }
-            Check::TextBeforeWrites => Ok(self.events.text_before_writes()),
+            Check::ToolBeforeWrites(names, input, target) => {
+                Ok(self.events.called_before_writes(names, input, target))
+            }
+            Check::TextBeforeWrites(pattern) => {
+                Ok(self.events.text_before_writes(pattern.as_ref()))
+            }
             Check::FinalContains(text, ignore_case) => Ok(self
                 .events
                 .final_text()

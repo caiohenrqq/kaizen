@@ -1,7 +1,9 @@
 use super::scenario::Harness;
 use crate::local::Tokens;
+use regex_lite::Regex;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 enum Event {
     Text {
@@ -11,21 +13,108 @@ enum Event {
     Tool {
         name: String,
         input: Option<String>,
+        shell_write: bool,
     },
 }
 
 impl Event {
     fn matches_tool(&self, names: &[impl AsRef<str>], input_contains: Option<&str>) -> bool {
-        matches!(self, Self::Tool { name, input: Some(input) }
+        matches!(self, Self::Tool { name, input: Some(input), .. }
             if names.iter().any(|candidate| candidate.as_ref() == name)
                 && input_contains.is_none_or(|text| input.contains(text)))
     }
 
-    fn is_write(&self) -> bool {
+    fn is_edit(&self) -> bool {
         matches!(self, Self::Tool { name, .. }
             if matches!(name.as_str(), "Edit" | "Write" | "MultiEdit" | "NotebookEdit"
                 | "file_change" | "apply_patch"))
     }
+
+    fn is_write(&self) -> bool {
+        self.is_edit()
+            || matches!(
+                self,
+                Self::Tool {
+                    shell_write: true,
+                    ..
+                }
+            )
+    }
+}
+
+fn shell_writes(command: &str) -> bool {
+    shell_writes_inner(command, true)
+}
+
+fn shell_writes_inner(command: &str, unwrap_shell: bool) -> bool {
+    // Keep quoted arguments together so operators in prose do not look like shell syntax.
+    static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
+        #[expect(clippy::unwrap_used, reason = "constant shell token pattern")]
+        Regex::new(
+            r#"#[^\n]*|'[^']*'|"(?:\\.|[^"\\])*"|[0-9]*>&[ \t]*(?:[0-9]+|-)|[0-9]*(?:>\||&?>>|&?>)|<+|[;\n&|()]|(?:\\.|[^ \t\r\n'"<>;&|()\\])+"#,
+        )
+        .unwrap()
+    });
+    let mut tokens = TOKENS.find_iter(command).map(|token| token.as_str());
+    let mut program = "";
+    while let Some(token) = tokens.next() {
+        let operator = token.trim_start_matches(|c: char| c.is_ascii_digit());
+        match operator {
+            ">" | ">>" | "&>" | "&>>" | ">|" => {
+                if tokens
+                    .next()
+                    .is_some_and(|path| unquote(path) != "/dev/null")
+                {
+                    return true;
+                }
+            }
+            ";" | "\n" | "&" | "|" | "(" | ")" => program = "",
+            _ if program.is_empty() => {
+                let name = unquote(token).rsplit('/').next().unwrap_or_default();
+                match name {
+                    "tee" | "mv" | "cp" | "rm" | "patch" => return true,
+                    "!" | "{" | "command" | "env" | "if" | "then" | "else" | "do" => (),
+                    _ if operator.starts_with(['<', '>', '#']) || token.contains('=') => {}
+                    _ => program = name,
+                }
+            }
+            _ if program == "sed" => {
+                let flag = unquote(token);
+                if flag == "--in-place"
+                    || flag.starts_with("--in-place=")
+                    || flag
+                        .strip_prefix('-')
+                        .is_some_and(|short| !short.starts_with('-') && short.contains('i'))
+                {
+                    return true;
+                }
+            }
+            _ if program == "git" => match token {
+                "apply" | "mv" => return true,
+                "-C" | "-c" | "--git-dir" | "--work-tree" => {
+                    tokens.next();
+                }
+                _ if token.starts_with('-') => (),
+                _ => program = "git-subcommand",
+            },
+            _ if unwrap_shell
+                && matches!(program, "bash" | "sh")
+                && token.starts_with('-')
+                && token.contains('c')
+                && tokens
+                    .next()
+                    .is_some_and(|body| shell_writes_inner(unquote(body), false)) =>
+            {
+                return true;
+            }
+            _ => (),
+        }
+    }
+    false
+}
+
+fn unquote(token: &str) -> &str {
+    token.trim_matches(['\'', '"'])
 }
 
 #[derive(Default)]
@@ -80,11 +169,24 @@ impl Events {
             && events.any(|event| event.matches_tool(&[before], None))
     }
 
-    pub fn text_before_writes(&self) -> bool {
+    pub fn called_before_writes(&self, names: &[String], input: &str, target: &str) -> bool {
         self.ordered
             .iter()
-            .find(|event| matches!(event, Event::Text { .. }) || event.is_write())
-            .is_some_and(|event| matches!(event, Event::Text { .. }))
+            .take_while(|event| {
+                !(event.is_edit()
+                    && matches!(event, Event::Tool { input: Some(input), .. } if input.contains(target)))
+            })
+            .any(|event| event.matches_tool(names, Some(input)))
+    }
+
+    pub fn text_before_writes(&self, pattern: Option<&Regex>) -> bool {
+        self.ordered
+            .iter()
+            .take_while(|event| !event.is_write())
+            .any(|event| {
+                matches!(event, Event::Text { text, .. }
+                if pattern.is_none_or(|regex| regex.is_match(text)))
+            })
     }
 
     pub fn final_text(&self) -> Option<&str> {
@@ -115,7 +217,7 @@ impl Events {
         }
     }
 
-    fn tool(&mut self, name: String, input: Option<String>, id: Option<&str>) {
+    fn tool(&mut self, name: String, input: Option<String>, id: Option<&str>, shell_write: bool) {
         let input = match id {
             Some(id) => {
                 self.pending.insert(id.into(), (self.ordered.len(), input));
@@ -123,7 +225,11 @@ impl Events {
             }
             None => input,
         };
-        self.ordered.push(Event::Tool { name, input });
+        self.ordered.push(Event::Tool {
+            name,
+            input,
+            shell_write,
+        });
     }
 
     fn claude(&mut self, event: &Value) {
@@ -160,10 +266,21 @@ impl Events {
                     Some("Skill") => {
                         if let Some(id) = block["id"].as_str() {
                             // Keep the input pending until the skill's tool result confirms it.
-                            self.tool("Skill".into(), Some(block["input"].to_string()), Some(id));
+                            self.tool(
+                                "Skill".into(),
+                                Some(block["input"].to_string()),
+                                Some(id),
+                                false,
+                            );
                         }
                     }
-                    Some(name) => self.tool(name.into(), Some(block["input"].to_string()), None),
+                    Some(name) => self.tool(
+                        name.into(),
+                        Some(block["input"].to_string()),
+                        None,
+                        name == "Bash"
+                            && block["input"]["command"].as_str().is_some_and(shell_writes),
+                    ),
                     None => (),
                 },
                 Some("tool_result") => {
@@ -220,7 +337,12 @@ impl Events {
                 "command_execution" | "mcp_tool_call" | "web_search" | "file_change"
             )
         {
-            self.tool(kind.into(), None, Some(id));
+            self.tool(
+                kind.into(),
+                None,
+                Some(id),
+                kind == "command_execution" && item["command"].as_str().is_some_and(shell_writes),
+            );
         }
     }
 
@@ -233,6 +355,8 @@ impl Events {
             return;
         }
         let started = item["id"].as_str().and_then(|id| self.pending.remove(id));
+        let shell_write =
+            kind == "command_execution" && item["command"].as_str().is_some_and(shell_writes);
         let (name, input) = match kind {
             "command_execution" if item["exit_code"] == 0 => (
                 kind.into(),
@@ -256,12 +380,25 @@ impl Events {
                 kind.into(),
                 (item["status"] == "completed").then(|| item["changes"].to_string()),
             ),
+            "command_execution" if shell_write => (kind.into(), None),
             _ => return,
         };
         if let Some((index, _)) = started {
-            self.ordered[index] = Event::Tool { name, input };
+            let shell_write = shell_write
+                || matches!(
+                    self.ordered[index],
+                    Event::Tool {
+                        shell_write: true,
+                        ..
+                    }
+                );
+            self.ordered[index] = Event::Tool {
+                name,
+                input,
+                shell_write,
+            };
         } else {
-            self.tool(name, input, None);
+            self.tool(name, input, None, shell_write);
         }
     }
 }

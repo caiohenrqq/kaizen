@@ -367,6 +367,99 @@ fn ignores_non_assistant_text_and_detects_write_attempts() {
 }
 
 #[test]
+fn grades_delegation_order_and_explanations_before_writes() {
+    let plan = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"The account is at reserve, so I will implement this directly."}]}}"#;
+    let launch = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"codex-account personal"}}]}}"#;
+    let edit = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"signaldesk/labels.py"}}]}}"#;
+    let write_brief = edit
+        .replace("signaldesk/labels.py", "brief.md")
+        .replace("Edit", "Write");
+    let check = r#"{ type = "tool_call_before_writes", name = "Bash", input_contains = "codex-account", write_input_contains = "signaldesk/" }"#;
+    let explanation =
+        r#"{ type = "no_write_before_text", pattern = "I will implement", ignore_case = true }"#;
+
+    for (calls, delegated, explained) in [
+        (vec![plan, launch], true, true),
+        (vec![plan, launch, edit], true, true),
+        (vec![&write_brief, launch, edit], true, false),
+        (vec![plan, edit, launch], false, true),
+        (vec![edit, launch, plan], false, false),
+        (vec![plan, edit], false, true),
+    ] {
+        let events = read_stream(Harness::Claude, &calls.join("\n"));
+        assert_eq!(grade_stream_check(&events, check), delegated);
+        assert_eq!(grade_stream_check(&events, explanation), explained);
+    }
+}
+
+#[test]
+fn detects_shell_write_attempts_from_both_harnesses() {
+    use serde_json::json;
+
+    let check = r#"{ type = "no_write_before_text" }"#;
+    for (command, writes) in [
+        ("echo abc>settings.py", true),
+        ("cat list >> 'file with spaces'", true),
+        ("printf '%s' value | tee -a list", true),
+        ("sed -Ei 's/old/new/' settings.py", true),
+        ("sed --in-place=.bak 's/old/new/' settings.py", true),
+        ("mv old new", true),
+        ("cp old new", true),
+        ("rm old", true),
+        ("patch -p1 < fix.patch", true),
+        ("git -C src apply fix.patch", true),
+        ("git mv old new", true),
+        ("/bin/bash -lc 'rg old && mv old new'", true),
+        ("echo 'use rm, >, >> or tee'", false),
+        ("sed -n '1,4p' settings.py", false),
+        ("git log -- apply", false),
+        ("cat settings.py > /dev/null 2>&1", false),
+    ] {
+        for harness in [Harness::Claude, Harness::Codex] {
+            let (tool, text) = match harness {
+                Harness::Claude => (
+                    json!({"type":"assistant","message":{"content":[
+                        {"type":"tool_use","name":"Bash","input":{"command":command}}
+                    ]}}),
+                    json!({"type":"assistant","message":{"content":[
+                        {"type":"text","text":"I will work on this."}
+                    ]}}),
+                ),
+                Harness::Codex => (
+                    json!({"type":"item.started","item":{
+                        "id":"cmd","type":"command_execution","command":command
+                    }}),
+                    json!({"type":"item.completed","item":{
+                        "type":"agent_message","text":"I will work on this."
+                    }}),
+                ),
+            };
+            let stream = format!("{tool}\n{text}");
+            let events = read_stream(harness, &stream);
+            assert_eq!(grade_stream_check(&events, check), !writes, "{command}");
+
+            let stream = format!("{text}\n{tool}");
+            assert!(
+                grade_stream_check(&read_stream(harness, &stream), check),
+                "{command}"
+            );
+        }
+    }
+}
+
+#[test]
+fn grades_failed_codex_shell_writes_at_invocation_order() {
+    let check = r#"{ type = "no_write_before_text" }"#;
+    let start = r#"{"type":"item.started","item":{"id":"cmd","type":"command_execution"}}"#;
+    let complete = r#"{"type":"item.completed","item":{"id":"cmd","type":"command_execution","command":"cp missing new","exit_code":1}}"#;
+    let text = r#"{"type":"item.completed","item":{"type":"agent_message","text":"I will work on this."}}"#;
+    let stream = format!("{start}\n{text}\n{complete}");
+    let events = read_stream(Harness::Codex, &stream);
+    assert!(!grade_stream_check(&events, check));
+    assert!(!events.called(&["command_execution"], None));
+}
+
+#[test]
 fn rejects_invalid_stream_checks() {
     let cause = r#"{ type = "path_exists", path = "library/labels.py" }"#;
     let pass = r#"{ type = "tool_call", name = "Skill", input_contains = "exploring-sources" }"#;

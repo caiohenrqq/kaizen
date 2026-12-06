@@ -74,10 +74,13 @@ Every item has a unique ID, a role and nonempty `cause` and `pass` arrays. Each 
 - `command_succeeds` takes `command = "python3 -m unittest -q"` and checks the exit status. On Linux, it runs with Python bytecode writes disabled, a read-only fixture, a separate network namespace, and a 60-second timeout. It requires Python 3, Bubblewrap, `unshare` with user namespace support, and GNU `timeout`.
 - `tool_call` takes a `name` and optional literal `input_contains`. Use an array of names to accept any one of them.
 - `tool_call_before` takes the same `name` and optional `input_contains`, plus a `before` tool name. It requires a matching call followed by a later call to the named tool.
-- `no_write_before_text` requires nonblank assistant text before any `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, or Codex `apply_patch` call (reported as `file_change`). It also passes for a text-only response. It checks these write tools and ignores shell commands.
+- `tool_call_before_writes` requires a call matching `name` and `input_contains` before the first write tool whose input contains `write_input_contains`. It also passes if the matching call occurs and there are no matching writes.
+- `no_write_before_text` requires nonblank assistant text before the first write tool call. Set `pattern` to require a regex-lite match in that text, and add `ignore_case = true` for case-insensitive matching. It also passes for a matching text-only response.
 - `final_message_contains` takes literal `text`, and `final_message_matches` takes a regex-lite `pattern`. Both accept `ignore_case = true` for ASCII case-insensitive matching. They look for a match in the final nonblank assistant message after the last recorded tool call. Use anchors to match the whole message. Claude text blocks from the same message are joined with newlines.
 
 Stream checks are available in `pass` arrays only. Tool checks use invocation order when the stream includes the start of a call. For tools that require success, the result confirms the call at that position.
+
+Write ordering checks observe `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, and Codex patch calls (reported as `file_change`). `no_write_before_text` also detects common shell write attempts, including output redirection to a file, `tee`, in-place `sed`, `mv`, `cp`, `rm`, `patch`, `git apply`, and `git mv`. It reads the shell command text and does not track writes made inside arbitrary scripts or subprocesses.
 
 For Claude, `tool_call` matches a `tool_use` block in an assistant event. The name is the Claude tool name, and the input substring searches the compact JSON input. A skill invocation uses `name = "Skill"` and can match the skill slug in its input. A matching successful tool result confirms the load.
 
