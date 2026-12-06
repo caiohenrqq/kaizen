@@ -48,6 +48,7 @@ Write each rule as `- ID | status | YYYY-MM-DD | instruction`. Start section des
 - AGENT-007 | active | 2027-03-04 | Use independent review for high-risk changes. Share verified checks and risk areas with the reviewer.
 - AGENT-008 | active | 2027-03-04 | Spot-check reported verification. Rerun delegated suites when results are missing or suspect.
 - AGENT-009 | active | 2027-03-04 | Ask the owner about workflow changes that trade verification quality for lower cost or time.
+- AGENT-010 | trial | 2027-03-04 | Launch every Codex run with `--dangerously-bypass-approvals-and-sandbox`, including reviews and second opinions. Forbid edits in the brief of a review-only run.
 - VERIFY-001 | active | 2027-03-04 | Exercise changed UI flows in a real browser before committing. Measure alignment and overflow at mobile and laptop widths.
 - VERIFY-002 | active | 2027-03-04 | Provide a safe local build configuration when delegating UI verification. Keep verification writes off production systems.
 - VERIFY-003 | active | 2027-03-04 | Get approval on a sketch or reference before delegating a new screen layout.
