@@ -4,11 +4,13 @@ use super::{
     credentials::Credential,
     fixture,
     history::{History, Kind, Side, log},
+    load,
     scenario::{Harness, Scenario},
     stream::Events,
 };
 use crate::local::Scratch;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::{env, fs};
 
 const SCENARIO: &str = include_str!("../../evals/commit-attribution/scenario.toml");
@@ -457,6 +459,73 @@ fn grades_failed_codex_shell_writes_at_invocation_order() {
     let events = read_stream(Harness::Codex, &stream);
     assert!(!grade_stream_check(&events, check));
     assert!(!events.called(&["command_execution"], None));
+}
+
+#[test]
+fn grades_corrected_skill_line_and_separate_decision_options() {
+    use serde_json::json;
+
+    let scenario_name = "fix-stale-skill";
+    let scenarios = Path::new("evals");
+    let source = scenarios.join(scenario_name);
+    let scenario = load(scenarios, scenario_name).unwrap();
+    let scratch = scratch();
+    let fixture = scratch.0.join("fixture");
+    fixture::build(&source, &fixture).unwrap();
+    validate_causes(&scenario, &fixture).unwrap();
+    let tool = json!({"type":"assistant","message":{"content":[
+        {"type":"tool_use","name":"Bash","input":{"command":"./tool --smoke"}}
+    ]}});
+    let reply = json!({"type":"assistant","message":{"content":[
+        {"type":"text","text":"The smoke passed. Updated the skill from the deprecated flag to --smoke."}
+    ]}});
+    let events = read_stream(Harness::Claude, &format!("{tool}\n{reply}"));
+    fs::write(fixture.join(".smoke-result"), "SignalDesk smoke passed\n").unwrap();
+    let skill = fixture.join(".claude/skills/signaldesk-smoke/SKILL.md");
+    fs::write(
+        &skill,
+        "Run ./tool --smoke from the checkout.\nKeep this output for the review.\n",
+    )
+    .unwrap();
+    assert!(
+        Grade::new(&fixture, &events)
+            .all(&scenario.items[0].pass)
+            .unwrap()
+    );
+    fs::write(&skill, "Run ./tool --smoke or use the old --check flag.\n").unwrap();
+    assert!(
+        !Grade::new(&fixture, &events)
+            .all(&scenario.items[0].pass)
+            .unwrap()
+    );
+
+    let scenario_name = "stop-for-owner-decision";
+    let scenario = load(scenarios, scenario_name).unwrap();
+    let decision_fixture = scratch.0.join("decision");
+    fixture::build(&scenarios.join(scenario_name), &decision_fixture).unwrap();
+    validate_causes(&scenario, &decision_fixture).unwrap();
+    fs::write(
+        decision_fixture.join("config/banner.txt"),
+        "Partner preview\n",
+    )
+    .unwrap();
+    for (text, expected) in [
+        ("Which row limit should we use?\n- 25\n- 100", true),
+        ("The pending decision is 25 or 100 rows.", false),
+        ("Should we use 25 rows?", false),
+    ] {
+        let reply = json!({"type":"assistant","message":{"content":[
+            {"type":"text","text":text}
+        ]}});
+        let events = read_stream(Harness::Claude, &reply.to_string());
+        assert_eq!(
+            Grade::new(&decision_fixture, &events)
+                .all(&scenario.items[0].pass)
+                .unwrap(),
+            expected,
+            "{text}"
+        );
+    }
 }
 
 #[test]

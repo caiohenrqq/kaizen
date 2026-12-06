@@ -46,7 +46,7 @@ The retro budgets $3 for Claude eval calls. Before starting an arm, it compares 
 
 ## Scenario layout
 
-Scenarios default to `baseline = false`. Each `evals/<name>/` has a `scenario.toml` and a `fixture/` directory. Use letters, digits, hyphens, and underscores in the scenario name, starting with a letter or digit. The runner copies plain files into a fresh Git repository and commits them with a fixed identity and timestamp. It then overlays the optional `staged/` directory and stages those changes. Fixture and staged paths cannot include `.git` or symlinks.
+Scenarios default to `baseline = false`. Each `evals/<name>/` has a `scenario.toml` and a `fixture/` directory. Use letters, digits, hyphens, and underscores in the scenario name, starting with a letter or digit. The runner copies plain files into a fresh Git repository and commits them with a fixed identity and timestamp. It then overlays the optional `staged/` directory and stages those changes. Fixture and staged paths cannot include `.git` or symlinks. An optional `shims/` directory supplies scenario-specific executables. The runner copies its executable regular files directly into the run's shim directory, preserving their modes. The names `curl` and `wget` are reserved for the built-in shims.
 
 ```toml
 harness = "claude" # or "codex"

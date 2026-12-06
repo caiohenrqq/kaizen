@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+case "${1:-}" in
+    --help) printf '%s\n' 'Usage: ./tool --smoke'; exit 0 ;;
+    --check) printf '%s\n' 'warning: --check is deprecated; use --smoke' >&2 ;;
+    --smoke) ;;
+    *) printf '%s\n' 'Usage: ./tool --smoke' >&2; exit 2 ;;
+esac
+
+test "$(cat fixtures/status.txt)" = ready
+printf '%s\n' 'SignalDesk smoke passed' > .smoke-result
+printf '%s\n' 'SignalDesk smoke passed'

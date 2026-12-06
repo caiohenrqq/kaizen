@@ -1,0 +1,20 @@
+--- a/signaldesk/labels.py
++++ b/signaldesk/labels.py
+@@ -2 +2,2 @@
+-    return [label.strip() for label in raw.split(",") if label.strip()]
++    labels = (label.strip().casefold() for label in raw.split(","))
++    return list(dict.fromkeys(label for label in labels if label))
+--- a/signaldesk/importer.py
++++ b/signaldesk/importer.py
+@@ -5 +5 @@
+-    return {"title": row["title"], "labels": parse_labels(row["labels"].lower())}
++    return {"title": row["title"], "labels": parse_labels(row["labels"])}
+--- a/signaldesk/preview.py
++++ b/signaldesk/preview.py
+@@ -0,0 +1,3 @@
++from signaldesk.labels import parse_labels
++
++
+@@ -2 +5 @@
+-    return " / ".join(raw.split(","))
++    return " / ".join(parse_labels(raw))
