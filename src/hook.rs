@@ -56,18 +56,23 @@ enum Signal<'a> {
     End,
 }
 
-pub(crate) fn run(selector: &str) {
-    // Hook errors are local and must never alter the agent's session.
+pub(crate) fn run(selector: Option<&str>) {
+    // Consume the payload before dispatch so silent hooks cannot close the writer's pipe early.
+    let Ok(input) = bounded_read(io::stdin().lock()) else {
+        return;
+    };
+    let Some(selector) = selector else {
+        return;
+    };
     let retro = std::env::var_os("KAIZEN_RETRO").is_some_and(|value| value == "1");
-    let stdin = io::stdin().lock();
     if let Some(name) = selector.strip_prefix(if retro {
         advisory::EVAL_SELECTOR
     } else {
         advisory::INSTALLED_SELECTOR
     }) {
-        let _ = advisory::run(name, retro, stdin, io::stdout().lock());
+        let _ = advisory::run(name, retro, &input, io::stdout().lock());
     } else if !retro {
-        let _ = capture(selector, stdin);
+        let _ = capture(selector, &input);
     }
 }
 
@@ -78,13 +83,8 @@ pub(crate) fn quote_binary(binary: &Path) -> Result<String, String> {
     Ok(format!("'{}'", binary.replace('\'', "'\\''")))
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the hook validates and records one signal under a single log lock"
-)]
-fn capture(selector: &str, stdin: impl Read) -> Option<()> {
-    let input = bounded_read(stdin).ok()?;
-    let data: Value = serde_json::from_slice(&input).ok()?;
+fn capture(selector: &str, input: &[u8]) -> Option<()> {
+    let data: Value = serde_json::from_slice(input).ok()?;
     let actual_event = data["hook_event_name"].as_str()?;
     let (harness, event) = match selector.split_once(':') {
         Some(("claude", event)) => (Harness::Claude, event),
