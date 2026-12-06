@@ -74,6 +74,7 @@ fn submit(id: &str, evidence: &str) -> Result<(), String> {
     let base = base.trim();
     let fresh = git::rules(base)?;
     let updated = reconcile(id, &previous, &original, &fresh)?;
+    require_review_beyond_window(id, &updated, crate::date::today()?)?;
     check::core_unchanged(&fresh, &updated)?;
     check::validate_file(path, &updated)?;
     if updated == fresh {
@@ -225,6 +226,24 @@ fn commit_hotfix(
         Ok::<_, String>(commit.trim().to_owned())
     })();
     result.map_err(|error| format!("{error}. Hotfix worktree: {}", worktree.display()))
+}
+
+/// A hotfix trial needs a review-by date past the retro's renewal window, or `check` rejects the
+/// whole rules file once that date passes and every later hotfix stops.
+fn require_review_beyond_window(id: &str, rules: &str, today: u64) -> Result<(), String> {
+    let Some(edit) = rule(rules, id) else {
+        return Ok(());
+    };
+    let (_, review) = check::check_rule(edit.line.trim_end(), false)?;
+    let earliest = today + retro::REVIEW_WINDOW + 1;
+    if review < earliest {
+        return Err(format!(
+            "{id} needs a review-by date on or after {}, beyond the {}-day retro window",
+            crate::date::iso_date(earliest),
+            retro::REVIEW_WINDOW
+        ));
+    }
+    Ok(())
 }
 
 fn reconcile(id: &str, previous: &str, original: &str, fresh: &str) -> Result<String, String> {

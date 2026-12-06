@@ -26,7 +26,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::Command;
 
-const REVIEW_WINDOW: u64 = 14;
+pub(crate) const REVIEW_WINDOW: u64 = 14;
 const PRIVATE_LEDGER: &str = "retro-local.tsv";
 const PROGRAM: &str = "retro/program.md";
 const DAILY_PREFIX: &str = "retro-daily-";

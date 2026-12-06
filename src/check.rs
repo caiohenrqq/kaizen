@@ -131,7 +131,7 @@ pub(crate) fn validate_probation(line: &str) -> Result<&str, String> {
     check_rule(line, true).map(|(id, _)| id)
 }
 
-fn check_rule(line: &str, probation: bool) -> Result<(&str, u64), String> {
+pub(crate) fn check_rule(line: &str, probation: bool) -> Result<(&str, u64), String> {
     let mut fields = rule_fields(line)
         .map(|fields| fields.map(str::trim))
         .ok_or("expected a rule bullet (- ID | status | YYYY-MM-DD | instruction)")?;
