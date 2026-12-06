@@ -1,4 +1,4 @@
-use super::{bounded_read, valid_session_id};
+use super::valid_session_id;
 use crate::{local, transcript};
 use regex_lite::Regex;
 use serde_json::{Value, json};
@@ -82,12 +82,12 @@ pub(crate) fn installed() -> Result<Vec<Advisory>, String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-pub(super) fn run(name: &str, eval: bool, stdin: impl Read, stdout: impl Write) -> Option<()> {
+pub(super) fn run(name: &str, eval: bool, input: &[u8], stdout: impl Write) -> Option<()> {
     let advisory = Advisory::from_name(name)?;
     if !eval && !installed().ok()?.contains(&advisory) {
         return None;
     }
-    let input: Value = serde_json::from_slice(&bounded_read(stdin).ok()?).ok()?;
+    let input: Value = serde_json::from_slice(input).ok()?;
     let session = input["session_id"]
         .as_str()
         .filter(|id| valid_session_id(id))?;

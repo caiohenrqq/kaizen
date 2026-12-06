@@ -14,6 +14,7 @@ mod stats;
 mod transcript;
 
 use std::env;
+use std::ffi::OsStr;
 use std::process::ExitCode;
 
 const HELP: &str = concat!(
@@ -43,11 +44,8 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let option = args.next().unwrap_or_else(|| "--help".into());
     if option == "hook" {
-        if let (Some(event), None) = (args.next(), args.next())
-            && let Some(event) = event.to_str()
-        {
-            hook::run(event);
-        }
+        let selector = args.next().filter(|_| args.next().is_none());
+        hook::run(selector.as_deref().and_then(OsStr::to_str));
         return ExitCode::SUCCESS;
     }
     let result = match option.to_str() {

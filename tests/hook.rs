@@ -724,6 +724,27 @@ fn eval_stop_uses_the_current_payload_without_session_persistence() {
 }
 
 #[test]
+fn disabled_advisory_reads_large_payload_before_exiting() {
+    let fixture = Fixture::new();
+    let mut input = fixture.payload("claude:UserPromptSubmit");
+    input["prompt"] = format!("Implement the change.\n{}", "x".repeat(1024 * 1024)).into();
+    let payload = input.to_string();
+    for (args, retro) in [
+        (&["claude:advisory:who-implements"][..], false),
+        (&["claude:advisory:unknown"][..], false),
+        (&["claude:UserPromptSubmit"][..], true),
+        (&["claude:UserPromptSubmit", "extra"][..], false),
+    ] {
+        assert_eq!(
+            fixture.run_output(args, payload.as_bytes(), true, retro),
+            b"".as_slice(),
+            "{args:?}"
+        );
+    }
+    assert!(!fixture.root.join("state/kaizen/events.jsonl").exists());
+}
+
+#[test]
 fn prompt_advisory_fires_for_implementation_and_skips_questions() {
     let fixture = Fixture::new();
     let mut input = fixture.payload("claude:UserPromptSubmit");
