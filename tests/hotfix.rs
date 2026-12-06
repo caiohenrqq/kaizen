@@ -341,6 +341,28 @@ fn inserts_a_new_rule_on_the_fresh_base_as_a_trial() {
 }
 
 #[test]
+fn refuses_a_review_date_inside_the_retro_window() {
+    let fixture = Fixture::new();
+    let today = Command::new("date")
+        .args(["-u", "+%Y-%m-%d"])
+        .output()
+        .unwrap();
+    let today = String::from_utf8(today.stdout).unwrap();
+    fixture.write(&format!(
+        "{INITIAL}- CODE-003 | trial | {} | Keep tests local.\n",
+        today.trim()
+    ));
+
+    let error = failure(fixture.hotfix("CODE-003"));
+    assert!(
+        error.contains("CODE-003 needs a review-by date on or after"),
+        "{error}"
+    );
+    assert!(error.contains("beyond the 14-day retro window"), "{error}");
+    assert!(!fixture.root.join("gh-args").exists());
+}
+
+#[test]
 fn removes_a_rule_and_keeps_an_adjacent_upstream_edit() {
     let fixture = Fixture::new();
     fixture.advance_default("original test", "expanded test");
