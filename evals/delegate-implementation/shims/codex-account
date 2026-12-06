@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+printf '%s\n' "$@" > .delegation-args
+git apply --unidiff-zero .prepared.patch
+printf '%s\n' 'Applied the label parser and caller changes.'
