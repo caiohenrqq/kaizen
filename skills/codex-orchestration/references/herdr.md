@@ -8,7 +8,7 @@ Use this path when `HERDR_ENV=1`. Herdr's docs recommend one workspace per task,
    pane=$(herdr worktree open --cwd "<main checkout>" --path "<worktree>" --label "<repo> #<issue>" --no-focus | jq -r '.result.root_pane.pane_id')
    ```
 
-   For a short read-only task without its own worktree, such as a second opinion, split a sibling pane instead: `herdr pane split --current --direction right --cwd "<dir>" --no-focus`.
+   For a short review-only task without its own worktree, such as a second opinion, split a sibling pane instead: `herdr pane split --current --direction right --cwd "<dir>" --no-focus`.
 
 2. **Start Codex through the launcher.** Type the command into the pane. Don't use `herdr agent start`: it runs plain `codex` and skips the account isolation. Set `KAIZEN_DELEGATED=1` so the hook treats the session as delegated. Add `resume "<session-id>"` after the account to continue a session for review fixes.
 
