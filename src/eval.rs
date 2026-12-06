@@ -7,6 +7,7 @@ mod gate;
 mod history;
 mod runner;
 mod scenario;
+mod self_mistakes;
 mod stream;
 mod trial;
 
@@ -15,6 +16,7 @@ pub(crate) use corrections::qualified_corrections;
 pub(crate) use gate::Gate;
 pub(crate) use history::{EvalRow, benchmark_history};
 use history::{History, Kind};
+pub(crate) use self_mistakes::qualified as qualified_self_mistakes;
 pub(crate) use trial::{ResultPair, TrialHistory, rule_hash};
 
 use crate::{
@@ -32,18 +34,24 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "Usage: kaizen eval [<scenario>] [--base <ref>] [--runs <1-5>] [--budget-usd <amount>] [--json]\n       kaizen eval --baseline [--control none | --scheduled] [--runs <1-5>] [--json]\n       kaizen eval --corrections [--runs <1-5>] [--json]";
+const USAGE: &str = "Usage: kaizen eval [<scenario>] [--base <ref>] [--runs <1-5>] [--budget-usd <amount>] [--json]\n       kaizen eval --baseline [--control none | --scheduled] [--runs <1-5>] [--json]\n       kaizen eval --corrections [--runs <1-5>] [--json]\n       kaizen eval --self-mistakes [--runs <1-5>] [--budget-usd <amount>] [--json]";
 
 #[derive(Default)]
 struct Options {
     name: Option<String>,
     base: Option<String>,
     json: bool,
-    baseline: bool,
+    mode: Option<EvalMode>,
     control: Option<Control>,
-    corrections: bool,
     runs: Option<usize>,
     budget_usd: Option<f64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EvalMode {
+    Baseline,
+    Corrections,
+    SelfMistakes,
 }
 
 enum Control {
@@ -152,17 +160,22 @@ fn parse(args: impl Iterator<Item = OsString>) -> Option<Options> {
             "--scheduled" if options.control.is_none() => {
                 options.control = Some(Control::Scheduled);
             }
-            "--baseline" if !options.baseline => options.baseline = true,
-            "--corrections" if !options.corrections => options.corrections = true,
+            "--baseline" if options.mode.is_none() => options.mode = Some(EvalMode::Baseline),
+            "--corrections" if options.mode.is_none() => options.mode = Some(EvalMode::Corrections),
+            "--self-mistakes" if options.mode.is_none() => {
+                options.mode = Some(EvalMode::SelfMistakes);
+            }
             "--json" if !options.json => options.json = true,
             name if options.name.is_none() && valid_name(name) => options.name = Some(arg),
             _ => return None,
         }
     }
-    if (options.baseline || options.corrections)
-        && (options.name.is_some() || options.base.is_some() || options.budget_usd.is_some())
-        || options.baseline && options.corrections
-        || options.control.is_some() && !options.baseline
+    if options.mode.is_some() && (options.name.is_some() || options.base.is_some())
+        || matches!(
+            options.mode,
+            Some(EvalMode::Baseline | EvalMode::Corrections)
+        ) && options.budget_usd.is_some()
+        || options.control.is_some() && options.mode != Some(EvalMode::Baseline)
     {
         return None;
     }
@@ -180,10 +193,19 @@ fn valid_name(name: &str) -> bool {
 
 fn run(options: &Options) -> Result<Option<bool>, String> {
     let checkout = env::current_dir().map_err(|error| format!("find eval checkout: {error}"))?;
-    if options.corrections {
+    if options.mode == Some(EvalMode::Corrections) {
         return corrections::run(&checkout, options.runs.unwrap_or(1), options.json).map(Some);
     }
-    if options.baseline {
+    if options.mode == Some(EvalMode::SelfMistakes) {
+        return self_mistakes::run(
+            &checkout,
+            options.runs.unwrap_or(1),
+            options.budget_usd.unwrap_or(1.0),
+            options.json,
+        )
+        .map(Some);
+    }
+    if options.mode == Some(EvalMode::Baseline) {
         return baseline::standalone(&checkout, options);
     }
     let scenarios = checkout.join("evals");

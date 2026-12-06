@@ -36,7 +36,7 @@ impl PromptDedup {
     }
 }
 
-fn timestamp(entry: &Value) -> Option<u64> {
+pub(super) fn timestamp(entry: &Value) -> Option<u64> {
     entry["payload"]["started_at_ms"]
         .as_u64()
         .or_else(|| date::parse_utc_time(entry["timestamp"].as_str()?))

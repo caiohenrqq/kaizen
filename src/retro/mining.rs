@@ -167,7 +167,62 @@ pub(super) fn mine(
     valid.dedup_by(|(left, _), (right, _)| keys(left) == keys(right));
     retain_citations(state, &valid, &sources, evidence)?;
     let quality = signal_quality(&valid, evidence);
-    Ok((combine(cwd, &valid, seen, &evidence.transcripts)?, quality))
+    Ok((
+        combine(cwd, &candidates(&valid, evidence, &sources), seen)?,
+        quality,
+    ))
+}
+
+fn candidates<'a>(
+    valid: &'a [(Finding, (u64, u64))],
+    evidence: &'a Evidence,
+    sources: &BTreeMap<String, Source>,
+) -> Vec<Candidate<'a>> {
+    let admissions: Vec<_> = evidence
+        .admissions
+        .iter()
+        .filter(|item| evidence.public_text(&item.summary, 120))
+        .collect();
+    let mut candidates: Vec<_> = valid
+        .iter()
+        .filter(|(item, _)| {
+            !admissions.iter().any(|admission| {
+                if admission.session != item.session {
+                    return false;
+                }
+                summary_key(&admission.summary) == summary_key(&item.summary)
+                    || item.kind == FindingKind::Mistake
+                        && sources.get(&item.session).is_some_and(|source| {
+                            let session = &evidence.transcripts[&item.session];
+                            source.skeleton.turn_contains(
+                                session.harness,
+                                &session.id,
+                                &admission.turn,
+                                item.lines,
+                            )
+                        })
+            })
+        })
+        .map(|(item, cost)| Candidate {
+            citation: Citation::Skeleton(keys(item)),
+            summary: &item.summary,
+            session: &item.session,
+            rule_id: item.rule_id.as_deref(),
+            timestamp: evidence.transcripts[&item.session].timestamp,
+            kind: item.kind,
+            cost: *cost,
+        })
+        .collect();
+    candidates.extend(admissions.into_iter().map(|item| Candidate {
+        citation: Citation::Turn(&item.turn),
+        summary: &item.summary,
+        session: &item.session,
+        rule_id: None,
+        timestamp: item.timestamp,
+        kind: FindingKind::Mistake,
+        cost: (0, 0),
+    }));
+    candidates
 }
 
 fn retain_citations(
@@ -293,7 +348,9 @@ fn representative(parent: &mut [usize], mut index: usize) -> usize {
     index
 }
 
-fn keys(item: &Finding) -> (&str, [usize; 2], FindingKind, &str, Option<&str>) {
+type SkeletonCitation<'a> = (&'a str, [usize; 2], FindingKind, &'a str, Option<&'a str>);
+
+fn keys(item: &Finding) -> SkeletonCitation<'_> {
     (
         &item.session,
         item.lines,
@@ -312,21 +369,34 @@ pub(super) fn summary_key(summary: &str) -> String {
         .join(" ")
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Citation<'a> {
+    Skeleton(SkeletonCitation<'a>),
+    Turn(&'a str),
+}
+
+struct Candidate<'a> {
+    citation: Citation<'a>,
+    summary: &'a str,
+    session: &'a str,
+    rule_id: Option<&'a str>,
+    timestamp: u64,
+    kind: FindingKind,
+    cost: (u64, u64),
+}
+
 fn combine(
     cwd: &Path,
-    valid: &[(Finding, (u64, u64))],
+    valid: &[Candidate<'_>],
     seen: &BTreeSet<&str>,
-    transcripts: &BTreeMap<String, super::evidence::Session>,
 ) -> Result<Vec<Combined>, String> {
     let mut parent: Vec<_> = (0..valid.len()).collect();
     let mut rules = BTreeMap::new();
     let mut summaries = BTreeMap::new();
-    for (index, (item, _)) in valid.iter().enumerate() {
-        let summary = summary_key(&item.summary);
-        let rule_match = item
-            .rule_id
-            .as_deref()
-            .and_then(|id| rules.insert(id, index));
+    for (index, item) in valid.iter().enumerate() {
+        let summary = summary_key(item.summary);
+        let rule_match = item.rule_id.and_then(|id| rules.insert(id, index));
         for other in [rule_match, summaries.insert(summary, index)]
             .into_iter()
             .flatten()
@@ -350,35 +420,35 @@ fn combine(
         let mut kind = FindingKind::Effort;
         let mut rule_id = None;
         let mut keys_seen = BTreeMap::new();
-        for (item, (tools, count)) in &group {
-            sessions.insert(&item.session);
+        for item in &group {
+            let (tools, count) = item.cost;
+            sessions.insert(item.session);
             kind = kind.max(item.kind);
-            rule_id = rule_id.or(item.rule_id.as_ref());
-            tool_calls = tool_calls.saturating_add(*tools);
-            tokens = tokens.saturating_add(*count);
-            let stamp = transcripts[&item.session].timestamp;
+            rule_id = rule_id.or(item.rule_id);
+            tool_calls = tool_calls.saturating_add(tools);
+            tokens = tokens.saturating_add(count);
             for key in item
                 .rule_id
-                .iter()
-                .cloned()
-                .chain([summary_key(&item.summary)])
+                .into_iter()
+                .map(str::to_owned)
+                .chain([summary_key(item.summary)])
             {
                 let latest = keys_seen.entry(key).or_insert(0);
-                *latest = (*latest).max(stamp);
+                *latest = (*latest).max(item.timestamp);
             }
         }
-        let citations: Vec<_> = group.iter().map(|(item, _)| keys(item)).collect();
+        let citations: Vec<_> = group.iter().map(|item| &item.citation).collect();
         let hash = evidence::hash(cwd, &format!("mined\n{}", json!(citations)))?;
         if !seen.contains(hash.as_str()) {
             combined.push(Combined {
                 hash,
                 kind,
-                summary: group[0].0.summary.clone(),
-                rule_id: rule_id.cloned(),
+                summary: group[0].summary.into(),
+                rule_id: rule_id.map(str::to_owned),
                 sessions: sessions.len(),
                 tool_calls,
                 tokens,
-                signal: summary_key(&group[0].0.summary),
+                signal: summary_key(group[0].summary),
                 keys: keys_seen,
             });
         }
