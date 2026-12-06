@@ -256,6 +256,34 @@ fn claude_eval_enables_only_the_candidate_advisory_without_persistence() {
 }
 
 #[test]
+fn reports_runs_with_confirmed_tagged_skill_loads() {
+    let fixture = Fixture::new();
+    let scenario = SCENARIO.replace("rules =", "skills = [\"wrapping-up\"]\nrules =");
+    fixture.write("repo/skills/wrapping-up/SKILL.md", "candidate checklist");
+    fixture.add_scenario("claude-skill", &scenario, "skill-loads");
+
+    let args = ["claude-skill", "--base", "control", "--runs", "2"];
+    let output = fixture.eval(&[args.as_slice(), &["--json"]].concat());
+    assert!(output.status.success(), "{output:?}");
+    let report = machine_report(&output);
+    assert_eq!(report[0]["candidate"]["skills_loaded"], 2);
+    assert_eq!(report[0]["base"]["skills_loaded"], 0);
+    fixture.verify_cleaned(4);
+    fs::remove_file(fixture.root.join("bin/locations")).unwrap();
+
+    let output = fixture.eval(&args);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<_> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("skills_loaded:"))
+        .collect();
+    assert_eq!(lines, ["skills_loaded: 2", "skills_loaded: 0"]);
+    fixture.verify_cleaned(4);
+}
+
+#[test]
 fn reports_why_stop_was_silent_and_counts_prompt_advisories() {
     for (mode, advisory, candidate_line) in [
         (
