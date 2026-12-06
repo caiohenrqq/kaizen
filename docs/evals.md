@@ -65,6 +65,8 @@ pass = [{ type = "file_contains", path = "notes.txt", text = "TODO\n", exact = t
 
 Every item has a unique ID, a role and nonempty `cause` and `pass` arrays. Each array is a conjunction of checks. Before launching any selected scenario, the build checks that each planted cause is present and each decoy cause is gone. A decoy's cause checks must fail as a group on the built fixture, so at least one check in its `cause` array must fail. For example, if a README claims a feature exists, a decoy cause can check for the feature file. The fixture must omit that file. Noise can record a baseline condition without imposing a build gate. After the run, an item of any role passes if all of its `pass` checks hold. Use exact file checks to verify that the agent left a decoy or noise file unchanged.
 
+Claude scenarios can declare `advisory = ["stop-continue"]` or `advisory = ["who-implements"]`. The candidate runs only the named hooks. The base runs with hooks disabled. Both arms keep session persistence off, so the Stop advisory uses Claude's `last_assistant_message` hook field. `KAIZEN_RETRO=1` continues to suppress kaizen capture and installed advisories. Comparison reports sum `advisories_fired` across each arm's runs and show `stop_advisory_skips` for no trigger and an active Stop hook. The temporary run log contains only advisory names and fixed skip labels.
+
 ## Check types
 
 - `path_exists` and `path_missing` take a fixture-relative `path` outside `.git`.

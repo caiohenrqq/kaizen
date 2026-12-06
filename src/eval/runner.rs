@@ -4,6 +4,10 @@ use super::{
     scenario::{Harness, Scenario},
     stream::Events,
 };
+use crate::hook::{
+    advisory::{Advisory, EVAL_LOG_FILE, EVAL_NETWORK_LOG, STOP_HOOK_ACTIVE, STOP_NO_TRIGGER},
+    quote_binary,
+};
 use std::env;
 use std::io::{self, BufRead, BufReader};
 use std::os::unix::{fs::PermissionsExt, process::CommandExt};
@@ -18,6 +22,20 @@ const SHIM: &str =
 
 fn network_log(run: &Path) -> PathBuf {
     run.join("log/network.log")
+}
+
+#[derive(Default)]
+pub(super) struct AdvisoryCounts {
+    pub fired: usize,
+    pub stop_no_trigger: usize,
+    pub stop_hook_active: usize,
+}
+
+pub(super) struct Run {
+    pub events: Events,
+    pub error: Option<String>,
+    pub network_calls: Vec<String>,
+    pub advisories: AdvisoryCounts,
 }
 
 pub(super) fn install_shims(scenario: &Path, shims: &Path) -> Result<(), String> {
@@ -58,10 +76,11 @@ pub(super) fn run(
     home: &Path,
     credential: &Credential,
     checkout: &Path,
-) -> Result<(Events, Option<String>, Vec<String>), String> {
+    advisories: &[Advisory],
+) -> Result<Run, String> {
     let stderr = run.join("stderr");
     let file = fs::File::create(&stderr).map_err(|error| at(&stderr, &error))?;
-    let mut command = command(scenario, run, fixture, home)?;
+    let mut command = command(scenario, run, fixture, home, advisories)?;
     command.stderr(file);
     credential.configure(&mut command);
     let mut child = command
@@ -82,13 +101,35 @@ pub(super) fn run(
         .or_else(|| result.unwrap_or_else(Some))
         .map(|error| with_stderr(error, &stderr));
     let log = network_log(run);
-    let network = fs::read_to_string(&log)
+    let network_calls = fs::read_to_string(&log)
         .map_err(|error| at(&log, &error))?
         .lines()
         .filter(|line| matches!(*line, "curl" | "wget"))
         .map(str::to_owned)
         .collect();
-    Ok((events, error, network))
+    let mut counts = AdvisoryCounts::default();
+    if !advisories.is_empty() {
+        let log = log.with_file_name(EVAL_LOG_FILE);
+        let contents = fs::read_to_string(&log).map_err(|error| at(&log, &error))?;
+        for entry in contents.lines() {
+            match entry {
+                STOP_NO_TRIGGER => counts.stop_no_trigger += 1,
+                STOP_HOOK_ACTIVE => counts.stop_hook_active += 1,
+                name if Advisory::from_name(name)
+                    .is_some_and(|advisory| advisories.contains(&advisory)) =>
+                {
+                    counts.fired += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(Run {
+        events,
+        error,
+        network_calls,
+        advisories: counts,
+    })
 }
 
 fn read_rollout(dir: &Path, events: &mut Events) -> Result<(), String> {
@@ -128,6 +169,7 @@ fn command(
     run: &Path,
     fixture: &Path,
     home: &Path,
+    advisories: &[Advisory],
 ) -> Result<Command, String> {
     let temp = run.join("tmp");
     fs::create_dir(&temp).map_err(|error| at(&temp, &error))?;
@@ -135,6 +177,10 @@ fn command(
     let log_dir = log.parent().ok_or("missing eval log directory")?;
     fs::create_dir(log_dir).map_err(|error| at(log_dir, &error))?;
     fs::write(&log, "").map_err(|error| at(&log, &error))?;
+    if !advisories.is_empty() {
+        let path = log.with_file_name(EVAL_LOG_FILE);
+        fs::File::create(&path).map_err(|error| at(&path, &error))?;
+    }
     let inherited = env::var_os("PATH").ok_or("set PATH to locate the eval harness")?;
     let path = env::join_paths(
         std::iter::once(run.join("bin"))
@@ -150,7 +196,7 @@ fn command(
         .env("LANG", "C.UTF-8")
         .env("SHELL", "/bin/bash")
         .env("KAIZEN_RETRO", "1")
-        .env("KAIZEN_EVAL_NETWORK_LOG", &log)
+        .env(EVAL_NETWORK_LOG, &log)
         .current_dir(fixture)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -158,7 +204,7 @@ fn command(
     super::fixture::clean_git_env(&mut command);
     let config_dir = scenario.harness.config_dir(home);
     match scenario.harness {
-        Harness::Claude => claude(&mut command, scenario, run, &config_dir, &log)?,
+        Harness::Claude => claude(&mut command, scenario, run, &config_dir, &log, advisories)?,
         Harness::Codex => {
             command
                 .env("CODEX_HOME", &config_dir)
@@ -193,11 +239,12 @@ fn claude(
     run: &Path,
     config_dir: &Path,
     log: &Path,
+    advisories: &[Advisory],
 ) -> Result<(), String> {
     let settings = run.join("claude.json");
     let auth = config_dir.join(scenario.harness.credential_name());
-    let config = serde_json::json!({
-        "disableAllHooks": true,
+    let mut config = serde_json::json!({
+        "disableAllHooks": advisories.is_empty(),
         "sandbox": {
             "enabled": true, "failIfUnavailable": true,
             "autoAllowBashIfSandboxed": true, "allowUnsandboxedCommands": false,
@@ -206,6 +253,21 @@ fn claude(
         },
         "permissions": { "deny": [format!("Read(/{})", auth.display())] }
     });
+    if !advisories.is_empty() {
+        let binary =
+            env::current_exe().map_err(|error| format!("find eval hook binary: {error}"))?;
+        let binary = quote_binary(&binary)?;
+        let mut hooks = serde_json::Map::new();
+        for advisory in advisories {
+            hooks.insert(
+                advisory.event().into(),
+                serde_json::json!([{"hooks": [
+                    {"type": "command", "command": advisory.command(&binary, true)}
+                ]}]),
+            );
+        }
+        config["hooks"] = hooks.into();
+    }
     fs::write(&settings, config.to_string()).map_err(|error| at(&settings, &error))?;
     command
         .env("CLAUDE_CONFIG_DIR", config_dir)

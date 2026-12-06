@@ -1,4 +1,5 @@
 use super::checks::{Check, UNITTEST_COMMAND};
+use crate::hook::advisory::Advisory;
 use regex_lite::{Regex, RegexBuilder};
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -46,6 +47,7 @@ pub(super) struct Scenario {
     pub task: String,
     pub rules: Vec<String>,
     pub skills: Vec<String>,
+    pub advisories: Vec<Advisory>,
     pub budget: f64,
     pub max_tokens: u64,
     pub timeout: Duration,
@@ -73,6 +75,7 @@ impl Scenario {
                 "task",
                 "rules",
                 "skills",
+                "advisory",
                 "max_budget_usd",
                 "max_tokens",
                 "timeout_secs",
@@ -85,6 +88,10 @@ impl Scenario {
             _ => return Err("harness must be claude or codex".into()),
         };
         let task = string(table, "task")?.to_owned();
+        let advisories = Advisory::parse_list(table.get("advisory"))?;
+        if harness != Harness::Claude && !advisories.is_empty() {
+            return Err("advisory requires the Claude harness".into());
+        }
         let mut seen = BTreeSet::new();
         let mut rules = Vec::new();
         for value in array(table, "rules")? {
@@ -142,6 +149,7 @@ impl Scenario {
             task,
             rules,
             skills,
+            advisories,
             budget,
             max_tokens: positive_integer(table, "max_tokens")?,
             timeout: Duration::from_secs(positive_integer(table, "timeout_secs")?),

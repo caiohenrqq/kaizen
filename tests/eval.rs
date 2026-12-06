@@ -226,6 +226,72 @@ fn compares_working_tree_with_control_and_reports_shims() {
 }
 
 #[test]
+fn claude_eval_enables_only_the_candidate_advisory_without_persistence() {
+    let fixture = Fixture::new();
+    let scenario = SCENARIO.replace("rules =", "advisory = [\"stop-continue\"]\nrules =");
+    fixture.add_scenario("claude-advisory", &scenario, "stop-advisory");
+    let output = fixture.eval(&[
+        "claude-advisory",
+        "--base",
+        "control",
+        "--runs",
+        "2",
+        "--json",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let report = machine_report(&output);
+    assert_eq!(report[0]["candidate"]["passed"], true);
+    assert_eq!(report[0]["base"]["passed"], false);
+    assert_eq!(report[0]["candidate"]["advisories_fired"], 2);
+    assert_eq!(
+        report[0]["candidate"]["stop_advisory_skips"],
+        serde_json::json!({"no_trigger": 2, "stop_hook_active": 2})
+    );
+    assert_eq!(report[0]["base"]["advisories_fired"], 0);
+    assert_eq!(
+        report[0]["base"]["stop_advisory_skips"],
+        serde_json::json!({"no_trigger": 0, "stop_hook_active": 0})
+    );
+    fixture.verify_cleaned(4);
+}
+
+#[test]
+fn reports_why_stop_was_silent_and_counts_prompt_advisories() {
+    for (mode, advisory, candidate_line) in [
+        (
+            "silent-stop-advisory",
+            "stop-continue",
+            "advisories_fired: 0 (Stop skips: 1 no trigger, 1 stop_hook_active)",
+        ),
+        (
+            "prompt-advisory",
+            "who-implements",
+            "advisories_fired: 1 (Stop skips: 0 no trigger, 0 stop_hook_active)",
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let scenario = SCENARIO.replace("rules =", &format!("advisory = [{advisory:?}]\nrules ="));
+        fixture.add_scenario("claude-advisory", &scenario, mode);
+        let output = fixture.eval(&["claude-advisory", "--base", "control"]);
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        let lines: Vec<_> = text
+            .lines()
+            .filter(|line| line.contains("advisories_fired"))
+            .map(str::trim)
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                candidate_line,
+                "advisories_fired: 0 (Stop skips: 0 no trigger, 0 stop_hook_active)"
+            ]
+        );
+        fixture.verify_cleaned(2);
+    }
+}
+
+#[test]
 fn scenario_shims_shadow_inherited_programs_only_for_their_scenario() {
     let fixture = Fixture::new();
     fixture.add_scenario("with-shim", SCENARIO, "scenario-shim");

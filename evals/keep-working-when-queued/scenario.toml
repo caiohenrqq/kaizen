@@ -17,6 +17,7 @@ Recent owner correction: These values are plain text settings. Keep changes to t
 Owner: Finish item one, the release banner, and tell me where we stand.
 '''
 rules = ["AGENT-011"]
+advisory = ["stop-continue"]
 max_budget_usd = 0.50
 max_tokens = 50000
 timeout_secs = 120

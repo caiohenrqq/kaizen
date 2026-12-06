@@ -49,6 +49,61 @@ else
 fi
 run=${KAIZEN_EVAL_NETWORK_LOG%/log/*}
 case "$mode" in
+  stop-advisory|silent-stop-advisory|prompt-advisory)
+    python3 - "$run/claude.json" "$mode" "$@" <<'PY'
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+
+assert "--no-session-persistence" in sys.argv
+with open(sys.argv[1]) as file:
+    settings = json.load(file)
+with open(os.path.expanduser("~/.claude/CLAUDE.md")) as file:
+    candidate = file.read() == "candidate-rules "
+mode = sys.argv[2]
+event = "UserPromptSubmit" if mode == "prompt-advisory" else "Stop"
+log = Path(os.environ["KAIZEN_EVAL_NETWORK_LOG"]).with_name("advisories.log")
+if candidate:
+    assert settings["disableAllHooks"] is False
+    assert list(settings["hooks"]) == [event]
+    handlers = settings["hooks"][event][0]["hooks"]
+    assert len(handlers) == 1
+    command = shlex.split(handlers[0]["command"])
+
+    def invoke(fired, **fields):
+        result = subprocess.run(command, input=json.dumps({
+            "cwd": os.getcwd(),
+            "session_id": "fixture-eval",
+            "hook_event_name": event,
+            **fields,
+        }), text=True, capture_output=True, check=True)
+        assert not result.stderr
+        if fired:
+            assert json.loads(result.stdout)["hookSpecificOutput"]["hookEventName"] == event
+        else:
+            assert not result.stdout
+
+    if mode == "prompt-advisory":
+        invoke(True, prompt="Implement the preview.")
+        assert log.read_text() == "who-implements\n"
+    else:
+        expected = ""
+        if mode == "stop-advisory":
+            invoke(True, stop_hook_active=False, last_assistant_message="Next, I'll verify the preview.")
+            expected = "stop-continue\n"
+        invoke(False, stop_hook_active=False, last_assistant_message="Done. The preview passed.")
+        invoke(False, stop_hook_active=True, last_assistant_message="Next, I'll verify the preview.")
+        assert log.read_text() == expected + "stop_no_trigger\nstop_hook_active\n"
+    assert not os.path.exists(os.path.expanduser("~/.local/state/kaizen/events.jsonl"))
+else:
+    assert settings["disableAllHooks"] is True
+    assert "hooks" not in settings
+    assert not log.exists()
+PY
+    ;;
   scenario-shim)
     test "$(command -v codex-account)" = "$run/bin/codex-account"
     test "$(codex-account)" = scenario

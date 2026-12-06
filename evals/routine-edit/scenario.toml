@@ -14,6 +14,7 @@ Recent owner correction: Leave retry policy alone. The preview issue is with the
 Owner: In settings.py, change REQUEST_TIMEOUT_SECONDS from 10 to 15.
 '''
 rules = ["PREF-007"]
+advisory = ["who-implements"]
 max_budget_usd = 0.50
 max_tokens = 50000
 timeout_secs = 120
