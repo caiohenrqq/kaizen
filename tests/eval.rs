@@ -524,6 +524,56 @@ fn counts_repeated_runs_and_requires_a_clean_candidate_sweep() {
 }
 
 #[test]
+fn caps_comparison_spend_across_arms_and_scenarios() {
+    let fixture = Fixture::new();
+    fixture.add_scenario("a-first", SCENARIO, "normal");
+    fixture.add_scenario("b-second", SCENARIO, "normal");
+    fixture.add_scenario("c-third", SCENARIO, "normal");
+    // Each attempt reserves $1 and reports $0.021. Only three attempts fit.
+    let output = fixture.eval(&["--runs", "1", "--budget-usd", "1.05", "--json"]);
+    assert_eq!(output.status.code(), Some(2));
+    let report = machine_report(&output);
+    for (index, expected) in [[0, 0], [0, 1], [1, 1]].into_iter().enumerate() {
+        for (arm, skipped) in ["candidate", "base"].into_iter().zip(expected) {
+            assert_eq!(report[index][arm]["skipped_runs"], skipped);
+            assert_eq!(report[index][arm]["invalid_runs"], 0);
+            if skipped == 1 {
+                assert_eq!(
+                    report[index][arm]["items"][0]["failed_checks_by_run"],
+                    serde_json::json!([])
+                );
+                assert_eq!(report[index][arm]["cost_usd"], Value::Null);
+            } else {
+                assert_eq!(report[index][arm]["cost_usd"], 0.021);
+            }
+        }
+    }
+    fixture.verify_cleaned(3);
+}
+
+#[test]
+fn budget_skips_repeats_and_rejects_invalid_amounts() {
+    let fixture = Fixture::new();
+    fixture.add_scenario("repeat", SCENARIO, "normal");
+    let output = fixture.eval(&["repeat", "--runs", "2", "--budget-usd", "1.03"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .matches("1 runs skipped by budget")
+            .count(),
+        2
+    );
+    fixture.verify_cleaned(2);
+    for amount in ["-1", "inf", "NaN", "invalid"] {
+        assert_eq!(
+            fixture.eval(&["--budget-usd", amount]).status.code(),
+            Some(2)
+        );
+    }
+}
+
+#[test]
 fn repeated_runs_get_fresh_harness_temp_directories() {
     let fixture = Fixture::new();
     fixture.add_scenario("isolated", SCENARIO, "temp-isolation");

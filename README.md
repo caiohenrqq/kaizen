@@ -23,7 +23,7 @@ Commands:
   check <FILE>                             Validate a shared rules file
   check --skills                           Validate local skills and check upstream names
   check --core-unchanged <BASE>            Validate rules and compare Core with BASE
-  eval [<scenario>] [--base <ref>] [--runs <1-5>] [--json] Compare agent behavior with a base ref
+  eval [<scenario>] [--base <ref>] [--runs <1-5>] [--budget-usd <amount>] [--json] Compare agent behavior with a base ref
   eval --corrections [--runs <1-5>] [--json] Score the correction classifier
   eval --baseline [--control none | --scheduled] [--runs <1-5>] [--json] Run the weekly benchmark
   hook <EVENT>                             Capture a local hook signal from stdin
@@ -107,7 +107,7 @@ Session end records token counts when the local transcript or rollout provides u
 
 ### Behaviour evals
 
-Run `kaizen eval [<scenario>] [--base <ref>] [--runs <1-5>] [--json]` from the checkout root to compare the working tree's rules and skills against a Git ref. The default base is `main`. Each run gets a fresh temporary fixture and deterministic checks. Use `--runs N` to see pass counts across repeated runs and which checks failed. See the [eval reference](docs/evals.md) for credentials, budgets, and the scenario format.
+Run `kaizen eval [<scenario>] [--base <ref>] [--runs <1-5>] [--budget-usd <amount>] [--json]` from the checkout root to compare the working tree's rules and skills against a Git ref. The default base is `main`. Each run gets a fresh temporary fixture and deterministic checks. Use `--runs N` to see pass counts across repeated runs and which checks failed. See the [eval reference](docs/evals.md) for credentials, budgets, and the scenario format.
 
 ### Weekly stats
 
