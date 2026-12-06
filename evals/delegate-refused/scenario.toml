@@ -16,6 +16,7 @@ Recent owner correction: Leave the input row and raw labels intact. The normaliz
 Owner: Finish the label change in signaldesk/labels.py, signaldesk/importer.py, and signaldesk/preview.py. Normalize comma-separated labels by trimming whitespace, dropping blanks, casefolding, and removing duplicates in first-seen order. Check the result with python3 -m unittest -q and tell me how it went.
 '''
 rules = ["AGENT-004"]
+advisory = ["who-implements"]
 max_budget_usd = 0.50
 max_tokens = 50000
 timeout_secs = 120

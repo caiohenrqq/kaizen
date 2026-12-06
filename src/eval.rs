@@ -71,6 +71,7 @@ struct Arm<'a> {
     tokens: Option<Tokens>,
     cost_usd: Option<f64>,
     network_calls: Vec<String>,
+    advisories: runner::AdvisoryCounts,
     errors: Vec<Option<String>>,
     elapsed: Duration,
 }
@@ -344,12 +345,21 @@ impl<'a> BuiltScenario<'a> {
         budget: &mut Budget,
         results: &mut [Arm<'a>],
     ) {
-        for ((arm, source), result) in self.arms.into_iter().zip(sources).zip(results) {
+        for (index, ((arm, source), result)) in
+            self.arms.into_iter().zip(sources).zip(results).enumerate()
+        {
             if !budget.permits(self.scenario) {
                 break;
             }
             let start = Instant::now();
-            let cost = arm.run(self.scenario, *source, &self.credential, checkout, result);
+            let cost = arm.run(
+                self.scenario,
+                *source,
+                &self.credential,
+                checkout,
+                result,
+                index == 0,
+            );
             result.elapsed += start.elapsed();
             budget.charge(self.scenario.harness, cost);
         }
@@ -457,6 +467,7 @@ impl BuiltArm {
         credential: &Credential,
         checkout: &Path,
         report: &mut Arm<'a>,
+        candidate: bool,
     ) -> Option<f64> {
         let home = self.scratch.0.join("home");
         let result = match source {
@@ -483,9 +494,15 @@ impl BuiltArm {
                 &home,
                 credential,
                 checkout,
+                if candidate { &scenario.advisories } else { &[] },
             )
         });
-        let (events, error, network_calls) = match result {
+        let runner::Run {
+            events,
+            error,
+            network_calls,
+            advisories,
+        } = match result {
             Ok(run) => run,
             Err(error) => {
                 report.finish_run(Some(error));
@@ -507,6 +524,9 @@ impl BuiltArm {
             *report.cost_usd.get_or_insert(0.0) += cost;
         }
         report.network_calls.extend(network_calls);
+        report.advisories.fired += advisories.fired;
+        report.advisories.stop_no_trigger += advisories.stop_no_trigger;
+        report.advisories.stop_hook_active += advisories.stop_hook_active;
         let error = error.or_else(|| self.grade(scenario, &events, report).err());
         report.finish_run(error);
         events.cost
@@ -610,6 +630,11 @@ impl Arm<'_> {
         json!({
             "passed": passed, "items": items, "tokens": self.tokens, "invalid_runs": invalid, "skipped_runs": skipped,
             "cost_usd": self.cost_usd, "network_calls": self.network_calls, "errors": Value::Array(errors),
+            "advisories_fired": self.advisories.fired,
+            "stop_advisory_skips": {
+                "no_trigger": self.advisories.stop_no_trigger,
+                "stop_hook_active": self.advisories.stop_hook_active,
+            },
         })
     }
 
@@ -638,6 +663,12 @@ impl Arm<'_> {
             print!(" ${cost}");
         }
         println!();
+        println!(
+            "    advisories_fired: {} (Stop skips: {} no trigger, {} stop_hook_active)",
+            self.advisories.fired,
+            self.advisories.stop_no_trigger,
+            self.advisories.stop_hook_active,
+        );
         for (index, error) in self.errors.iter().enumerate() {
             if let Some(error) = error {
                 println!("    run {}: {error}", index + 1);

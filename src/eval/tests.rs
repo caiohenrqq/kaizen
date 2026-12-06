@@ -123,6 +123,26 @@ fn parses_and_validates_scenarios() {
             .unwrap()
             .contains("cause must use fixture checks")
     );
+    for (harness, advisories, expected) in [
+        ("claude", r#"["unknown"]"#, "unknown advisory"),
+        (
+            "claude",
+            r#"["stop-continue", "stop-continue"]"#,
+            "duplicate advisory",
+        ),
+        (
+            "codex",
+            r#"["who-implements"]"#,
+            "advisory requires the Claude harness",
+        ),
+    ] {
+        let modified = SCENARIO.replace(
+            r#"harness = "claude""#,
+            &format!("harness = {harness:?}\nadvisory = {advisories}"),
+        );
+        let error = Scenario::parse(&modified).err().unwrap();
+        assert!(error.contains(expected), "{error}");
+    }
 }
 
 #[test]
