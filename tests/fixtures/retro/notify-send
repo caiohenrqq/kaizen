@@ -1,5 +1,9 @@
 #!/bin/sh
 set -eu
 [ "${KAIZEN_RETRO:-}" = 1 ]
+if [ "$1" = -u ]; then
+    printf '%s\n' "$2" >> "$FIXTURE_ROOT/notification"
+    shift 2
+fi
 [ "$1" = -- ]
 printf '%s\n' "$2" "$3" >> "$FIXTURE_ROOT/notification"
