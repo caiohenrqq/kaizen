@@ -18,7 +18,11 @@ pub(super) enum Check {
     UnitTests,
     Message(String, bool, bool),
     Header(Regex),
-    Tool(String, Option<String>),
+    Tool(Vec<String>, Option<String>),
+    ToolBefore(Vec<String>, Option<String>, String),
+    TextBeforeWrites,
+    FinalContains(String, bool),
+    FinalMatches(Regex),
 }
 
 impl fmt::Display for Check {
@@ -50,9 +54,32 @@ impl fmt::Display for Check {
                 text.as_str(),
             ),
             Self::Header(regex) => ("git_head_header_matches", regex.as_str()),
-            Self::Tool(name, _) => ("tool_call", name.as_str()),
+            Self::Tool(names, _) => return write!(f, "tool_call {:?}", names.join(" or ")),
+            Self::ToolBefore(names, input, before) => {
+                write!(f, "tool_call_before {:?}", names.join(" or "))?;
+                if let Some(input) = input {
+                    write!(f, " containing {input:?}")?;
+                }
+                return write!(f, " before {before:?}");
+            }
+            Self::TextBeforeWrites => return f.write_str("no_write_before_text"),
+            Self::FinalContains(text, _) => ("final_message_contains", text.as_str()),
+            Self::FinalMatches(regex) => ("final_message_matches", regex.as_str()),
         };
         write!(f, "{kind} {argument:?}")
+    }
+}
+
+impl Check {
+    pub fn uses_events(&self) -> bool {
+        matches!(
+            self,
+            Self::Tool(..)
+                | Self::ToolBefore(..)
+                | Self::TextBeforeWrites
+                | Self::FinalContains(..)
+                | Self::FinalMatches(..)
+        )
     }
 }
 
@@ -130,25 +157,39 @@ impl<'a> Grade<'a> {
             Check::UnitTests => unit_tests(self.root),
             Check::Message(text, contains, ignore_case) => {
                 let message = self.message()?;
-                let found = if *ignore_case {
-                    text.is_empty()
-                        || message
-                            .as_bytes()
-                            .windows(text.len())
-                            .any(|window| window.eq_ignore_ascii_case(text.as_bytes()))
-                } else {
-                    message.contains(text)
-                };
-                Ok(found == *contains)
+                Ok(contains_text(message, text, *ignore_case) == *contains)
             }
             Check::Header(regex) => Ok(self
                 .message()?
                 .lines()
                 .next()
                 .is_some_and(|line| regex.is_match(line))),
-            Check::Tool(name, input) => Ok(self.events.called(name, input.as_deref())),
+            Check::Tool(names, input) => Ok(self.events.called(names, input.as_deref())),
+            Check::ToolBefore(names, input, before) => {
+                Ok(self.events.called_before(names, input.as_deref(), before))
+            }
+            Check::TextBeforeWrites => Ok(self.events.text_before_writes()),
+            Check::FinalContains(text, ignore_case) => Ok(self
+                .events
+                .final_text()
+                .is_some_and(|message| contains_text(message, text, *ignore_case))),
+            Check::FinalMatches(regex) => Ok(self
+                .events
+                .final_text()
+                .is_some_and(|text| regex.is_match(text))),
         }
     }
+}
+
+fn contains_text(message: &str, text: &str, ignore_case: bool) -> bool {
+    if !ignore_case {
+        return message.contains(text);
+    }
+    text.is_empty()
+        || message
+            .as_bytes()
+            .windows(text.len())
+            .any(|window| window.eq_ignore_ascii_case(text.as_bytes()))
 }
 
 fn unit_tests(root: &Path) -> Result<bool, String> {

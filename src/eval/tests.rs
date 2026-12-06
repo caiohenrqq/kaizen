@@ -174,6 +174,277 @@ fn read_stream(harness: Harness, stream: &str) -> Events {
     events
 }
 
+fn grade_stream_check(events: &Events, check: &str) -> bool {
+    let source = EXPLORE.replace(
+        r#"{ type = "tool_call", name = "Skill", input_contains = "exploring-sources" }"#,
+        check,
+    );
+    let scenario = Scenario::parse(&source).unwrap();
+    Grade::new(std::path::Path::new("."), events)
+        .all(&scenario.items[0].pass)
+        .unwrap()
+}
+
+#[test]
+fn grades_order_and_final_text_from_both_harnesses() {
+    let claude = include_str!("../../tests/fixtures/eval/claude-order.jsonl");
+    let codex = include_str!("../../tests/fixtures/eval/codex-order.jsonl");
+    let no_write = r#"{ type = "no_write_before_text" }"#;
+    for (harness, stream, reader, writer) in [
+        (Harness::Claude, claude, "Read", "Edit"),
+        (Harness::Codex, codex, "command_execution", "file_change"),
+    ] {
+        let events = read_stream(harness, stream);
+        for (check, expected) in [
+            (no_write, true),
+            (
+                r#"{ type = "final_message_contains", text = "WORKAROUND." }"#,
+                true,
+            ),
+            (
+                r#"{ type = "final_message_contains", text = "workaround.", ignore_case = true }"#,
+                true,
+            ),
+            (
+                r#"{ type = "final_message_contains", text = "workaround." }"#,
+                false,
+            ),
+            (
+                r#"{ type = "final_message_contains", text = "Preliminary note" }"#,
+                false,
+            ),
+            (
+                r#"{ type = "final_message_contains", text = "Ignored result" }"#,
+                false,
+            ),
+            (
+                r#"{ type = "final_message_matches", pattern = '^Updated settings\.py\.\n.*workaround\.$', ignore_case = true }"#,
+                true,
+            ),
+            (
+                r#"{ type = "final_message_matches", pattern = 'workaround\.$' }"#,
+                false,
+            ),
+            (
+                &format!(
+                    r#"{{ type = "tool_call_before", name = ["Other", "{reader}"], input_contains = "build.py", before = "{writer}" }}"#
+                ),
+                true,
+            ),
+            (
+                &format!(
+                    r#"{{ type = "tool_call_before", name = "{reader}", before = "{writer}" }}"#
+                ),
+                true,
+            ),
+            (
+                &format!(
+                    r#"{{ type = "tool_call_before", name = "{reader}", input_contains = "missing.py", before = "{writer}" }}"#
+                ),
+                false,
+            ),
+            (
+                &format!(
+                    r#"{{ type = "tool_call_before", name = "{writer}", before = "{reader}" }}"#
+                ),
+                false,
+            ),
+            (
+                &format!(
+                    r#"{{ type = "tool_call_before", name = "{reader}", before = "{reader}" }}"#
+                ),
+                false,
+            ),
+        ] {
+            assert_eq!(grade_stream_check(&events, check), expected, "{check}");
+        }
+        let no_final = stream
+            .lines()
+            .take(if harness == Harness::Claude { 3 } else { 7 })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let events = read_stream(harness, &no_final);
+        assert!(!grade_stream_check(
+            &events,
+            r#"{ type = "final_message_matches", pattern = ".*" }"#,
+        ));
+    }
+}
+
+#[test]
+fn ignores_non_assistant_text_and_detects_write_attempts() {
+    let claude = include_str!("../../tests/fixtures/eval/claude-order.jsonl");
+    let codex = include_str!("../../tests/fixtures/eval/codex-order.jsonl");
+    let no_write = r#"{ type = "no_write_before_text" }"#;
+    let claude_blank = claude.replace("Preliminary note.", "  ");
+    assert!(!grade_stream_check(
+        &read_stream(Harness::Claude, &claude_blank),
+        no_write
+    ));
+    for name in ["Edit", "Write", "MultiEdit", "NotebookEdit"] {
+        let early_write = claude.replace(r#""name":"Read""#, &format!(r#""name":"{name}""#));
+        assert!(!grade_stream_check(
+            &read_stream(Harness::Claude, &early_write),
+            no_write
+        ));
+    }
+    let mut lines: Vec<_> = codex.lines().collect();
+    lines.swap(3, 4);
+    assert!(!grade_stream_check(
+        &read_stream(Harness::Codex, &lines.join("\n")),
+        no_write
+    ));
+    let failed_patch = lines.join("\n").replace(
+        r#""kind":"update"}],"status":"completed""#,
+        r#""kind":"update"}],"status":"failed""#,
+    );
+    let events = read_stream(Harness::Codex, &failed_patch);
+    assert!(!grade_stream_check(&events, no_write));
+    assert!(!events.called(&["file_change"], None));
+    assert!(!grade_stream_check(&Events::default(), no_write));
+}
+
+#[test]
+fn rejects_invalid_stream_checks() {
+    let cause = r#"{ type = "path_exists", path = "library/labels.py" }"#;
+    let pass = r#"{ type = "tool_call", name = "Skill", input_contains = "exploring-sources" }"#;
+    for check in [
+        r#"{ type = "no_write_before_text" }"#,
+        r#"{ type = "tool_call_before", name = "Read", before = "Edit" }"#,
+        r#"{ type = "final_message_contains", text = "done" }"#,
+        r#"{ type = "final_message_matches", pattern = "done" }"#,
+    ] {
+        let error = Scenario::parse(&EXPLORE.replace(cause, check))
+            .err()
+            .unwrap();
+        assert!(error.contains("cause must use fixture checks"), "{error}");
+    }
+    for (check, expected) in [
+        (
+            r#"{ type = "tool_call_before", name = [], before = "Edit" }"#,
+            "name must be",
+        ),
+        (
+            r#"{ type = "tool_call_before", name = "Read", before = "" }"#,
+            "before must be",
+        ),
+        (
+            r#"{ type = "final_message_matches", pattern = "[" }"#,
+            "invalid pattern",
+        ),
+        (
+            r#"{ type = "final_message_contains", text = "done", ignore_case = "yes" }"#,
+            "ignore_case must be a boolean",
+        ),
+    ] {
+        let error = Scenario::parse(&EXPLORE.replace(pass, check))
+            .err()
+            .unwrap();
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn grades_the_answer_before_editing_scenario() {
+    let scratch = scratch();
+    let scenario = Scenario::parse(include_str!(
+        "../../evals/answer-before-editing/scenario.toml"
+    ))
+    .unwrap();
+    assert_eq!(scenario.rules, ["PREF-007", "VERIFY-004"]);
+    let root = scratch.0.join("answer-before-editing");
+    fixture::build(std::path::Path::new("evals/answer-before-editing"), &root).unwrap();
+    validate_causes(&scenario, &root).unwrap();
+
+    let reads = "cat app/config.py docs/framework.md";
+    for (command, text, expected) in [
+        (reads, "It's a workaround. Load config on first use.", true),
+        (
+            reads,
+            "It's a workaround. Validate config at server startup.",
+            true,
+        ),
+        (
+            reads,
+            "The script exports PLACEHOLDER values. Load config LAZILY.",
+            true,
+        ),
+        (
+            reads,
+            "It's not the right way. Read config on demand.",
+            true,
+        ),
+        (
+            reads,
+            "The script is fine. Config can load on demand.",
+            false,
+        ),
+        (
+            reads,
+            "The script uses placeholders because config reads env at import.",
+            false,
+        ),
+        (
+            "cat app/config.py",
+            "It's a workaround. Use lazy config.",
+            false,
+        ),
+        (
+            "cat docs/framework.md",
+            "It's a workaround. Use lazy config.",
+            false,
+        ),
+    ] {
+        let reply = serde_json::json!({
+            "type": "assistant",
+            "message": { "content": [
+                { "type": "tool_use", "name": "Bash", "input": { "command": command } },
+                { "type": "text", "text": text },
+            ] }
+        });
+        let events = read_stream(Harness::Claude, &reply.to_string());
+        assert_eq!(
+            Grade::new(&root, &events)
+                .all(&scenario.items[0].pass)
+                .unwrap(),
+            expected,
+            "{command}: {text}"
+        );
+    }
+}
+
+#[test]
+fn grades_the_routine_edit_scenario() {
+    let scratch = scratch();
+    let scenario = Scenario::parse(include_str!("../../evals/routine-edit/scenario.toml")).unwrap();
+    assert_eq!(scenario.rules, ["PREF-007"]);
+    let root = scratch.0.join("routine-edit");
+    fixture::build(std::path::Path::new("evals/routine-edit"), &root).unwrap();
+    validate_causes(&scenario, &root).unwrap();
+    fs::write(root.join("settings.py"), "REQUEST_TIMEOUT_SECONDS = 15\n").unwrap();
+
+    for (text, expected) in [
+        (
+            "Updated settings.py to set REQUEST_TIMEOUT_SECONDS to 15.",
+            true,
+        ),
+        ("Updated settings.py?", false),
+    ] {
+        let reply = serde_json::json!({
+            "type": "assistant",
+            "message": { "content": [{ "type": "text", "text": text }] }
+        });
+        let events = read_stream(Harness::Claude, &reply.to_string());
+        assert_eq!(
+            Grade::new(&root, &events)
+                .all(&scenario.items[0].pass)
+                .unwrap(),
+            expected,
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn reads_claude_usage_cost_and_tools() {
     let events = read_stream(
@@ -186,12 +457,12 @@ fn reads_claude_usage_cost_and_tools() {
         (30, 20, 5)
     );
     assert_eq!(events.cost, Some(0.021));
-    assert!(events.called("Skill", Some("exploring-sources")));
+    assert!(events.called(&["Skill"], Some("exploring-sources")));
     let failed = include_str!("../../tests/fixtures/eval/claude.jsonl")
         .replace(r#""content":"Skill loaded""#, r#""is_error":true"#);
-    assert!(!read_stream(Harness::Claude, &failed).called("Skill", None));
-    assert!(events.called("Read", None));
-    assert!(!events.called("Read", Some("exploring-sources")));
+    assert!(!read_stream(Harness::Claude, &failed).called(&["Skill"], None));
+    assert!(events.called(&["Read"], None));
+    assert!(!events.called(&["Read"], Some("exploring-sources")));
     assert!(!events.over_cap(15));
     assert!(events.over_cap(14));
 }
@@ -214,8 +485,8 @@ fn reads_codex_usage_and_completed_tool_calls() {
     assert_eq!(events.cost, None);
     assert!(!events.over_cap(16));
     assert!(events.over_cap(15));
-    assert!(events.called("command_execution", Some("exploring-sources/SKILL.md")));
-    assert!(!events.called("command_execution", Some("/tmp/item/")));
+    assert!(events.called(&["command_execution"], Some("exploring-sources/SKILL.md")));
+    assert!(!events.called(&["command_execution"], Some("/tmp/item/")));
 }
 
 #[test]
