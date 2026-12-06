@@ -39,7 +39,7 @@ pub(super) struct Classification {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Classifications {
-    events: Vec<Classification>,
+    events: Vec<Value>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -180,7 +180,7 @@ pub(super) fn librarian(
     program: &str,
     rules: &str,
     evidence: &Evidence,
-) -> Result<Vec<Classification>, String> {
+) -> Result<Vec<Value>, String> {
     let events: Vec<_> = evidence.events.iter().map(|(hash, event)| json!({
         "hash": hash, "signal": event.signal, "project": event.project, "snippet": event.snippet,
     })).collect();

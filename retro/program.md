@@ -8,7 +8,8 @@ Use noise for routine activity or evidence with no useful lesson.
 Use covered when a shared rule already addresses the problem. Give its ID.
 Use model_handles when the model already follows the behavior reliably.
 Use project_specific for a lesson that applies to one project only.
-For project_specific, give the project from that event. Omit the rule ID.
+Set project to the event's project only for project_specific. Use null for project on every other verdict.
+Omit the rule ID for project_specific.
 Use new_lesson for friction that can teach a new shared lesson.
 
 Write a redacted summary of at most 120 characters on one line.

@@ -106,7 +106,9 @@ case "$model" in
             jq --arg mode "$RETRO_CASE" '
                 {events: map(
                     {hash, verdict: "new_lesson", summary: "Use the shared helper."}
-                    + if $mode == "librarian-noise" and .signal == "compaction" then
+                    + if $mode == "librarian-noise-project" and .signal == "compaction" then
+                        {verdict: "noise", rule_id: null, project, summary: "Routine compaction."}
+                      elif $mode == "librarian-noise" and .signal == "compaction" then
                         {verdict: "noise", summary: "Routine compaction."}
                       elif .project == "project-marker" then
                         {verdict: "project_specific", project, summary: "Keep the local test."}
@@ -117,7 +119,11 @@ case "$model" in
                       elif $mode == "private-name" then
                         {summary: ("Keep the rules in " + .project + ".")}
                       else {} end
-                )} | {is_error: false, subtype: "success", structured_output: .}
+                )}
+                | if $mode == "librarian-bad-items" then
+                    .events |= [.[0], .[0], (.[0] | .hash = "unknown"), (.[1] | del(.summary))]
+                  else . end
+                | {is_error: false, subtype: "success", structured_output: .}
                 | if $mode == "tokens" then . + {
                     session_id: "sample-retro-librarian", result: "example private reply",
                     usage: {input_tokens: 7, cache_creation_input_tokens: 5, cache_read_input_tokens: 3, output_tokens: 2}

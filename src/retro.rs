@@ -548,7 +548,7 @@ fn plan(
     let (librarian, mining_program, editor) = program_sections(&program)?;
     let mut public_ledger = public_before.clone();
     let mut private_ledger = private_before.clone();
-    let classified = classify(cwd, librarian, &rules, &evidence)?;
+    let classified = classify(cwd, librarian, &rules, &evidence, summary)?;
     let (mined, quality) = mining::mine(cwd, state, mining_program, &rules, &mut evidence, &seen)?;
     summary.signal_quality = Some(evidence.add_signal_quality(quality)?);
     summary.mined(&mined, today, &mut public_ledger)?;
@@ -916,40 +916,64 @@ fn classify(
     program: &str,
     rules: &Rules,
     evidence: &Evidence,
+    summary: &mut Summary,
 ) -> Result<Vec<model::Classification>, String> {
     use model::Verdict::{Covered, ProjectSpecific};
     if evidence.events.is_empty() {
         return Ok(Vec::new());
     }
-    let classified = model::librarian(cwd, program, &rules.shared, evidence)?;
-    let mut seen = BTreeSet::new();
+    let reply = model::librarian(cwd, program, &rules.shared, evidence)?;
+    let mut reported = BTreeSet::new();
     let ids: BTreeSet<_> = rules.ids().collect();
-    for entry in &classified {
-        let event = evidence
+    let mut validate = |item: Value| {
+        let invalid = "librarian returned an invalid classification item";
+        let hash = item["hash"].as_str().ok_or(invalid)?;
+        let (hash, event) = evidence
             .events
-            .get(&entry.hash)
+            .get_key_value(hash)
             .ok_or("librarian returned an unknown evidence hash")?;
-        if !seen.insert(&entry.hash) {
-            return Err("librarian classified an event twice".into());
+        if !reported.insert(hash) {
+            return Err("librarian classified an event twice");
         }
+        let entry: model::Classification = serde_json::from_value(item).map_err(|_| invalid)?;
         if entry.verdict == ProjectSpecific {
             if entry.project.is_none()
                 || entry.project != event.project
                 || entry.rule_id.is_some()
                 || !model::one_line(&entry.summary, 120)
             {
-                return Err("invalid project-specific classification".into());
+                return Err("invalid project-specific classification");
             }
         } else if entry.project.is_some()
             || entry.rule_id.as_deref().is_some_and(|id| !ids.contains(id))
             || (entry.verdict == Covered && entry.rule_id.is_none())
             || !model::one_line(&entry.summary, 120)
         {
-            return Err("librarian returned an invalid rule ID or summary".into());
+            return Err("librarian returned an invalid rule ID or summary");
+        }
+        Ok(entry)
+    };
+    let mut classified = Vec::new();
+    let mut reasons = BTreeMap::new();
+    for item in reply {
+        match validate(item) {
+            Ok(entry) => classified.push(entry),
+            Err(reason) => *reasons.entry(reason).or_insert(0) += 1,
         }
     }
-    if seen.len() != evidence.events.len() {
-        return Err("librarian omitted one or more evidence hashes".into());
+    let dropped: usize = reasons.values().sum();
+    let omitted = evidence.events.len() - reported.len();
+    if dropped > 0 || omitted > 0 {
+        let items = if dropped == 1 { "item" } else { "items" };
+        let events = if omitted == 1 { "event" } else { "events" };
+        summary.model_notes.push(format!(
+            "- Librarian: {dropped} invalid {items} dropped, {omitted} {events} omitted."
+        ));
+        summary.model_notes.extend(
+            reasons
+                .into_iter()
+                .map(|(reason, count)| format!("  - {count}: {reason}.")),
+        );
     }
     Ok(classified)
 }
