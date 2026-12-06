@@ -341,9 +341,8 @@ pub(crate) fn report(
 }
 
 pub(crate) fn repos() -> Result<BTreeSet<(String, String)>, String> {
-    let config = local::config_dir()
-        .ok_or("set XDG_CONFIG_HOME or HOME to locate the stats config")?
-        .join("config.toml");
+    let config =
+        local::config_path().ok_or("set XDG_CONFIG_HOME or HOME to locate the stats config")?;
     github::read_repos(&config)
 }
 

@@ -1,11 +1,8 @@
 use super::{Report, Week, ratio};
-use crate::{date, git};
+use crate::{date, git, local};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::fs;
-use std::io;
 use std::path::Path;
-use toml_edit::DocumentMut;
 
 const QUERY: &str = "
 query($owner: String!, $name: String!, $since: GitTimestamp!, $prs: Boolean!,
@@ -120,24 +117,21 @@ pub(super) fn collect(
 }
 
 pub(super) fn read_repos(path: &Path) -> Result<BTreeSet<(String, String)>, String> {
-    let config = match fs::read_to_string(path) {
-        Ok(config) => config,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            eprintln!(
-                "Tip: set repos in $XDG_CONFIG_HOME/kaizen/config.toml (default ~/.config/kaizen/config.toml) to include GitHub counts."
-            );
-            return Ok(BTreeSet::new());
-        }
-        Err(error) => return Err(format!("{}: {error}", path.display())),
+    let Some(config) = local::read_config(path)? else {
+        eprintln!(
+            "Tip: set repos in $XDG_CONFIG_HOME/kaizen/config.toml (default ~/.config/kaizen/config.toml) to include GitHub counts."
+        );
+        return Ok(BTreeSet::new());
     };
-    parse_repos(&config).map_err(|error| format!("{}: {error}", path.display()))
+    let Some(repos) = config.get("repos") else {
+        return Ok(BTreeSet::new());
+    };
+    parse_repos(repos).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn parse_repos(config: &str) -> Result<BTreeSet<(String, String)>, &'static str> {
-    let config = config.parse::<DocumentMut>().map_err(|_| "invalid TOML")?;
-    let repos = config
-        .get("repos")
-        .and_then(toml_edit::Item::as_array)
+fn parse_repos(repos: &toml_edit::Item) -> Result<BTreeSet<(String, String)>, &'static str> {
+    let repos = repos
+        .as_array()
         .ok_or("expected repos = [\"owner/name\", ...]")?;
     repos
         .iter()

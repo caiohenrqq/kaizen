@@ -1,8 +1,8 @@
 mod prompt;
 mod skeleton;
 
-pub(crate) use prompt::{PromptDedup, prompts};
-pub(crate) use skeleton::Skeleton;
+pub(crate) use prompt::{PromptDedup, claude_owner, prompts};
+pub(crate) use skeleton::{Skeleton, text_blocks};
 
 use crate::{date, local};
 use serde_json::Value;
@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_LINE: u64 = 4 * 1024 * 1024;
 
-fn open_regular(path: &Path) -> io::Result<File> {
+pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
     if !path.metadata()?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

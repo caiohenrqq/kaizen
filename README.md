@@ -101,6 +101,14 @@ The installer links the running executable at `~/.local/bin/kaizen`. Keep the so
 
 Agent settings call `kaizen hook <harness>:<event>`. Each captured signal appends one JSON line to `$XDG_STATE_HOME/kaizen/events.jsonl` (default `~/.local/state/kaizen/events.jsonl`). The timestamp is Unix time in milliseconds, and the repo is the Git toplevel basename or null outside Git. Correction snippets contain at most 200 scrubbed characters. Both harnesses record corrections, compaction, and session boundaries. Claude also records a failure loop when the same Bash command reaches three consecutive failures. A successful Bash command resets the streak. Session end clears it, and a later hook expires abandoned state after 24 hours.
 
+Claude advisories default to off. To opt in, add this top-level setting to `$XDG_CONFIG_HOME/kaizen/config.toml` (default `~/.config/kaizen/config.toml`) and rerun `kaizen install`.
+
+```toml
+advisory = ["stop-continue", "who-implements"]
+```
+
+`stop-continue` reminds Claude once per owner turn to start queued work that needs no owner decision. It reads a bounded transcript tail locally. `who-implements` reminds Claude to name the implementer and explain why before the first write. Each name is optional. Removing a name from the setting silences its installed handler. Both reminders use local checks and consume no model tokens to decide whether to fire.
+
 Session end records token counts when the local transcript or rollout provides usage. Kaizen records reported token usage for retro model calls and eval runs. These usage fields contain only numbers.
 
 [`skills/upstream.txt`](skills/upstream.txt) pins upstream skills. Each entry names a GitHub repository, a full 40-character commit SHA and a relative skill directory containing `SKILL.md`. The last path component becomes the skill name. Kaizen uses Git to fetch each pinned commit once into `~/.local/share/kaizen/upstream/<owner>/<repo>/<commit>` and links the selected directories into both user skill folders.
@@ -128,7 +136,7 @@ Run `kaizen retro --daily` from the checkout root for a local preview that skips
 <details>
 <summary><b>Does kaizen collect session data yet?</b></summary>
 
-Yes. Capture runs locally and uses zero model tokens. Each hook returns silently, including when input or state is unavailable.
+Yes. Capture runs locally, uses zero model tokens, and returns silently. Opt-in Claude advisories can add a short reminder to the model context.
 
 </details>
 

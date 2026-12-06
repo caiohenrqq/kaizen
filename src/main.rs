@@ -43,9 +43,6 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let option = args.next().unwrap_or_else(|| "--help".into());
     if option == "hook" {
-        if env::var_os("KAIZEN_RETRO").is_some_and(|value| value == "1") {
-            return ExitCode::SUCCESS;
-        }
         if let (Some(event), None) = (args.next(), args.next())
             && let Some(event) = event.to_str()
         {

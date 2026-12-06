@@ -350,7 +350,7 @@ fn failed_output(output: &Value) -> bool {
         })
 }
 
-pub(super) fn text_blocks(value: &Value) -> String {
+pub(crate) fn text_blocks(value: &Value) -> String {
     if let Some(text) = value.as_str().or_else(|| value["text"].as_str()) {
         return text.into();
     }

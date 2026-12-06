@@ -1,4 +1,4 @@
-use crate::hook::Harness;
+use crate::hook::{Harness, advisory::Advisory, quote_binary};
 use serde::Serialize as _;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -14,15 +14,22 @@ pub(super) fn merge(
     original: Option<&str>,
     harness: Harness,
     binary: &Path,
+    advisories: &[Advisory],
 ) -> Result<(String, Vec<Binding>), String> {
-    let binary = binary
-        .to_str()
-        .ok_or("The hook binary path must be UTF-8.")?;
-    let quoted = format!("'{}'", binary.replace('\'', "'\\''"));
+    let quoted = quote_binary(binary)?;
     let mut contents = original.unwrap_or("{\n}\n").to_owned();
     let mut bindings = Vec::new();
-    for (event, matcher) in harness.bindings() {
-        let command = format!("{quoted} hook {}:{event}", harness.name());
+    let capture = harness.bindings().map(|(event, matcher)| {
+        (
+            event,
+            matcher,
+            format!("{quoted} hook {}:{event}", harness.name()),
+        )
+    });
+    let advisory = advisories
+        .iter()
+        .map(|advisory| (advisory.event(), None, advisory.command(&quoted, false)));
+    for (event, matcher, command) in capture.chain(advisory) {
         let handler = json!({"type": "command", "command": command});
         let mut group = json!({"hooks": [handler]});
         if let Some(matcher) = matcher {

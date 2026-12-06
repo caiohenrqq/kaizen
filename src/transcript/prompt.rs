@@ -63,7 +63,7 @@ pub(crate) fn prompts(
     })
 }
 
-pub(super) fn claude_owner(entry: &Value) -> Option<String> {
+pub(crate) fn claude_owner(entry: &Value) -> Option<String> {
     let content = &entry["message"]["content"];
     (entry["type"] == "user"
         && entry["isSidechain"] != true
