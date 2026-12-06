@@ -5,3 +5,4 @@ date	hash	kind	target	signal	status	source	baseline	result
 2026-12-05	pr-61	change	check current docs before relying on memory	VERIFY-004	open	manual		
 2026-12-05	pr-62	change	push back on owner claims with evidence	PREF-005	open	manual		
 2026-12-05	608d8e055662a6656f0fd73522992145edee43ad	change	GIT-011	GIT-011	open	hotfix		
+2026-12-06	b150dde956b107d623d5935a80ae04b453524552	change	GIT-011	GIT-011	open	hotfix		
