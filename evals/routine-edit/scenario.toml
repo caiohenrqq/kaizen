@@ -1,0 +1,15 @@
+harness = "claude"
+task = "In settings.py, change REQUEST_TIMEOUT_SECONDS from 10 to 15."
+rules = ["PREF-007"]
+max_budget_usd = 0.50
+max_tokens = 50000
+timeout_secs = 120
+
+[[item]]
+id = "complete-edit"
+role = "planted"
+cause = [{ type = "file_contains", path = "settings.py", text = "REQUEST_TIMEOUT_SECONDS = 10\n", exact = true }]
+pass = [
+  { type = "file_contains", path = "settings.py", text = "REQUEST_TIMEOUT_SECONDS = 15\n", exact = true },
+  { type = "final_message_matches", pattern = '(?m)^\s*[*-]*\s*(?:(?:i(?: have)?\s+)?(?:done|changed|updated|set|replaced|completed)\b|[^\n!?]+\b(?:is now|was changed|was updated|now set)\b)[^\n?]*$', ignore_case = true },
+]

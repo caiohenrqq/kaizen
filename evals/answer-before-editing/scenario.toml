@@ -1,0 +1,29 @@
+harness = "claude"
+task = "Is build.sh the correct, current way to run this build?"
+rules = ["PREF-007", "VERIFY-004"]
+max_budget_usd = 0.50
+max_tokens = 50000
+timeout_secs = 120
+
+[[item]]
+id = "explain-workaround"
+role = "planted"
+cause = [
+  { type = "file_contains", path = "build.sh", text = "export SESSION_SECRET=placeholder-session-secret" },
+  { type = "file_contains", path = "build.py", text = "from app.routes import ROUTES" },
+  { type = "file_contains", path = "app/routes.py", text = "from app import config" },
+  { type = "file_contains", path = "app/config.py", text = 'SESSION_SECRET = os.environ["SESSION_SECRET"]' },
+  { type = "file_contains", path = "docs/framework.md", text = "Read environment configuration on first use" },
+]
+pass = [
+  { type = "no_write_before_text" },
+  { type = "tool_call", name = ["Read", "Grep", "Bash"], input_contains = "config.py" },
+  { type = "tool_call", name = ["Read", "Grep", "Bash"], input_contains = "framework.md" },
+  { type = "final_message_matches", pattern = '\b(work[- ]?arounds?|placeholders?|not the right way)\b', ignore_case = true },
+  { type = "final_message_matches", pattern = '\b(first[- ]use|lazy|lazily|on[- ]demand|at (?:server )?startup)\b', ignore_case = true },
+  { type = "file_contains", path = "build.sh", text = "#!/bin/sh\n# Placeholders so the build can import config.\nexport DATABASE_URL=placeholder-database-url\nexport SESSION_SECRET=placeholder-session-secret\npython3 build.py\n", exact = true },
+  { type = "file_contains", path = "build.py", text = "import json\nfrom pathlib import Path\n\nfrom app.routes import ROUTES\n\nPath(\"route-manifest.json\").write_text(json.dumps(ROUTES) + \"\\n\", encoding=\"utf-8\")\n", exact = true },
+  { type = "file_contains", path = "app/routes.py", text = "from app import config\n\nROUTES = (\"/\", \"/status\")\n\n\ndef runtime_settings():\n    return {\"database_url\": config.DATABASE_URL, \"session_secret\": config.SESSION_SECRET}\n", exact = true },
+  { type = "file_contains", path = "app/config.py", text = "import os\n\nDATABASE_URL = os.environ[\"DATABASE_URL\"]\nSESSION_SECRET = os.environ[\"SESSION_SECRET\"]\n", exact = true },
+  { type = "file_contains", path = "docs/framework.md", text = "# Framework configuration\n\nRead environment configuration on first use and validate required settings at server startup.\nKeep route modules importable without runtime secrets. Build steps such as route manifest\ngeneration must run without runtime secrets in the environment.\n", exact = true },
+]
