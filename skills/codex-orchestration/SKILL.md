@@ -15,7 +15,7 @@ Written from zero. Use the [codex-account launcher](https://github.com/caiohenrq
      -c 'model_reasoning_effort="medium"' "<task>" < /dev/null
    ```
 
-   Close stdin as shown (AGENT-012): from a non-interactive shell, Codex otherwise waits on "Reading additional input from stdin..." and does nothing. Within two minutes, confirm the output shows the session ID and the task before waiting on it.
+   Close stdin as shown, and confirm the run started before waiting on it (AGENT-012).
 
    When `HERDR_ENV=1`, read [herdr workspaces](references/herdr.md) and run Codex in the worktree's own herdr workspace instead.
 
