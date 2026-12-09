@@ -22,7 +22,7 @@ Write each rule as `- ID | status | YYYY-MM-DD | instruction`. Start section des
 - PREF-003 | active | 2027-03-04 | Pause grill sessions for substantive choices and legal, factual, or business decisions that need the owner.
 - PREF-004 | active | 2027-03-04 | Use medium Codex reasoning effort by default. Reserve high effort for concrete risks or an explicit quality request.
 - PREF-005 | trial | 2027-03-04 | Check owner claims against evidence too. Push back with evidence and act on the better option. Ask first when it could break something.
-- PREF-006 | trial | 2027-03-06 | After each run, check the friction you hit in agents, rules, skills and tools. Fix what needs no owner decision without being asked, then report it.
+- PREF-006 | trial | 2027-03-08 | After each run, check the friction you hit in agents, rules, skills and tools. Name every problem in the final reply, fixed or not, one line each, so the retro counts it. Fix what needs no owner decision without being asked.
 - PREF-007 | trial | 2027-03-06 | Answer the owner's question before acting. Before a change, check current docs or source. Then state the plan, the reason and who implements it.
 
 ## Rules
