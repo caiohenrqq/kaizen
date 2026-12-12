@@ -130,3 +130,11 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Pinned design skills
+
+Pinned in `skills/upstream.txt` and fetched unmodified at install time. No file is copied into this repository.
+
+- `skills/frontend-design` from https://github.com/anthropics/skills (Apache License 2.0)
+- `skills/apple-design` from https://github.com/emilkowalski/skills (MIT License, Copyright (c) 2026 Emil Kowalski)
+- `skills/web-design-guidelines` from https://github.com/vercel-labs/agent-skills (MIT License, as stated in its README)

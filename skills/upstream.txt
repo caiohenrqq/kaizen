@@ -7,3 +7,6 @@ mattpocock/skills 6f7f7831a625f040a8e06a0e7954826b87ce775a skills/productivity/h
 mattpocock/skills 6f7f7831a625f040a8e06a0e7954826b87ce775a skills/engineering/setup-matt-pocock-skills
 mattpocock/skills 6f7f7831a625f040a8e06a0e7954826b87ce775a skills/engineering/to-spec
 mattpocock/skills 6f7f7831a625f040a8e06a0e7954826b87ce775a skills/engineering/to-tickets
+anthropics/skills c82f95bc9d46711013adb11f692bcd915f559ce0 skills/frontend-design
+emilkowalski/skills 8191efe18fc813cc77854c0b7dc10960d18130fa skills/apple-design
+vercel-labs/agent-skills 18e8440f8e9eebe072fe1617bf19af957e942a97 skills/web-design-guidelines
