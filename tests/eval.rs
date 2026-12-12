@@ -402,23 +402,24 @@ fn fails_claude_arm_above_recorded_usage_cap() {
 #[test]
 fn times_out_and_cleans_both_arms() {
     let fixture = Fixture::new();
+    let scratch = fixture.root.join("scratch");
+    fs::create_dir(&scratch).unwrap();
     fixture.add_scenario(
         "slow",
         &SCENARIO.replace("secs = 10", "secs = 1"),
         "timeout",
     );
-    let output = fixture.eval(&["slow", "--json"]);
+    let output = fixture
+        .eval_command(&["slow", "--json"])
+        .env("TMPDIR", &scratch)
+        .output()
+        .unwrap();
     assert_eq!(output.status.code(), Some(2));
     let report = machine_report(&output);
-    assert_eq!(
-        report[0]["candidate"]["errors"][0],
-        "timed out: waiting on child"
-    );
-    assert_eq!(
-        report[0]["base"]["errors"][0],
-        "timed out: waiting on child"
-    );
-    fixture.verify_cleaned(2);
+    for arm in ["candidate", "base"] {
+        assert_eq!(report[0][arm]["errors"][0], "timed out");
+    }
+    assert!(fs::read_dir(scratch).unwrap().next().is_none());
 }
 
 #[test]

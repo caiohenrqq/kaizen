@@ -150,7 +150,6 @@ JSON
     wait
     ;;
   timeout)
-    echo "waiting on child" >&2
     sleep 30 &
     wait
     ;;
