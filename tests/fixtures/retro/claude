@@ -49,10 +49,21 @@ case "$model" in
         if [ -n "$prompts" ]; then
             printf '%s\n' "$prompts" | jq -e 'length' >> "$FIXTURE_ROOT/classifier-batches"
             printf '%s\n' "$prompts" | jq -e --argjson schema "${11}" '
-              length as $count | $schema.properties.corrections | [.minItems, .maxItems] == [$count, $count]' >/dev/null
-            printf '%s\n' "$prompts" | jq '
+              length as $count | [.[].id] == [range(1; $count + 1)] and
+              ($schema.properties.corrections |
+               [.minItems, .maxItems] == [$count, $count] and
+               .items.required == ["id", "correction"])' >/dev/null
+            printf '%s\n' "$prompts" | jq --arg mode "${FIXTURE_CORRECTION_REPLY:-}" \
+                --argjson call "$(wc -l < "$FIXTURE_ROOT/classifier-batches")" '
               {is_error: false, subtype: "success", total_cost_usd: 0.0123, modelUsage: {"example-sonnet": {}},
-               structured_output: {corrections: map(startswith("Rejeito"))}}'
+               structured_output: {corrections: (map({id, correction: (.text | startswith("Rejeito"))}) | reverse)}}
+              | if $mode != "" then . + {session_id: "fixture-classifier-\($call)",
+                  usage: {input_tokens: 13, output_tokens: 5}} else . end
+              | if ($mode == "duplicate" or $mode == "invalid-twice") and $call == 1 then
+                    .structured_output.corrections[1].id = .structured_output.corrections[0].id
+                elif ($mode == "missing" and $call == 1) or $mode == "invalid-twice" then
+                    .structured_output.corrections |= .[:-1]
+                else . end'
             exit
         fi
         trial_events=$(printf '%s\n' "$prompt" | sed -n '/^<trial-events>$/,/^<\/trial-events>$/p' | sed '1d;$d')

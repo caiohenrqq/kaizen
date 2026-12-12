@@ -2362,6 +2362,74 @@ fn published_baseline_skips_when_gate_spends_the_budget() {
     f.assert_clean();
 }
 
+fn correction_eval(f: &Fixture, reply: &str) -> Output {
+    let labels = f.state.join("labels");
+    fs::create_dir_all(&labels).unwrap();
+    fs::write(labels.join("corrections.jsonl"),
+        "{\"text\":\"Rejeito esta cor.\",\"correction\":true}\n{\"text\":\"Choose a color.\",\"correction\":false}\n").unwrap();
+    f.cmd(env!("CARGO_BIN_EXE_kaizen"))
+        .current_dir(&f.repo)
+        .env("RETRO_CASE", "correction-classifier")
+        .env("FIXTURE_CORRECTION_REPLY", reply)
+        .args(["eval", "--corrections"])
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn retries_duplicate_or_missing_correction_ids_and_totals_both_costs() {
+    for reply in ["duplicate", "missing"] {
+        let f = Fixture::new();
+        let score = success(correction_eval(&f, reply));
+        assert!(
+            score.contains("Precision 1.000  Recall 1.000  Cost $0.0246"),
+            "{score}"
+        );
+        assert_eq!(
+            fs::read_to_string(f.root.join("classifier-batches")).unwrap(),
+            "2\n2\n"
+        );
+    }
+}
+
+#[test]
+fn rejects_two_invalid_correction_replies_with_counts_only() {
+    let f = Fixture::new();
+    let output = correction_eval(&f, "invalid-twice");
+    assert!(!output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap().trim(),
+        "correction classifier needs one verdict per ID for 2 prompts, got invalid replies with 2 and 1 items"
+    );
+    assert_eq!(
+        fs::read_to_string(f.root.join("classifier-batches")).unwrap(),
+        "2\n2\n"
+    );
+    assert!(!f.state.join("evals.jsonl").exists());
+}
+
+#[test]
+fn weekly_correction_retry_records_usage_for_both_calls() {
+    let f = Fixture::new();
+    let codex_home = correction_sessions(&f);
+    success(
+        f.retro_command("correction-classifier", &["--dry-run"])
+            .env("CODEX_HOME", codex_home)
+            .env("FIXTURE_CORRECTION_REPLY", "duplicate")
+            .output()
+            .unwrap(),
+    );
+    let log = fs::read_to_string(f.state.join("events.jsonl")).unwrap();
+    let calls: Vec<_> = log
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|event| event["signal"] == "session_usage" && event["retro"] == true)
+        .map(|event| event["session_id"].as_str().unwrap().to_owned())
+        .filter(|session| session.starts_with("fixture-classifier-"))
+        .collect();
+    assert_eq!(calls, ["fixture-classifier-1", "fixture-classifier-2"]);
+}
+
 #[test]
 fn scores_and_deduplicates_corrections_before_using_them_in_friction() {
     let f = Fixture::new();
@@ -2375,20 +2443,7 @@ fn scores_and_deduplicates_corrections_before_using_them_in_friction() {
         let report: serde_json::Value = serde_json::from_str(&success(output)).unwrap();
         report["weeks"][0].clone()
     };
-    let labels = f.state.join("labels");
-    fs::create_dir(&labels).unwrap();
-    fs::write(labels.join("corrections.jsonl"),
-        "{\"text\":\"Rejeito esta cor.\",\"correction\":true}\n{\"text\":\"Choose a color.\",\"correction\":false}\n").unwrap();
-    let eval = || {
-        success(
-            f.cmd(env!("CARGO_BIN_EXE_kaizen"))
-                .current_dir(&f.repo)
-                .env("RETRO_CASE", "correction-classifier")
-                .args(["eval", "--corrections"])
-                .output()
-                .unwrap(),
-        )
-    };
+    let eval = || success(correction_eval(&f, ""));
     let score = eval();
     assert!(score.contains("Precision 1.000"));
     assert!(score.contains("Recall 1.000"));
