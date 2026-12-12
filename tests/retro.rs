@@ -1005,6 +1005,16 @@ fn cleans_up_a_failed_post_checkout_hook() {
 }
 
 #[test]
+fn waits_for_the_network_before_the_first_fetch() {
+    let f = Fixture::new();
+    let output = f.retro("offline-at-boot", &["--dry-run"]);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Network is not ready."));
+    success(output);
+    assert!(f.root.join("online").exists());
+    f.assert_no_publish();
+}
+
+#[test]
 fn stops_on_an_open_retro_or_an_held_lock() {
     let f = Fixture::new();
     failure(f.retro("open-retro", &[]), "open retro PR");

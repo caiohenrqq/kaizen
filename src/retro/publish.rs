@@ -5,6 +5,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
 use toml_edit::{DocumentMut, Item, Value as TomlValue};
 
 const BASE: &str = "main";
@@ -66,7 +68,7 @@ impl<'a> Checkout<'a> {
         if git_at(root, &["rev-parse", "--show-prefix"])? != "\n" {
             return Err("Run kaizen retro from the checkout root.".into());
         }
-        let base = fetch(root)?;
+        let base = fetch_when_online(root)?;
         let origin = git_at(root, &["remote", "get-url", "origin"])?
             .trim_end()
             .to_owned();
@@ -915,6 +917,26 @@ fn revision(cwd: &Path, reference: &str) -> Result<String, String> {
         return Err("invalid Git revision".into());
     }
     Ok(hash.into())
+}
+
+/// Waits up to four minutes for the network, because systemd starts missed timers at boot.
+fn fetch_when_online(cwd: &Path) -> Result<String, String> {
+    const OFFLINE: [&str; 4] = [
+        "Could not resolve host",
+        "Temporary failure in name resolution",
+        "Network is unreachable",
+        "No route to host",
+    ];
+    for seconds in [1, 2, 4, 8, 15, 30, 60, 60, 60] {
+        match fetch(cwd) {
+            Err(error) if OFFLINE.iter().any(|reason| error.contains(reason)) => {
+                eprintln!("Network is not ready. Retrying in {seconds}s.");
+                thread::sleep(Duration::from_secs(seconds));
+            }
+            result => return result,
+        }
+    }
+    fetch(cwd)
 }
 
 fn fetch(cwd: &Path) -> Result<String, String> {
