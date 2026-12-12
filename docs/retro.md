@@ -10,6 +10,8 @@ The preview runs the retro's evidence and model steps and skips every eval scena
 
 The daily report is saved to `$XDG_STATE_HOME/kaizen/retro-daily-YYYY-MM-DD.md`. The newest seven dated reports are kept. A rerun replaces the report for that date. The default state directory is `~/.local/state/kaizen`. Only failures trigger a desktop notification.
 
+Systemd runs a missed timer at the next boot. The retro then waits up to four minutes for the network and retries a failure notification for one minute. A retro that starts while another is running waits for it to finish.
+
 ## Weekly preview and publish
 
 The other persistent timer runs `kaizen retro` at 17:00 local time on Friday. `kaizen retro --dry-run` previews the weekly diff and includes the eval gate results.
