@@ -32,7 +32,10 @@ pub(crate) fn classify<'a>(
     let texts: Vec<_> = texts.collect();
     let schema = json!({
         "type": "object",
-        "properties": {"corrections": {"type": "array", "items": {"type": "boolean"}}},
+        "properties": {"corrections": {
+            "type": "array", "items": {"type": "boolean"},
+            "minItems": texts.len(), "maxItems": texts.len()
+        }},
         "required": ["corrections"],
         "additionalProperties": false
     });
