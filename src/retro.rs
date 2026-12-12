@@ -446,7 +446,9 @@ fn execute(
     }
     let cwd = &checkout.path;
     let mut plan = plan(checkout, state, today, before, summary, mode)?;
-    summary.upstream = upstream::changes(cwd)?;
+    // Upstream changes only inform the report, so a failed lookup must not stop the retro.
+    summary.upstream = upstream::changes(cwd)
+        .unwrap_or_else(|error| vec![format!("Upstream check failed: {error}")]);
     if mode == Mode::Publish
         && let Some(quality) = summary.signal_quality
     {

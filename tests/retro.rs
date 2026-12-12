@@ -1034,6 +1034,20 @@ fn retries_a_failure_notification_until_the_desktop_is_ready() {
 }
 
 #[test]
+fn reports_a_failed_upstream_check_without_stopping() {
+    let f = Fixture::new();
+    f.evidence();
+    f.write(
+        "skills/upstream.txt",
+        &format!("example/demo {} demo\n", "1".repeat(40)),
+    );
+    f.commit("Pin an example path", &days_ago(0));
+    let output = success(f.retro("upstream-timeout", &["--dry-run"]));
+    assert!(output.contains("Upstream check failed: gh api for upstream comparison failed"));
+    f.assert_no_publish();
+}
+
+#[test]
 fn waits_for_a_running_retro() {
     let f = Fixture::new();
     let lock = File::options()
