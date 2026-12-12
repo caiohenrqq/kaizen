@@ -176,11 +176,14 @@ fn lock(state: &Path) -> Result<fs::File, String> {
         .mode(0o600)
         .open(state.join("retro.lock"))
         .map_err(|error| format!("cannot open retro lock: {error}"))?;
+    let failed = |error: &std::io::Error| format!("cannot lock retro state: {error}");
     // Keep the lock file in place so every process locks the same inode.
-    file.try_lock().map_err(|error| match error {
-        TryLockError::WouldBlock => "another retro is running".into(),
-        TryLockError::Error(error) => format!("cannot lock retro state: {error}"),
-    })?;
+    match file.try_lock() {
+        Ok(()) => return Ok(file),
+        Err(TryLockError::WouldBlock) => eprintln!("Waiting for another retro to finish."),
+        Err(TryLockError::Error(error)) => return Err(failed(&error)),
+    }
+    file.lock().map_err(|error| failed(&error))?;
     Ok(file)
 }
 

@@ -1,7 +1,7 @@
 use serde_json::json;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output};
@@ -1015,19 +1015,38 @@ fn waits_for_the_network_before_the_first_fetch() {
 }
 
 #[test]
-fn stops_on_an_open_retro_or_an_held_lock() {
+fn stops_on_an_open_retro() {
     let f = Fixture::new();
     failure(f.retro("open-retro", &[]), "open retro PR");
+    let notification = fs::read_to_string(f.root.join("notification")).unwrap();
+    assert!(notification.starts_with("critical\nkaizen retro\nFailed:"));
+    f.assert_no_publish();
+}
+
+#[test]
+fn waits_for_a_running_retro() {
+    let f = Fixture::new();
     let lock = File::options()
-        .read(true)
+        .create(true)
+        .truncate(false)
         .write(true)
         .open(f.state.join("retro.lock"))
         .unwrap();
     lock.lock().unwrap();
-    failure(f.retro("happy", &[]), "another retro is running");
-    let notification = fs::read_to_string(f.root.join("notification")).unwrap();
-    assert!(notification.starts_with("critical\nkaizen retro\nFailed:"));
-    assert!(notification.ends_with("critical\nkaizen retro\nanother retro is running\n"));
+    let mut child = f
+        .retro_command("empty", &["--dry-run"])
+        .stdout(process::Stdio::piped())
+        .stderr(process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    // Hold the pipe open, because the retro may still write to stderr.
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    stderr.read_line(&mut line).unwrap();
+    assert_eq!(line, "Waiting for another retro to finish.\n");
+    assert!(child.try_wait().unwrap().is_none());
+    drop(lock);
+    success(child.wait_with_output().unwrap());
     f.assert_no_publish();
 }
 
