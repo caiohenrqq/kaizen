@@ -44,6 +44,8 @@ case "$model" in
         prompts=$(printf '%s\n' "$prompt" | sed -n '/^<prompt-data>$/,/^<\/prompt-data>$/p' | sed '1d;$d')
         if [ -n "$prompts" ]; then
             printf '%s\n' "$prompts" | jq -e 'length' >> "$FIXTURE_ROOT/classifier-batches"
+            printf '%s\n' "$prompts" | jq -e --argjson schema "${11}" '
+              length as $count | $schema.properties.corrections | [.minItems, .maxItems] == [$count, $count]' >/dev/null
             printf '%s\n' "$prompts" | jq '
               {is_error: false, subtype: "success", total_cost_usd: 0.0123, modelUsage: {"example-sonnet": {}},
                structured_output: {corrections: map(startswith("Rejeito"))}}'
