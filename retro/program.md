@@ -45,7 +45,8 @@ Delete a redundant rule only after it has been on probation.
 Prefer remove, then check, then standard, then project, then add or reword.
 Use remove to eliminate a cause, check for a kaizen check, and standard for a review standard.
 Use project for one project's lessons. Cite evidence from that project only.
-Use a stable, redacted slug as the id for an issue operation.
+Use a stable, redacted slug as the id for an issue operation. Use only letters, digits, and hyphens, and at most 80 characters.
+Use each id once per reply.
 For add and reword, give one short cheaper reason each for remove, check, standard, and project.
 Give a signal for each operation except renew. Use a rule ID or a listed finding key.
 A repeated kind and target needs evidence dated after its rejection.

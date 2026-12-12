@@ -437,11 +437,7 @@ fn publishes_and_tags_the_exact_release_merge_without_rejudging() {
 fn rejects_the_whole_batch_at_each_model_boundary() {
     for (case, expected) in [
         ("too-many", "more than 5"),
-        ("missing-evidence", "2 distinct new lesson hashes"),
-        ("project-evidence", "2 distinct new lesson hashes"),
         ("core", "only the owner may change Core"),
-        ("invalid-id", "existing category"),
-        ("delete-active", "only from probation"),
         ("invalid-json", "invalid JSON"),
     ] {
         let f = Fixture::new();
@@ -455,7 +451,36 @@ fn rejects_the_whole_batch_at_each_model_boundary() {
 }
 
 #[test]
-fn rejects_reusing_the_id_of_a_deleted_rule() {
+fn drops_each_invalid_proposal_and_reports_why() {
+    let f = Fixture::new();
+    f.evidence();
+    f.log_event(0, 3, "failure_loop", "project-marker");
+    for (case, expected) in [
+        ("missing-evidence", "2 distinct new lesson hashes"),
+        ("project-evidence", "2 distinct new lesson hashes"),
+        ("invalid-id", "existing category"),
+        ("delete-active", "only from probation"),
+    ] {
+        let output = success(f.retro(case, &["--dry-run"]));
+        assert!(output.contains("- Editor: dropped "), "{case}");
+        assert!(output.contains(expected), "{case}");
+        f.assert_no_publish();
+    }
+    let long = format!("text:{}.", ["word"; 21].join(" "));
+    let output = success(f.retro(&long, &["--dry-run"]));
+    assert!(output.contains("- Editor: dropped add. CODE-003: "));
+    assert!(!output.contains("CODE-003 | trial"));
+    let output = success(f.retro("mixed-batch", &["--dry-run"]));
+    assert!(output.contains("dropped check. The target needs a redacted slug"));
+    assert!(output.contains("dropped add. CODE-003 is repeated."));
+    assert!(!output.contains("Unsafe target"));
+    assert!(output.contains("CODE-003 | trial"));
+    assert!(output.contains("Would open check"));
+    f.assert_no_publish();
+}
+
+#[test]
+fn drops_an_add_that_reuses_the_id_of_a_deleted_rule() {
     let f = Fixture::new();
     f.write(
         PROBATION,
@@ -465,10 +490,9 @@ fn rejects_reusing_the_id_of_a_deleted_rule() {
     f.write(PROBATION, "");
     f.commit("Delete the rule", &days_ago(7));
     f.evidence();
-    failure(
-        f.retro("historical-id", &[]),
-        "already appears in rule history",
-    );
+    let output = success(f.retro("historical-id", &["--dry-run"]));
+    assert!(output.contains("CODE-003 already appears in rule history"));
+    assert!(!output.contains("CODE-003 | trial"));
     f.assert_no_publish();
 }
 
@@ -616,7 +640,10 @@ fn daily_retains_the_seven_newest_dated_summaries_and_notifies_on_failure() {
     let unrelated = f.state.join("retro-daily-notes.md");
     fs::write(&unrelated, "notes").unwrap();
     f.evidence();
-    failure(f.daily("invalid-id", "2026-12-03"), "existing category");
+    failure(
+        f.daily("core", "2026-12-03"),
+        "only the owner may change Core",
+    );
     let notification = fs::read_to_string(f.root.join("notification")).unwrap();
     assert_eq!(notification.lines().count(), 3);
     assert!(notification.starts_with("critical\nkaizen retro\nFailed:"));
@@ -714,9 +741,7 @@ fn rejects_matching_phrases_configured_repo_names_and_git_email() {
     f.git(&["config", "user.email", &email]);
     for case in ["copied-rule", "configured-repo", "git-email"] {
         let output = success(f.retro(case, &["--dry-run"]));
-        assert!(
-            output.contains("dropped add CODE-003. It requires a redacted one-line instruction.")
-        );
+        assert!(output.contains("dropped add. CODE-003 requires a redacted one-line instruction."));
         f.assert_no_publish();
     }
 }
@@ -1987,7 +2012,7 @@ fn keeps_valid_proposals_when_one_has_unsafe_wording() {
     let f = Fixture::new();
     f.evidence();
     let output = success(f.retro("one-unsafe", &["--dry-run"]));
-    assert!(output.contains("dropped add CODE-003. It requires a redacted one-line reason."));
+    assert!(output.contains("dropped add. CODE-003 requires a redacted one-line reason."));
     assert!(output.contains("Would open check"));
     assert!(!output.contains("Reuse the common helper."));
     f.assert_no_publish();
@@ -2004,7 +2029,7 @@ fn drops_issues_with_secrets_before_publish() {
             .output()
             .unwrap(),
     );
-    assert!(output.contains("dropped check helper-check. It requires a redacted one-line reason."));
+    assert!(output.contains("dropped check. helper-check requires a redacted one-line reason."));
     assert!(!output.contains(&secret));
     assert!(!f.root.join("issue-body.md").exists());
     assert!(!f.summary().1.contains(&secret));
@@ -2015,16 +2040,14 @@ fn drops_issues_with_secrets_before_publish() {
 fn requires_cheaper_reasons_and_a_probation_move_at_the_line_cap() {
     let f = Fixture::new();
     f.evidence();
-    failure(f.retro("no-cheaper", &["--dry-run"]), "cheaper reason");
-    assert!(
-        success(f.retro("empty-cheaper", &["--dry-run"]))
-            .contains("dropped add CODE-003. It requires a redacted one-line cheaper reason.")
-    );
-    for case in ["no-signal", "unknown-signal"] {
-        failure(
-            f.retro(case, &["--dry-run"]),
-            "requires a redacted finding key",
+    for case in ["no-cheaper", "empty-cheaper"] {
+        assert!(
+            success(f.retro(case, &["--dry-run"]))
+                .contains("dropped add. CODE-003 requires a short redacted cheaper reason")
         );
+    }
+    for case in ["no-signal", "unknown-signal"] {
+        assert!(success(f.retro(case, &["--dry-run"])).contains("requires a redacted finding key"));
     }
     let mut shared = INITIAL.to_owned();
     for index in 0..150 - shared.lines().count() {
@@ -2055,9 +2078,8 @@ fn rejects_repeated_operations_until_they_cite_newer_evidence() {
     f.commit("Remember a rejected check", &days_ago(1));
     f.log_event(2, 1, "failure_loop", "sample");
     f.log_event(1, 2, "failure_loop", "sample");
-    failure(
-        f.retro("check", &["--dry-run"]),
-        "matches a rejected check operation",
+    assert!(
+        success(f.retro("check", &["--dry-run"])).contains("matches a rejected check operation")
     );
     f.log_event(0, 3, "failure_loop", "sample");
     assert!(success(f.retro("check", &["--dry-run"])).contains("Would open check"));

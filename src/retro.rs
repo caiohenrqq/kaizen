@@ -286,41 +286,43 @@ impl Plan {
     ) -> Result<(), String> {
         let cwd = &checkout.path;
         let today = input.today;
-        let evidence = input.evidence;
-        let project_lessons: BTreeMap<_, _> = input
-            .classified
-            .iter()
-            .filter_map(|entry| {
-                entry
-                    .project
-                    .as_deref()
-                    .map(|project| (entry.hash.as_str(), project))
-            })
-            .collect();
-        let mut dates: BTreeMap<_, _> = input
-            .lessons
-            .iter()
-            .map(|entry| (entry.hash.as_str(), evidence.events[&entry.hash].day))
-            .collect();
-        dates.extend(input.mined.iter().filter_map(|item| {
-            item.keys
-                .values()
-                .max()
-                .map(|&stamp| (item.hash.as_str(), date::day_from_millis(stamp)))
-        }));
-        dates.extend(
-            project_lessons
-                .keys()
-                .map(|&hash| (hash, evidence.events[hash].day)),
-        );
+        let (project_lessons, dates) = lesson_sources(input);
         let edit = Edit::new(&self.rules, input.due, today);
-        let destinations =
-            validate_operations(proposals, operations, &dates, &project_lessons, input)?;
-        line_cap(&self.before, proposals.iter())?;
-        let previews = self
-            .rules
-            .validate_proposals(proposals, input.judges, &edit)?;
-        rules::reject_reused_ids(cwd, &checkout.base, proposals)?;
+        reject_batch(proposals, &self.rules)?;
+        let past_ids = rules::past_ids(cwd, &checkout.base, proposals)?;
+        let mut used = BTreeSet::new();
+        let mut destinations = Vec::new();
+        let mut previews = Vec::new();
+        for proposal in proposals {
+            let id = &proposal.id;
+            let checked = validate_operation(proposal, operations, &dates, &project_lessons, input)
+                .and_then(|repo| {
+                    if used.contains(id) {
+                        return Err(format!("{id} is repeated"));
+                    }
+                    if proposal.op.issue() {
+                        destinations.push((proposal, repo));
+                        return Ok(());
+                    }
+                    if proposal.op == model::Kind::Add && past_ids.contains(id) {
+                        return Err(format!(
+                            "{id} already appears in rule history. Use an unused ID"
+                        ));
+                    }
+                    previews.push((proposal, self.rules.preview(proposal, input.judges, &edit)?));
+                    Ok(())
+                });
+            match checked {
+                Ok(()) => {
+                    used.insert(id);
+                }
+                Err(error) => summary.local.push(format!(
+                    "- Editor: dropped {}. {error}.",
+                    proposal.op.label()
+                )),
+            }
+        }
+        line_cap(&self.before, previews.iter().map(|(proposal, _)| *proposal))?;
         let mut accepted = if mode == Mode::Daily {
             previews.into_iter().map(|(proposal, _)| proposal).collect()
         } else {
@@ -626,7 +628,6 @@ fn plan(
             && operations.grades.is_empty(),
         || editor_input(cwd, &input, &operations),
     )?;
-    let proposals = drop_unsafe_wording(proposals, &evidence, summary);
     let mut plan = Plan {
         before,
         rules,
@@ -676,56 +677,44 @@ fn line_cap<'a>(
     Ok(())
 }
 
-/// Drops proposals with unsafe wording so one slip cannot discard the batch.
-/// Evidence, Core and other structural violations still reject the whole batch.
-fn drop_unsafe_wording(
-    proposals: Vec<model::Proposal>,
-    evidence: &Evidence,
-    summary: &mut Summary,
-) -> Vec<model::Proposal> {
-    proposals
-        .into_iter()
-        .filter(|proposal| {
-            let field = if !evidence.public_text(&proposal.reason, model::REASON_LIMIT) {
-                "reason"
-            } else if proposal
-                .text
+type ProjectLessons<'a> = BTreeMap<&'a str, &'a str>;
+type EvidenceDays<'a> = BTreeMap<&'a str, u64>;
+
+/// Maps citable evidence hashes to their project, for project lessons, and to their day.
+fn lesson_sources<'a>(input: &EditorInput<'a>) -> (ProjectLessons<'a>, EvidenceDays<'a>) {
+    let evidence = input.evidence;
+    let project_lessons: BTreeMap<_, _> = input
+        .classified
+        .iter()
+        .filter_map(|entry| {
+            entry
+                .project
                 .as_deref()
-                .is_some_and(|text| !evidence.public_text(text, model::TEXT_LIMIT))
-            {
-                "instruction"
-            } else if proposal
-                .cheaper
-                .as_ref()
-                .is_some_and(|reasons| !reasons.valid(evidence))
-            {
-                "cheaper reason"
-            } else {
-                return true;
-            };
-            let id = if evidence.public_text(&proposal.id, 80) {
-                &proposal.id
-            } else {
-                "unnamed"
-            };
-            summary.local.push(format!(
-                "- Editor: dropped {} {id}. It requires a redacted one-line {field}.",
-                proposal.op.label()
-            ));
-            false
+                .map(|project| (entry.hash.as_str(), project))
         })
-        .collect()
+        .collect();
+    let mut dates: BTreeMap<_, _> = input
+        .lessons
+        .iter()
+        .map(|entry| (entry.hash.as_str(), evidence.events[&entry.hash].day))
+        .collect();
+    dates.extend(input.mined.iter().filter_map(|item| {
+        item.keys
+            .values()
+            .max()
+            .map(|&stamp| (item.hash.as_str(), date::day_from_millis(stamp)))
+    }));
+    dates.extend(
+        project_lessons
+            .keys()
+            .map(|&hash| (hash, evidence.events[hash].day)),
+    );
+    (project_lessons, dates)
 }
 
-fn validate_operations<'a>(
-    proposals: &'a [model::Proposal],
-    operations: &Operations,
-    dates: &BTreeMap<&str, u64>,
-    project_lessons: &BTreeMap<&str, &str>,
-    input: &EditorInput<'_>,
-) -> Result<Vec<(&'a model::Proposal, Option<String>)>, String> {
+/// These errors suggest the whole reply is unsafe, so they stop the retro.
+fn reject_batch(proposals: &[model::Proposal], rules: &Rules) -> Result<(), String> {
     use model::Kind;
-    let evidence = input.evidence;
     if proposals
         .iter()
         .filter(|proposal| proposal.op != Kind::Renew)
@@ -734,63 +723,81 @@ fn validate_operations<'a>(
     {
         return Err("editor proposed more than 5 changes".into());
     }
-    let mut destinations = Vec::new();
-    let mut used = BTreeSet::new();
-    for proposal in proposals {
-        let id = &proposal.id;
-        if !used.insert(id) {
-            return Err("editor used an invalid or repeated rule ID or operation target".into());
-        }
-        let hashes: BTreeSet<_> = proposal.evidence.iter().map(String::as_str).collect();
-        let repo = if proposal.op == Kind::Project {
-            let Some(project) = hashes.first().and_then(|hash| project_lessons.get(hash)) else {
-                return Err("project operation requires project-specific evidence".into());
-            };
-            if !hashes
-                .iter()
-                .all(|hash| project_lessons.get(hash) == Some(project))
-            {
-                return Err("project operation requires evidence from one project".into());
-            }
-            let mut matches = evidence
-                .repos
-                .iter()
-                .filter(|(_, name)| name.eq_ignore_ascii_case(project));
-            let repo = matches.next();
-            if matches.next().is_some() {
-                None
-            } else {
-                repo.map(|(owner, name)| format!("{owner}/{name}"))
-            }
-        } else if proposal.op.issue() {
-            Some(
-                env!("CARGO_PKG_REPOSITORY")
-                    .strip_prefix("https://github.com/")
-                    .ok_or("the kaizen repository must be a GitHub repository")?
-                    .to_owned(),
-            )
-        } else {
-            None
+    proposals
+        .iter()
+        .filter(|proposal| !proposal.op.issue())
+        .try_for_each(|proposal| rules.reject_core(&proposal.id))
+}
+
+/// Checks one proposal and returns the repository for an issue operation.
+/// Errors reach the summary, so they name the ID only after it passes redaction.
+fn validate_operation(
+    proposal: &model::Proposal,
+    operations: &Operations,
+    dates: &EvidenceDays<'_>,
+    project_lessons: &ProjectLessons<'_>,
+    input: &EditorInput<'_>,
+) -> Result<Option<String>, String> {
+    use model::Kind;
+    let evidence = input.evidence;
+    let id = &proposal.id;
+    operations::validate_target(proposal, evidence)?;
+    let hashes: BTreeSet<_> = proposal.evidence.iter().map(String::as_str).collect();
+    let repo = if proposal.op == Kind::Project {
+        let Some(project) = hashes.first().and_then(|hash| project_lessons.get(hash)) else {
+            return Err("project operation requires project-specific evidence".into());
         };
-        if hashes.len() < 2
-            || !hashes.iter().all(|hash| {
-                dates.contains_key(hash)
-                    && project_lessons.contains_key(hash) == (proposal.op == Kind::Project)
-            })
+        if !hashes
+            .iter()
+            .all(|hash| project_lessons.get(hash) == Some(project))
         {
-            return Err(format!(
-                "{id} requires at least 2 distinct new lesson hashes or mined evidence hashes"
-            ));
+            return Err("project operation requires evidence from one project".into());
         }
-        operations.validate(proposal, dates, evidence, input.findings)?;
-        if proposal.op.issue() {
-            if proposal.text.is_some() || proposal.review_by.is_some() {
-                return Err(format!("{id} has unexpected issue fields"));
-            }
-            destinations.push((proposal, repo));
+        let mut matches = evidence
+            .repos
+            .iter()
+            .filter(|(_, name)| name.eq_ignore_ascii_case(project));
+        let repo = matches.next();
+        if matches.next().is_some() {
+            None
+        } else {
+            repo.map(|(owner, name)| format!("{owner}/{name}"))
         }
+    } else if proposal.op.issue() {
+        Some(
+            env!("CARGO_PKG_REPOSITORY")
+                .strip_prefix("https://github.com/")
+                .ok_or("the kaizen repository must be a GitHub repository")?
+                .to_owned(),
+        )
+    } else {
+        None
+    };
+    if hashes.len() < 2
+        || !hashes.iter().all(|hash| {
+            dates.contains_key(hash)
+                && project_lessons.contains_key(hash) == (proposal.op == Kind::Project)
+        })
+    {
+        return Err(format!(
+            "{id} requires at least 2 distinct new lesson hashes or mined evidence hashes"
+        ));
     }
-    Ok(destinations)
+    if !evidence.public_text(&proposal.reason, model::REASON_LIMIT) {
+        return Err(format!("{id} requires a redacted one-line reason"));
+    }
+    if proposal
+        .text
+        .as_deref()
+        .is_some_and(|text| !evidence.public_text(text, model::TEXT_LIMIT))
+    {
+        return Err(format!("{id} requires a redacted one-line instruction"));
+    }
+    operations.validate(proposal, dates, evidence, input.findings)?;
+    if proposal.op.issue() && (proposal.text.is_some() || proposal.review_by.is_some()) {
+        return Err(format!("{id} has unexpected issue fields"));
+    }
+    Ok(repo)
 }
 
 fn record_classifications<'a>(

@@ -173,6 +173,7 @@ case "$model" in
                     elif $mode == "at-cap" then [$add]
                     elif $mode == "at-cap-with-move" then [$add, ($add | del(.text, .cheaper) | .op="to_probation" | .id="CODE-002")]
                     elif $mode == "check" or $mode == "issue-ack-lost" then [$check]
+                    elif $mode == "mixed-batch" then [$add, $add, ($check | .id = "Unsafe target"), $check]
                     elif $mode == "one-unsafe" then [($add | .reason = "Covers checks/tests."), $check]
                     elif $mode == "issue-secret" then [$check | .reason = ("Keep " + $ENV.FIXTURE_SECRET + ".")]
                     elif $mode == "project" then [$check | .op="project" | .evidence=$project_hashes]
