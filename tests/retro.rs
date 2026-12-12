@@ -1024,6 +1024,16 @@ fn stops_on_an_open_retro() {
 }
 
 #[test]
+fn retries_a_failure_notification_until_the_desktop_is_ready() {
+    let f = Fixture::new();
+    f.evidence();
+    failure(f.retro("core-before-desktop", &[]), "only the owner");
+    let notification = fs::read_to_string(f.root.join("notification")).unwrap();
+    assert_eq!(notification.matches("critical\nkaizen retro\n").count(), 1);
+    f.assert_no_publish();
+}
+
+#[test]
 fn waits_for_a_running_retro() {
     let f = Fixture::new();
     let lock = File::options()

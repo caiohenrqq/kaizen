@@ -189,7 +189,7 @@ case "$model" in
                     elif $mode == "too-many" then [range(6) | $add]
                     elif $mode == "missing-evidence" then [$add | .evidence = [$hashes[0], $hashes[0]]]
                     elif $mode == "project-evidence" then [$add | .evidence = [$hashes[0], "local-project"]]
-                    elif $mode == "core" then [$add | .op="reword" | .id="CODE-001"]
+                    elif $mode == "core" or $mode == "core-before-desktop" then [$add | .op="reword" | .id="CODE-001"]
                     elif $mode == "invalid-id" then [$add | .id="NEW-001"]
                     elif $mode == "delete-active" then [$add | del(.text) | .op="delete_from_probation" | .id="CODE-002"]
                     elif $mode == "renew" then [$add | del(.text) | .op="renew" | .id="CODE-002" | .review_by="2099-04-01"]
