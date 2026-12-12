@@ -1,0 +1,41 @@
+date	hash	verdict	rule_id	summary
+2026-12-12	1c873baeeaccbe4cca4a0619ba2169ce8d281ebd	mined_correction		Owner required understanding the project's narrow use case before judging what to borrow from external sources.
+2026-12-12	74f2ec5bcbed3ed6a44160a74c7c4e8e4db7e125	mined_mistake	AGENT-003	Long delegated run started without a usage check, hit the account limit midway and needed a manual account switch.
+2026-12-12	2e3407a0c16392fe746a1b661ccb9fd6b3964915	mined_correction		Owner told the agent to do the verification itself instead of leaving it to the owner.
+2026-12-12	a2d34ff8189e55027bf88431512b594786d8f985	mined_correction	PREF-006	Owner questioned why a follow-up needed them; the agent then did it through the browser after approval.
+2026-12-12	0be42a803cc06167161daf0f93089368a222c7a2	mined_mistake		A broad pkill -f pattern also matched the agent's own shell, aborting cleanup and forcing a rerun.
+2026-12-12	831f9d5f4bade2c691bd60b907cc5bf5cec94eed	mined_mistake		A UI flicker was blamed on the app and patched before toggling other screen layers; the owner found the real trigger.
+2026-12-12	370d73982a9be0ed4e44c2d58273a86edfe2d07d	mined_effort	AGENT-001	Required Codex launcher was not on PATH; the agent searched old transcripts and folders to locate it.
+2026-12-12	97c4074d2a2254f58a0e4a5d36549d17e95175b0	mined_correction		Owner rejected a shallow external repo review; read the source mechanisms in depth, not just overview docs.
+2026-12-12	e141df0b12c3e612e5093f605666404d8886af3b	mined_correction		Parallel heavy test suites exhausted memory again; owner asked for a lasting fix. Run heavy suites one at a time.
+2026-12-12	f264e835dd6892df07680c194b91a15511bff1c7	mined_effort		Attaching to the owner's browser debugger took many tries; hold one long-lived connection from the start.
+2026-12-12	4531cc34a6ac918827f754a1c13c6de40895e433	mined_correction		When lent the owner's browser, work in their existing tab and session, not an isolated private context.
+2026-12-12	4f6c59b39548f90515788a78889c96734c727d35	mined_mistake		Admitted it treated fixable defects as out of scope and asked instead of acting, against the user's instructions.
+2026-12-12	992c064de97d093fc03e03e35451716dcf1e3d83	mined_mistake		Acknowledged its earlier fix was only a workaround and replaced it with a proper fix.
+2026-12-12	638cfaa36c9161eb6eefbeaac86d0d44776de0d2	mined_mistake		Admitted it misremembered a command and failed to read the reference first.
+2026-12-12	cf5b94f39de459ab5c4bd1354d893bb87931b1bd	mined_mistake		Admitted it should have simply done a task that needed no user decision instead of listing it as waiting.
+2026-12-12	34933db5ca4390da57763f0299bb0884e2615b30	mined_mistake		The agent admitted it had mixed outdated and current usage data in earlier work that day.
+2026-12-12	a09b24eca1979c38de0afe141ca2acee3a303150	mined_mistake		The agent admitted it had again stopped to ask the user, breaking a standing instruction not to.
+2026-12-12	c73e7ac4898d05f8dfd927fb37406f86c8b6568a	mined_mistake		The agent admitted it had stopped to ask about queued work that needed no input from the user.
+2026-12-12	14791367be71570336d30dac6bd6fc7c5b034801	mined_mistake		The agent admitted it had twice broken a rule about continuing queued work during a live session.
+2026-12-12	62ae1fca67190aa38e7a605a3b1e8eba67a8d741	mined_mistake		The agent acknowledged that it had broken one of its working rules that day.
+2026-12-12	46322a5a58055494613cd9224c09d4702d1ec5e0	mined_mistake		The agent admitted it made a code edit by script, which the repository rules forbid.
+2026-12-12	533c32b1f8cc62b81f06f67c0c99be5803a4b66f	mined_mistake		The agent corrected its earlier usage figures, which had counted test data as real activity.
+2026-12-12	ac3e21846e7481a528f8e844e10571507508eb37	mined_mistake		The agent listed its own slips, including rule text and a commit label that the tooling rejected.
+2026-12-12	b2ed9cc20e37fbbac1dcbc2b9aa2d557f3775ac6	mined_mistake		The assistant corrected an earlier point, saying a gap it had described does not currently exist.
+2026-12-12	e5782e9b9e8062c952bdf818d31e2a1e06401113	mined_mistake		The assistant acknowledged that its own saved note conflicted with the user's current rules, and said it fixed it.
+2026-12-12	252fb2f429a0f5b23a17bd406087f8e28a56f94c	mined_mistake		The agent admitted its earlier design proposal had a flaw that the user's version of the rule fixed.
+2026-12-05	0e6b16e8e56f622119373df6f413239b6ac5c182	noise		noise
+2026-12-05	297a1d77c27916074c49cd967a186e65e01f7acf	noise		noise
+2026-12-06	48a9c7de640d34ea98f220aceedceedadb9e284d	noise		noise
+2026-12-12	546f0019f38ad07db3a9ce271c331a7fa45f7b84	noise		noise
+2026-12-06	5bf63bc831856d97cfa30c4c9c4590ede23ac8d0	noise		noise
+2026-12-08	67fab34cefd98c8c18c7537542bb82e23def1e01	noise		noise
+2026-12-09	6e886c673ee6b822bdd03e1b8bfd6a9178a4ff20	noise		noise
+2026-12-05	7080b0d8db546b9c9cbc07e1eddef8c8a271a857	noise		noise
+2026-12-07	817c2e2211c974ca6edc122ba5a1ed2a1f55ff93	noise		noise
+2026-12-05	89cb141e3dd42a399c6a08fdca72232f865158a6	noise		noise
+2026-12-07	94de61b2e9bd2de636903b9c18910dd5a353a2b4	noise		noise
+2026-12-06	b26cfe80fb54ee1d1f80a701ba016d2158212fad	noise		noise
+2026-12-05	c3d6bb71dd0c124a7366e30db219a62c59114e47	noise		noise
+2026-12-05	d97135879ab6ace18bc71361af057686c61c1557	noise		noise

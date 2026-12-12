@@ -51,7 +51,7 @@ Write each rule as `- ID | status | YYYY-MM-DD | instruction`. Start section des
 - AGENT-008 | active | 2027-03-04 | Spot-check reported verification. Rerun delegated suites when results are missing or suspect.
 - AGENT-009 | active | 2027-03-04 | Ask the owner about workflow changes that trade verification quality for lower cost or time.
 - AGENT-010 | trial | 2027-03-04 | Launch every Codex run with `--dangerously-bypass-approvals-and-sandbox`, including reviews and second opinions. Forbid edits in the brief of a review-only run.
-- AGENT-011 | trial | 2026-12-21 | Before sending a final reply on a work turn, load the `wrapping-up` skill and complete its checklist.
+- AGENT-011 | trial | 2027-03-12 | Before sending a final reply on a work turn, load the `wrapping-up` skill and complete its checklist.
 - AGENT-012 | trial | 2027-03-08 | Close stdin (`< /dev/null`) when launching Codex from a non-interactive shell. Confirm within two minutes that the run is working before you wait on it.
 - VERIFY-001 | active | 2027-03-04 | Exercise changed UI flows in a real browser before committing. Measure alignment and overflow at mobile and laptop widths.
 - VERIFY-002 | active | 2027-03-04 | Provide a safe local build configuration when delegating UI verification. Keep verification writes off production systems.
@@ -60,3 +60,4 @@ Write each rule as `- ID | status | YYYY-MM-DD | instruction`. Start section des
 - DOC-001 | active | 2027-03-04 | Add release and CI badges only after verifying that the releases and workflows exist.
 - DOC-002 | trial | 2027-03-04 | Write replies, pull request bodies, and commit bodies in short active sentences. Lead with the result. Use one idea per sentence and common words.
 - RULE-001 | active | 2027-03-04 | Use the kaizen-hotfix skill when evidence repeats or the owner requests a shared rule change.
+- PREF-008 | trial | 2027-03-12 | Continue queued work until it is done. Do the tasks and verification yourself when they need no owner decision. Stop only for owner choices, required approvals, or actions that are hard to undo.
