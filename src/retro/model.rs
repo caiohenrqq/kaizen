@@ -366,7 +366,8 @@ pub(crate) fn structured_claude_budgeted(
         let _ = hook::record_retro_usage(cwd, envelope);
     }
     if !output.status.success() {
-        return Err(format!("{label} failed ({})", output.status));
+        let reason = envelope.as_ref().map_or_default(api_error);
+        return Err(format!("{label} failed ({}){reason}", output.status));
     }
     // Claude's error and result strings may include prompt excerpts.
     let mut envelope = envelope.map_err(|_| format!("{label} returned invalid JSON"))?;
@@ -386,6 +387,21 @@ pub(crate) fn structured_claude_budgeted(
         model,
         config_hash: hook::config::digest(args),
     })
+}
+
+/// Names the API error without the result text, which may include prompt excerpts.
+fn api_error(envelope: &Value) -> String {
+    let Some(status) = envelope["api_error_status"].as_u64() else {
+        return String::new();
+    };
+    let kind = envelope["api_error_type"]
+        .as_str()
+        .filter(|kind| {
+            kind.bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+        })
+        .unwrap_or("unknown type");
+    format!(". API error {status}, {kind}")
 }
 
 pub(crate) fn one_line(text: &str, limit: usize) -> bool {

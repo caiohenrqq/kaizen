@@ -1048,6 +1048,18 @@ fn reports_a_failed_upstream_check_without_stopping() {
 }
 
 #[test]
+fn names_the_api_error_without_the_model_text() {
+    let f = Fixture::new();
+    f.evidence();
+    failure(
+        f.retro("model-limit", &["--dry-run"]),
+        "API error 429, rate_limit_error",
+    );
+    assert!(!f.summary().1.contains("private excerpt"));
+    f.assert_no_publish();
+}
+
+#[test]
 fn waits_for_a_running_retro() {
     let f = Fixture::new();
     let lock = File::options()
