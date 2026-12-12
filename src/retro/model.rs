@@ -78,7 +78,7 @@ struct Findings {
     items: Vec<Finding>,
 }
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Kind {
     Remove,
@@ -127,7 +127,7 @@ impl Kind {
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Cheaper {
     remove: String,
@@ -148,7 +148,7 @@ pub(super) const REASON_LIMIT: usize = 240;
 pub(super) const TEXT_LIMIT: usize = 500;
 const CHEAPER_LIMIT: usize = 120;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Proposal {
     pub op: Kind,
@@ -165,6 +165,11 @@ pub(super) struct Proposal {
 #[serde(deny_unknown_fields)]
 struct Proposals {
     operations: Vec<Proposal>,
+}
+
+pub(super) struct Correction {
+    pub number: Option<u64>,
+    pub proposal: Proposal,
 }
 
 pub(crate) fn list_schema(key: &str, required: &[&str], properties: &Value) -> Value {
@@ -262,17 +267,48 @@ pub(super) fn miner(
     claude::<Findings>(cwd, "sonnet", &schema, &prompt).map(|response| response.items)
 }
 
-pub(super) fn editor(
-    cwd: &Path,
-    program: &str,
-    rules: &str,
-    input: &Value,
-) -> Result<Vec<Proposal>, String> {
-    let cheaper = json!({"type": "string", "maxLength": CHEAPER_LIMIT});
-    let schema = list_schema(
-        "operations",
-        &["op", "id", "evidence", "reason"],
-        &json!({
+pub(super) struct Editor<'a> {
+    pub program: &'a str,
+    pub rules: String,
+    pub input: Value,
+}
+
+impl Editor<'_> {
+    pub fn propose(&self, cwd: &Path) -> Result<Vec<Proposal>, String> {
+        self.reply::<Proposals>(cwd, None)
+            .map(|reply| reply.operations)
+    }
+
+    pub fn correct(&self, cwd: &Path, requested: &Value) -> Result<Vec<Correction>, String> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Reply {
+            operations: Vec<Value>,
+        }
+        let reply: Reply = self.reply(cwd, Some(requested))?;
+        reply
+            .operations
+            .into_iter()
+            .map(|mut operation| {
+                let number = operation
+                    .as_object_mut()
+                    .and_then(|fields| fields.remove("correction"))
+                    .and_then(|number| number.as_u64());
+                let proposal = serde_json::from_value(operation)
+                    .map_err(|_| "Claude opus returned invalid structured JSON")?;
+                Ok(Correction { number, proposal })
+            })
+            .collect()
+    }
+
+    fn reply<T: DeserializeOwned>(
+        &self,
+        cwd: &Path,
+        corrections: Option<&Value>,
+    ) -> Result<T, String> {
+        let cheaper = json!({"type": "string", "maxLength": CHEAPER_LIMIT});
+        let mut required = vec!["op", "id", "evidence", "reason"];
+        let mut properties = json!({
             "op": {"enum": Kind::ALL.map(Kind::label)},
             "id": {"type": "string"},
             "text": {"type": ["string", "null"], "maxLength": TEXT_LIMIT},
@@ -287,13 +323,28 @@ pub(super) fn editor(
                     "remove": cheaper, "check": cheaper, "standard": cheaper, "project": cheaper
                 }
             }
-        }),
-    );
-    let prompt = format!(
-        "{program}\n<rules-data>\n{rules}\n</rules-data>\n<editor-data>\n{}\n</editor-data>\n",
-        enclosed_json(input)
-    );
-    claude::<Proposals>(cwd, "opus", &schema, &prompt).map(|response| response.operations)
+        });
+        if corrections.is_some() {
+            required.push("correction");
+            properties["correction"] = json!({"type": "integer", "minimum": 1});
+        }
+        let schema = list_schema("operations", &required, &properties);
+        let mut prompt = format!(
+            "{}\n<rules-data>\n{}\n</rules-data>\n<editor-data>\n{}\n</editor-data>\n",
+            self.program,
+            self.rules,
+            enclosed_json(&self.input)
+        );
+        if let Some(corrections) = corrections {
+            use std::fmt::Write as _;
+            let _ = writeln!(
+                prompt,
+                "<correction-data>\n{}\n</correction-data>",
+                enclosed_json(corrections)
+            );
+        }
+        claude(cwd, "opus", &schema, &prompt)
+    }
 }
 
 pub(crate) fn enclosed_json(value: &Value) -> String {

@@ -16,7 +16,7 @@ Systemd runs a missed timer at the next boot. The retro then waits up to four mi
 
 The other persistent timer runs `kaizen retro` at 17:00 local time on Friday. `kaizen retro --dry-run` previews the weekly diff and includes the eval gate results.
 
-The [retro program](../retro/program.md) guides Claude's proposals. Kaizen checks the evidence, judges trials, and renews omitted review dates by three calendar months. The gate tests proposals against scenarios tagged with their rule IDs and drops regressions. New and reworded rules can enter trial when they have no tagged scenario or when the $3 retro eval budget stops testing.
+The [retro program](../retro/program.md) guides Claude's proposals. Kaizen checks the evidence, judges trials, and renews omitted review dates by three calendar months. The editor gets one chance to correct proposals that fail validation before the eval gate. The gate tests proposals against scenarios tagged with their rule IDs and drops regressions. New and reworded rules can enter trial when they have no tagged scenario or when the $3 retro eval budget stops testing.
 
 In weekly and daily runs, the librarian classifies compactions and failure loops. Kaizen skips the librarian when it has no new events of either type. Session boundaries and hook corrections still contribute to stats. The report counts noise verdicts in the classification totals and keeps model notes for substantive findings and proposals.
 
