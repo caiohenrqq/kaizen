@@ -10,7 +10,12 @@ case "$1" in
         fi
         [ "$2 $3" = "--paginate --slurp" ]
         case "$4" in
-            */compare/*...HEAD*) jq -nc --arg sha "$(printf '%040d' 42)" '[{commits: [{sha: $sha}]}]' ;;
+            */compare/*...HEAD*)
+                if [ "${RETRO_CASE:-}" = upstream-timeout ]; then
+                    echo 'net/http: TLS handshake timeout' >&2
+                    exit 1
+                fi
+                jq -nc --arg sha "$(printf '%040d' 42)" '[{commits: [{sha: $sha}]}]' ;;
             */commits/*) echo '[{"files":[{"filename":"demo/new"},{"filename":"elsewhere","previous_filename":"src/example"}]}]' ;;
             *) exit 2 ;;
         esac
