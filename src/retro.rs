@@ -35,6 +35,7 @@ const PRIVATE_LEDGER: &str = "retro-local.tsv";
 const PROGRAM: &str = "retro/program.md";
 const DAILY_PREFIX: &str = "retro-daily-";
 const DAILY_KEEP: usize = 7;
+const MAX_EDITOR_CHANGES: usize = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -289,12 +290,54 @@ struct Plan {
     eval_budget: f64,
 }
 
+#[derive(Default)]
+struct CheckedBatch<'a> {
+    previews: Vec<(&'a model::Proposal, String)>,
+    destinations: Vec<(&'a model::Proposal, Option<String>)>,
+    dropped: BTreeMap<usize, String>,
+}
+
+impl CheckedBatch<'_> {
+    fn changes(&self) -> usize {
+        change_count(
+            self.previews
+                .iter()
+                .map(|(proposal, _)| *proposal)
+                .chain(self.destinations.iter().map(|(proposal, _)| *proposal)),
+        )
+    }
+
+    fn accept_corrections(
+        &mut self,
+        proposals: &[model::Proposal],
+        corrections: &Corrections,
+        retry: Self,
+        summary: &mut Summary,
+    ) {
+        if self.changes() + retry.changes() > MAX_EDITOR_CHANGES {
+            summary.local.push(format!(
+                "- Editor: correction reply would exceed {MAX_EDITOR_CHANGES} changes."
+            ));
+            summary.corrections(
+                proposals,
+                &self.dropped,
+                &Corrections::default(),
+                &BTreeMap::new(),
+            );
+            return;
+        }
+        summary.corrections(proposals, &self.dropped, corrections, &retry.dropped);
+        self.previews.extend(retry.previews);
+        self.destinations.extend(retry.destinations);
+    }
+}
+
 impl Plan {
     fn apply(
         &mut self,
         checkout: &Checkout<'_>,
         input: &EditorInput<'_>,
-        proposals: &[model::Proposal],
+        editor: Option<&model::Editor<'_>>,
         operations: &mut Operations,
         summary: &mut Summary,
         mode: Mode,
@@ -303,40 +346,65 @@ impl Plan {
         let today = input.today;
         let (project_lessons, dates) = lesson_sources(input);
         let edit = Edit::new(&self.rules, input.due, today);
-        reject_batch(proposals, &self.rules)?;
-        let past_ids = rules::past_ids(cwd, &checkout.base, proposals)?;
-        let mut used = BTreeSet::new();
-        let mut destinations = Vec::new();
-        let mut previews = Vec::new();
-        for proposal in proposals {
-            let id = &proposal.id;
-            let checked = validate_operation(proposal, operations, &dates, &project_lessons, input)
-                .and_then(|repo| {
-                    if used.contains(id) {
-                        return Err(format!("{id} is repeated"));
-                    }
-                    if proposal.op.issue() {
-                        destinations.push((proposal, repo));
-                        return Ok(());
-                    }
-                    if proposal.op == model::Kind::Add && past_ids.contains(id) {
-                        return Err(format!(
-                            "{id} already appears in rule history. Use an unused ID"
-                        ));
-                    }
-                    previews.push((proposal, self.rules.preview(proposal, input.judges, &edit)?));
-                    Ok(())
-                });
-            match checked {
-                Ok(()) => {
-                    used.insert(id);
-                }
-                Err(error) => summary.local.push(format!(
-                    "- Editor: dropped {}. {error}.",
-                    proposal.op.label()
-                )),
-            }
+        let proposals = editor.map_or_else(|| Ok(Vec::new()), |editor| editor.propose(cwd))?;
+        reject_core(proposals.iter(), &self.rules, input.evidence)?;
+        if change_count(proposals.iter()) > MAX_EDITOR_CHANGES {
+            return Err(format!(
+                "editor proposed more than {MAX_EDITOR_CHANGES} changes"
+            ));
         }
+        let corrections;
+        let mut used = BTreeSet::new();
+        let mut validate = |batch| {
+            let proposals: &[model::Proposal] = batch;
+            let past_ids = rules::past_ids(cwd, &checkout.base, proposals)?;
+            let mut checked_batch = CheckedBatch::default();
+            for (index, proposal) in proposals.iter().enumerate() {
+                let id = &proposal.id;
+                let checked =
+                    validate_operation(proposal, operations, &dates, &project_lessons, input)
+                        .and_then(|repo| {
+                            if used.contains(id) {
+                                return Err(format!("{id} is repeated"));
+                            }
+                            if proposal.op.issue() {
+                                checked_batch.destinations.push((proposal, repo));
+                                return Ok(());
+                            }
+                            if proposal.op == model::Kind::Add && past_ids.contains(id) {
+                                return Err(format!(
+                                    "{id} already appears in rule history. Use an unused ID"
+                                ));
+                            }
+                            checked_batch.previews.push((
+                                proposal,
+                                self.rules.preview(proposal, input.judges, &edit)?,
+                            ));
+                            Ok(())
+                        });
+                if let Err(error) = checked {
+                    checked_batch.dropped.insert(index, error);
+                    continue;
+                }
+                used.insert(id);
+            }
+            Ok::<_, String>(checked_batch)
+        };
+        let mut checked = validate(&proposals[..])?;
+        if let Some(editor) = editor
+            && !checked.dropped.is_empty()
+        {
+            let requested = correction_request(&proposals, &checked.dropped);
+            corrections =
+                correction_reply(editor, cwd, requested, &self.rules, input.evidence, summary)?;
+            let retry = validate(&corrections.operations[..])?;
+            checked.accept_corrections(&proposals, &corrections, retry, summary);
+        }
+        let CheckedBatch {
+            previews,
+            destinations,
+            ..
+        } = checked;
         line_cap(&self.before, previews.iter().map(|(proposal, _)| *proposal))?;
         let mut accepted = if mode == Mode::Daily {
             previews.into_iter().map(|(proposal, _)| proposal).collect()
@@ -361,6 +429,30 @@ impl Plan {
         {
             operations.add(cwd, today, proposal, Status::Open)?;
         }
+        accepted.extend(self.stage_issues(
+            cwd,
+            today,
+            destinations,
+            &project_lessons,
+            summary,
+            operations,
+        )?);
+        summary.rules(accepted.len(), &renewed, input.judges);
+        summary.proposals(&accepted);
+        self.operations_after = operations.render(!self.operations_before.is_empty());
+        Ok(())
+    }
+
+    fn stage_issues<'a>(
+        &mut self,
+        cwd: &Path,
+        today: u64,
+        destinations: Vec<(&'a model::Proposal, Option<String>)>,
+        project_lessons: &ProjectLessons<'_>,
+        summary: &mut Summary,
+        operations: &mut Operations,
+    ) -> Result<Vec<&'a model::Proposal>, String> {
+        let mut accepted = Vec::new();
         for (proposal, repo) in destinations {
             let Some(repo) = repo else {
                 let project = project_lessons[proposal.evidence[0].as_str()];
@@ -392,10 +484,7 @@ impl Plan {
             });
             accepted.push(proposal);
         }
-        summary.rules(accepted.len(), &renewed, input.judges);
-        summary.proposals(&accepted);
-        self.operations_after = operations.render(!self.operations_before.is_empty());
-        Ok(())
+        Ok(accepted)
     }
 
     fn changes(&self) -> Vec<(&str, &str)> {
@@ -633,18 +722,23 @@ fn plan(
         classified: &classified,
         findings: &findings,
     };
-    let proposals = propose(
-        cwd,
-        editor,
-        &rules,
-        &judges,
-        classified.is_empty()
-            && mined.is_empty()
-            && due.is_empty()
-            && stale_rules.is_empty()
-            && operations.grades.is_empty(),
-        || editor_input(cwd, &input, &operations),
-    )?;
+    let editor = if classified.is_empty()
+        && mined.is_empty()
+        && due.is_empty()
+        && stale_rules.is_empty()
+        && operations.grades.is_empty()
+        && judges
+            .iter()
+            .all(|judge| judge.verdict == rules::Verdict::Inconclusive && !judge.expired)
+    {
+        None
+    } else {
+        Some(model::Editor {
+            program: editor,
+            rules: format!("{}\n## Probation\n{}", rules.shared, rules.probation),
+            input: editor_input(cwd, &input, &operations)?,
+        })
+    };
     let mut plan = Plan {
         before,
         rules,
@@ -657,7 +751,14 @@ fn plan(
         issues: Vec::new(),
         eval_budget: 0.0,
     };
-    plan.apply(checkout, &input, &proposals, &mut operations, summary, mode)?;
+    plan.apply(
+        checkout,
+        &input,
+        editor.as_ref(),
+        &mut operations,
+        summary,
+        mode,
+    )?;
     let has_other_work = plan.public_ledger != plan.public_before
         || plan.rules.shared != plan.before.shared
         || plan.rules.probation != plan.before.probation
@@ -729,21 +830,105 @@ fn lesson_sources<'a>(input: &EditorInput<'a>) -> (ProjectLessons<'a>, EvidenceD
     (project_lessons, dates)
 }
 
-/// These errors suggest the whole reply is unsafe, so they stop the retro.
-fn reject_batch(proposals: &[model::Proposal], rules: &Rules) -> Result<(), String> {
-    use model::Kind;
-    if proposals
-        .iter()
-        .filter(|proposal| proposal.op != Kind::Renew)
-        .count()
-        > 5
-    {
-        return Err("editor proposed more than 5 changes".into());
-    }
+fn change_count<'a>(proposals: impl Iterator<Item = &'a model::Proposal>) -> usize {
     proposals
-        .iter()
+        .filter(|proposal| proposal.op != model::Kind::Renew)
+        .count()
+}
+
+fn reject_core<'a>(
+    proposals: impl Iterator<Item = &'a model::Proposal>,
+    rules: &Rules,
+    evidence: &Evidence,
+) -> Result<(), String> {
+    proposals
         .filter(|proposal| !proposal.op.issue())
-        .try_for_each(|proposal| rules.reject_core(&proposal.id))
+        .try_for_each(|proposal| {
+            rules.reject_core(&proposal.id).map_err(|error| {
+                if operations::validate_target(proposal, evidence).is_ok() {
+                    error
+                } else {
+                    "only the owner may change Core".into()
+                }
+            })
+        })
+}
+
+fn correction_request(
+    proposals: &[model::Proposal],
+    dropped: &BTreeMap<usize, String>,
+) -> Vec<Value> {
+    dropped.iter().enumerate().map(|(position, (&index, reason))| {
+        json!({"correction": position + 1, "proposal": proposals[index], "reason": reason})
+    }).collect()
+}
+
+#[derive(Default)]
+struct Corrections {
+    operations: Vec<model::Proposal>,
+    by_number: BTreeMap<usize, usize>,
+}
+
+fn correction_reply(
+    editor: &model::Editor<'_>,
+    cwd: &Path,
+    requested: Vec<Value>,
+    rules: &Rules,
+    evidence: &Evidence,
+    summary: &mut Summary,
+) -> Result<Corrections, String> {
+    let count = requested.len();
+    match editor.correct(cwd, &Value::Array(requested)) {
+        Ok(reply) => {
+            reject_core(reply.iter().map(|fix| &fix.proposal), rules, evidence)?;
+            if reply.len() <= count {
+                return Ok(numbered_corrections(reply, count, summary));
+            }
+            summary.local.push(format!(
+                "- Editor: correction reply returned {} operations for {count} dropped.",
+                reply.len(),
+            ));
+        }
+        Err(error) => summary
+            .local
+            .push(format!("- Editor: correction request failed. {error}.")),
+    }
+    Ok(Corrections::default())
+}
+
+fn numbered_corrections(
+    reply: Vec<model::Correction>,
+    count: usize,
+    summary: &mut Summary,
+) -> Corrections {
+    let mut seen = BTreeSet::new();
+    let repeated: BTreeSet<_> = reply
+        .iter()
+        .filter_map(|fix| fix.number)
+        .filter(|&number| !seen.insert(number))
+        .collect();
+    let mut corrections = Corrections::default();
+    for fix in reply {
+        let op = fix.proposal.op.label();
+        let reason = match fix.number {
+            None => "without a valid correction number",
+            Some(number) if repeated.contains(&number) => "with a repeated correction number",
+            Some(number) => match usize::try_from(number) {
+                Ok(number) if (1..=count).contains(&number) => {
+                    corrections
+                        .by_number
+                        .insert(number, corrections.operations.len());
+                    corrections.operations.push(fix.proposal);
+                    continue;
+                }
+                _ => "with an unknown correction number",
+            },
+        };
+        summary
+            .local
+            .push(format!("- Editor: ignored {op} {reason}."));
+    }
+    corrections
 }
 
 /// Checks one proposal and returns the repository for an issue operation.
@@ -894,29 +1079,6 @@ fn append_judgments(
         }
     }
     Ok(())
-}
-
-fn propose(
-    cwd: &Path,
-    editor: &str,
-    rules: &Rules,
-    judges: &[rules::Judgment],
-    no_new_work: bool,
-    input: impl FnOnce() -> Result<Value, String>,
-) -> Result<Vec<model::Proposal>, String> {
-    if no_new_work
-        && judges
-            .iter()
-            .all(|judge| judge.verdict == rules::Verdict::Inconclusive && !judge.expired)
-    {
-        return Ok(Vec::new());
-    }
-    model::editor(
-        cwd,
-        editor,
-        &format!("{}\n## Probation\n{}", rules.shared, rules.probation),
-        &input()?,
-    )
 }
 
 struct EditorInput<'a> {
@@ -1135,6 +1297,35 @@ impl Summary {
                 .push(format!("- {} {}.", proposal.op.label(), proposal.id));
             self.model_notes
                 .push(format!("- {}. {}", proposal.id, proposal.reason));
+        }
+    }
+
+    fn corrections(
+        &mut self,
+        proposals: &[model::Proposal],
+        dropped: &BTreeMap<usize, String>,
+        corrections: &Corrections,
+        still_dropped: &BTreeMap<usize, String>,
+    ) {
+        for (position, (&index, reason)) in dropped.iter().enumerate() {
+            let proposal = &proposals[index];
+            let op = proposal.op.label();
+            let correction = corrections.by_number.get(&(position + 1));
+            let note = match correction
+                .map(|&index| (&corrections.operations[index], still_dropped.get(&index)))
+            {
+                Some((fix, None)) => format!(
+                    "- Editor: corrected {} {}. {reason}.",
+                    fix.op.label(),
+                    fix.id
+                ),
+                Some((fix, Some(error))) if fix.op != proposal.op || error != reason => format!(
+                    "- Editor: dropped {op}. {reason}. Correction rejected ({}). {error}.",
+                    fix.op.label()
+                ),
+                _ => format!("- Editor: dropped {op}. {reason}."),
+            };
+            self.local.push(note);
         }
     }
 

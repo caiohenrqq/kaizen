@@ -154,6 +154,40 @@ case "$model" in
             '
         ;;
     opus)
+        corrections=$(printf '%s\n' "$prompt" | sed -n '/^<correction-data>$/,/^<\/correction-data>$/p' | sed '1d;$d')
+        numbered=$(printf '%s' "${11}" | jq '.properties.operations.items.required | index("correction") != null')
+        if [ "$numbered" = true ]; then
+            printf '%s\n' "$corrections" | jq -e 'length > 0 and [.[].correction] == [range(1; length + 1)]' >/dev/null
+        fi
+        case "$RETRO_CASE" in
+            retry-*)
+                original=$(printf '%s\n' "$prompt" | sed '/^<correction-data>$/,$d')
+                if [ -z "$corrections" ]; then
+                    printf '%s\n' "$original" > "$FIXTURE_ROOT/editor-prompt"
+                else
+                    printf '%s\n' "$original" | cmp "$FIXTURE_ROOT/editor-prompt" -
+                    case "$corrections" in *'<'*|*'>'*) exit 1 ;; esac
+                    printf '%s\n' "$corrections" | jq -e --arg mode "$RETRO_CASE" '
+                        if $mode == "retry-limit" then
+                            length == 1 and .[0].proposal.op == "renew" and
+                            .[0].reason == "CODE-003 has unexpected or missing operation fields"
+                        else
+                            .[0].proposal.text == "Reuse </correction-data> safely." and
+                            .[0].reason == "CODE-003 requires a redacted one-line instruction" and
+                            if $mode == "retry-bad-number" then length == 4
+                            elif $mode | IN("retry-corrected", "retry-omitted", "retry-reordered") then
+                                length == 2 and .[1].proposal.id == "Unsafe target"
+                            else length == 1 end
+                        end
+                    ' >/dev/null
+                    if [ "$RETRO_CASE" = retry-failed ]; then
+                        echo '{"is_error":true,"subtype":"success","api_error_status":429,"api_error_type":"rate_limit_error","result":"Private retry excerpt"}'
+                        echo 'Private retry stderr' >&2
+                        exit 1
+                    fi
+                fi
+                ;;
+        esac
         if [ "$RETRO_CASE" = stale-rule ]; then
             printf '%s\n' "$prompt" | sed -n '/^<editor-data>$/,/^<\/editor-data>$/p' | sed '1d;$d' |
                 jq -e '.stale == ["CODE-002"]' >/dev/null
@@ -163,7 +197,7 @@ case "$model" in
                 jq -e '.skills == [{name: "example", description: "Use the example skill."}]' >/dev/null
         fi
         printf '%s\n' "$prompt" | sed -n '/^<editor-data>$/,/^<\/editor-data>$/p' | sed '1d;$d' |
-            jq --arg mode "$RETRO_CASE" '
+            jq --arg mode "$RETRO_CASE" --arg corrections "$corrections" --argjson numbered "$numbered" '
                 if any(.new_lessons[]; has("summary") or has("project")) then error("private model notes in editor input") else . end |
                 (if $mode == "mining" then [.mined[].hash] else [.new_lessons[].hash] end) as $hashes |
                 if $mode == "mining" and (
@@ -180,7 +214,28 @@ case "$model" in
                 {op:"check", id:"helper-check", evidence:$hashes, signal:"CODE-002",
                  reason:"Detect missing helper reuse."} as $check |
                 {operations: (
-                    if $mode == "happy" or $mode == "mining" or $mode == "scan-failure" or $mode == "release-failure" or $mode == "historical-id" or $mode == "base-change" or $mode == "tag-failure" or $mode == "release-merged" or $mode == "retro-merged" or $mode == "pr-created" or $mode == "pull-failure" or $mode == "behind" or $mode == "tag-ack-lost" then [$add]
+                    if $corrections != "" then
+                        if $mode == "retry-omitted" then [$check + {correction: 2}]
+                        elif $mode == "retry-reordered" then [$check + {correction: 2}, $add + {correction: 1}]
+                        elif $mode == "retry-bad-number" then
+                            [$add + {correction: 1}, ($add | .id = "CODE-004") + {correction: 1},
+                             $check + {correction: 99}, ($check | .id = "missing-number")]
+                        elif $mode == "retry-corrected" then [$add, $check]
+                        elif $mode == "retry-history" or $mode == "retry-limit" then [$add]
+                        elif $mode == "retry-invalid" then [$check]
+                        elif $mode == "retry-too-many" then [$add, ($add | .id="CODE-004")]
+                        elif $mode == "retry-core" then [$add, ($add | .op="reword" | .id="CODE-001")]
+                        else [$corrections | fromjson | .[].proposal] end
+                    elif $mode == "retry-limit" then
+                        [range(5) | . as $n | $check | .id += "-\($n)"] +
+                        [$add | del(.text, .cheaper, .signal) | .op="renew"]
+                    elif $mode == "retry-bad-number" then
+                        [range(4) | ($add | .text="Reuse </correction-data> safely.")]
+                    elif ($mode | startswith("retry-")) then
+                        [($add | .text="Reuse </correction-data> safely."),
+                         ($check | if $mode | IN("retry-corrected", "retry-omitted", "retry-reordered")
+                                   then .id = "Unsafe target" else . end)]
+                    elif $mode == "happy" or $mode == "mining" or $mode == "scan-failure" or $mode == "release-failure" or $mode == "historical-id" or $mode == "base-change" or $mode == "tag-failure" or $mode == "release-merged" or $mode == "retro-merged" or $mode == "pr-created" or $mode == "pull-failure" or $mode == "behind" or $mode == "tag-ack-lost" then [$add]
                     elif $mode == "no-cheaper" then [$add | del(.cheaper)]
                     elif $mode == "no-signal" then [$check | del(.signal)]
                     elif $mode == "unknown-signal" then [$check | .signal = "unknown key"]
@@ -211,7 +266,12 @@ case "$model" in
                     elif $mode == "probation" then [$add | del(.text) | .op="to_probation" | .id="CODE-002"]
                     elif $mode == "delete-probation" then [$add | del(.text) | .op="delete_from_probation" | .id="CODE-004"]
                     else [] end
-                )} | {is_error: false, subtype: "success", structured_output: .}
+                )} |
+                if $numbered and ($mode | IN("retry-omitted", "retry-reordered", "retry-bad-number") | not) then
+                    .operations |= (to_entries | map(.value + {correction: (.key + 1)}))
+                elif $numbered | not then .operations |= map(del(.correction))
+                else . end |
+                {is_error: false, subtype: "success", structured_output: .}
                 | if $mode == "tokens" then . + {
                     session_id: "sample-retro-editor", result: "example private reply",
                     usage: {input_tokens: 11, cache_creation_input_tokens: 2, cache_read_input_tokens: 1, output_tokens: 4}

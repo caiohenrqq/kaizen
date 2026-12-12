@@ -480,6 +480,160 @@ fn drops_each_invalid_proposal_and_reports_why() {
 }
 
 #[test]
+fn retry_publishes_a_correction_after_eval_and_previews_it_daily() {
+    let f = eval_fixture(&[("tagged", "CODE-003", "agree")]);
+    let daily = success(f.daily("retry-corrected", "2026-12-03"));
+    assert!(daily.contains("+- CODE-003 | trial"));
+    assert!(daily.contains("Editor: corrected add CODE-003."));
+    assert!(!f.root.join("bin/eval-runs").exists());
+    f.assert_no_publish();
+    fs::remove_file(f.state.join("retro-daily-2026-12-03.md")).unwrap();
+
+    let dry = success(f.retro("retry-corrected", &["--dry-run"]));
+    assert!(dry.contains("+- CODE-003 | trial"));
+    assert!(dry.contains("tagged/\"answer\" candidate 1/1 base 1/1."));
+    f.assert_no_publish();
+
+    success(f.retro("retry-corrected", &[]));
+    let published = f.remote(&["show", &format!("main:{RULES}")]);
+    assert!(published.contains("CODE-003 | trial"));
+    assert!(f.root.join("issue-body.md").exists());
+    let summary = f.summary().1;
+    assert!(summary.contains("Editor: corrected add CODE-003."));
+    assert!(summary.contains("Editor: corrected check helper-check."));
+    for text in [&daily, &dry, &published, &summary] {
+        assert!(!text.contains("Editor: dropped "));
+        assert!(!text.contains("Reuse </correction-data> safely."));
+        assert!(!text.contains("Unsafe target"));
+    }
+    assert_eq!(
+        fs::read_to_string(f.root.join("models")).unwrap(),
+        "sonnet\nopus\nopus\n".repeat(3)
+    );
+    f.assert_clean();
+}
+
+#[test]
+fn retry_rechecks_ids_against_accepted_proposals() {
+    let f = Fixture::new();
+    f.evidence();
+    let output = success(f.retro("retry-invalid", &["--dry-run"]));
+    assert!(output.contains("Correction rejected (check). helper-check is repeated."));
+    assert_eq!(output.matches("Would open check").count(), 1);
+    assert!(!output.contains("CODE-003 | trial"));
+    assert_eq!(
+        fs::read_to_string(f.root.join("models")).unwrap(),
+        "sonnet\nopus\nopus\n"
+    );
+    f.assert_no_publish();
+}
+
+#[test]
+fn retry_failure_keeps_valid_proposals_and_hides_model_output() {
+    let f = Fixture::new();
+    f.evidence();
+    let result = f.retro("retry-failed", &["--dry-run"]);
+    let stderr = String::from_utf8(result.stderr.clone()).unwrap();
+    let output = success(result);
+    assert!(output.contains("API error 429, rate_limit_error"));
+    assert!(
+        output.contains("Editor: dropped add. CODE-003 requires a redacted one-line instruction.")
+    );
+    assert!(output.contains("Would open check"));
+    for text in [&output, &stderr, &f.summary().1] {
+        assert!(!text.contains("Private retry"));
+        assert!(!text.contains("Reuse </correction-data> safely."));
+    }
+    f.assert_no_publish();
+}
+
+#[test]
+fn retry_with_too_many_operations_keeps_only_the_already_accepted_proposals() {
+    let f = Fixture::new();
+    f.evidence();
+    let output = success(f.retro("retry-too-many", &["--dry-run"]));
+    assert!(output.contains("Editor: correction reply returned 2 operations for 1 dropped."));
+    assert!(
+        output.contains("Editor: dropped add. CODE-003 requires a redacted one-line instruction.")
+    );
+    assert!(output.contains("Would open check"));
+    assert!(!output.contains("CODE-003 | trial"));
+    assert!(!output.contains("CODE-004 | trial"));
+    f.assert_no_publish();
+}
+
+#[test]
+fn retry_core_edit_stops_even_when_the_retry_is_oversized() {
+    let f = Fixture::new();
+    f.evidence();
+    failure(f.retro("retry-core", &[]), "only the owner may change Core");
+    assert!(!f.root.join("issue-body.md").exists());
+    f.assert_no_publish();
+}
+
+#[test]
+fn retry_credits_a_later_correction_when_the_first_is_omitted() {
+    let f = Fixture::new();
+    f.evidence();
+    let output = success(f.retro("retry-omitted", &["--dry-run"]));
+    assert!(
+        output.contains("Editor: dropped add. CODE-003 requires a redacted one-line instruction.")
+    );
+    assert!(
+        output.contains("Editor: corrected check helper-check. The target needs a redacted slug")
+    );
+    assert!(!output.contains("Editor: dropped check."));
+    assert!(output.contains("Would open check"));
+    f.assert_no_publish();
+}
+
+#[test]
+fn retry_credits_reordered_corrections_using_their_numbers() {
+    let f = Fixture::new();
+    f.evidence();
+    let output = success(f.retro("retry-reordered", &["--dry-run"]));
+    assert!(
+        output.contains("Editor: corrected check helper-check. The target needs a redacted slug")
+    );
+    assert!(output.contains(
+        "Editor: corrected add CODE-003. CODE-003 requires a redacted one-line instruction."
+    ));
+    assert!(!output.contains("Editor: dropped "));
+    f.assert_no_publish();
+}
+
+#[test]
+fn retry_ignores_missing_unknown_and_repeated_correction_numbers() {
+    let f = Fixture::new();
+    f.evidence();
+    let output = success(f.retro("retry-bad-number", &["--dry-run"]));
+    assert_eq!(
+        output.matches("with a repeated correction number").count(),
+        2
+    );
+    assert!(output.contains("with an unknown correction number"));
+    assert!(output.contains("without a valid correction number"));
+    assert_eq!(output.matches("Editor: dropped add.").count(), 4);
+    assert!(!output.contains("Editor: corrected "));
+    assert!(!output.contains("Would open check"));
+    assert!(!output.contains(" | trial"));
+    assert!(!output.contains("missing-number"));
+    f.assert_no_publish();
+}
+
+#[test]
+fn retry_cannot_raise_the_combined_change_count_above_five() {
+    let f = Fixture::new();
+    f.evidence();
+    let output = success(f.retro("retry-limit", &["--dry-run"]));
+    assert!(output.contains("Editor: correction reply would exceed 5 changes."));
+    assert_eq!(output.matches("Would open check").count(), 5);
+    assert!(!output.contains("CODE-003 | trial"));
+    assert!(!f.root.join("issue-body.md").exists());
+    f.assert_no_publish();
+}
+
+#[test]
 fn drops_an_add_that_reuses_the_id_of_a_deleted_rule() {
     let f = Fixture::new();
     f.write(
@@ -492,6 +646,10 @@ fn drops_an_add_that_reuses_the_id_of_a_deleted_rule() {
     f.evidence();
     let output = success(f.retro("historical-id", &["--dry-run"]));
     assert!(output.contains("CODE-003 already appears in rule history"));
+    assert!(!output.contains("CODE-003 | trial"));
+    let output = success(f.retro("retry-history", &["--dry-run"]));
+    assert!(output.contains("CODE-003 already appears in rule history"));
+    assert!(output.contains("Would open check"));
     assert!(!output.contains("CODE-003 | trial"));
     f.assert_no_publish();
 }
@@ -1381,6 +1539,10 @@ fn retro_drops_a_regression_and_publishes_only_a_redacted_ledger_reason() {
     assert!(!output.contains("+- CODE-003 | trial"));
     assert!(output.contains("\teval_worse\tCODE-003\tScenario tagged, item \"answer\" regressed."));
     assert!(!output.contains("private eval output"));
+    assert_eq!(
+        fs::read_to_string(f.root.join("models")).unwrap(),
+        "sonnet\nopus\n"
+    );
     f.assert_no_publish();
 
     success(f.retro("happy", &[]));
@@ -2088,16 +2250,21 @@ fn drops_issues_with_secrets_before_publish() {
     let f = Fixture::new();
     f.evidence();
     let secret = ["ghp_", &"z".repeat(30)].concat();
-    let output = success(
-        f.retro_command("issue-secret", &["--dry-run"])
-            .env("FIXTURE_SECRET", &secret)
-            .output()
-            .unwrap(),
-    );
+    let result = f
+        .retro_command("issue-secret", &["--dry-run"])
+        .env("FIXTURE_SECRET", &secret)
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&result.stderr).contains(&secret));
+    let output = success(result);
     assert!(output.contains("dropped check. helper-check requires a redacted one-line reason."));
     assert!(!output.contains(&secret));
     assert!(!f.root.join("issue-body.md").exists());
     assert!(!f.summary().1.contains(&secret));
+    assert_eq!(
+        fs::read_to_string(f.root.join("models")).unwrap(),
+        "sonnet\nopus\nopus\n"
+    );
     f.assert_no_publish();
 }
 
@@ -2125,6 +2292,10 @@ fn requires_cheaper_reasons_and_a_probation_move_at_the_line_cap() {
     f.write(RULES, &shared);
     f.commit("Fill the shared file", &days_ago(0));
     failure(f.retro("at-cap", &["--dry-run"]), "requires to_probation");
+    failure(
+        f.retro("retry-corrected", &["--dry-run"]),
+        "requires to_probation",
+    );
     assert!(success(f.retro("at-cap-with-move", &["--dry-run"])).contains("CODE-002 | probation"));
     f.assert_no_publish();
 }
