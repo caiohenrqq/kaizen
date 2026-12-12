@@ -713,7 +713,10 @@ fn rejects_matching_phrases_configured_repo_names_and_git_email() {
     let email = ["fixture", "example.invalid"].join("@");
     f.git(&["config", "user.email", &email]);
     for case in ["copied-rule", "configured-repo", "git-email"] {
-        failure(f.retro(case, &[]), "redacted one-line instruction");
+        let output = success(f.retro(case, &["--dry-run"]));
+        assert!(
+            output.contains("dropped add CODE-003. It requires a redacted one-line instruction.")
+        );
         f.assert_no_publish();
     }
 }
@@ -730,10 +733,9 @@ fn rejects_links_and_headings_but_accepts_backticks_in_rule_text() {
         "# Heading",
         "Check HTTP links.",
     ] {
-        failure(
-            f.retro(&format!("text:{text}"), &[]),
-            "redacted one-line instruction",
-        );
+        let output = success(f.retro(&format!("text:{text}"), &["--dry-run"]));
+        assert!(output.contains("redacted one-line instruction"));
+        assert!(!output.contains(text));
         f.assert_no_publish();
     }
     let diff = success(f.retro("text:Run `cargo test`.", &["--dry-run"]));
@@ -1981,17 +1983,29 @@ fn resumes_issue_delivery_after_a_lost_response() {
 }
 
 #[test]
-fn refuses_secrets_in_issue_bodies_before_publish() {
+fn keeps_valid_proposals_when_one_has_unsafe_wording() {
+    let f = Fixture::new();
+    f.evidence();
+    let output = success(f.retro("one-unsafe", &["--dry-run"]));
+    assert!(output.contains("dropped add CODE-003. It requires a redacted one-line reason."));
+    assert!(output.contains("Would open check"));
+    assert!(!output.contains("Reuse the common helper."));
+    f.assert_no_publish();
+}
+
+#[test]
+fn drops_issues_with_secrets_before_publish() {
     let f = Fixture::new();
     f.evidence();
     let secret = ["ghp_", &"z".repeat(30)].concat();
-    failure(
-        f.retro_command("issue-secret", &[])
+    let output = success(
+        f.retro_command("issue-secret", &["--dry-run"])
             .env("FIXTURE_SECRET", &secret)
             .output()
             .unwrap(),
-        "redacted one-line reason",
     );
+    assert!(output.contains("dropped check helper-check. It requires a redacted one-line reason."));
+    assert!(!output.contains(&secret));
     assert!(!f.root.join("issue-body.md").exists());
     assert!(!f.summary().1.contains(&secret));
     f.assert_no_publish();
@@ -2001,9 +2015,11 @@ fn refuses_secrets_in_issue_bodies_before_publish() {
 fn requires_cheaper_reasons_and_a_probation_move_at_the_line_cap() {
     let f = Fixture::new();
     f.evidence();
-    for case in ["no-cheaper", "empty-cheaper"] {
-        failure(f.retro(case, &["--dry-run"]), "cheaper reason");
-    }
+    failure(f.retro("no-cheaper", &["--dry-run"]), "cheaper reason");
+    assert!(
+        success(f.retro("empty-cheaper", &["--dry-run"]))
+            .contains("dropped add CODE-003. It requires a redacted one-line cheaper reason.")
+    );
     for case in ["no-signal", "unknown-signal"] {
         failure(
             f.retro(case, &["--dry-run"]),

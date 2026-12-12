@@ -140,9 +140,13 @@ impl Cheaper {
     pub fn valid(&self, evidence: &Evidence) -> bool {
         [&self.remove, &self.check, &self.standard, &self.project]
             .into_iter()
-            .all(|reason| evidence.public_text(reason, 120))
+            .all(|reason| evidence.public_text(reason, CHEAPER_LIMIT))
     }
 }
+
+pub(super) const REASON_LIMIT: usize = 240;
+pub(super) const TEXT_LIMIT: usize = 500;
+const CHEAPER_LIMIT: usize = 120;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -264,23 +268,23 @@ pub(super) fn editor(
     rules: &str,
     input: &Value,
 ) -> Result<Vec<Proposal>, String> {
+    let cheaper = json!({"type": "string", "maxLength": CHEAPER_LIMIT});
     let schema = list_schema(
         "operations",
         &["op", "id", "evidence", "reason"],
         &json!({
             "op": {"enum": Kind::ALL.map(Kind::label)},
             "id": {"type": "string"},
-            "text": {"type": ["string", "null"]},
+            "text": {"type": ["string", "null"], "maxLength": TEXT_LIMIT},
             "review_by": {"type": ["string", "null"]},
             "evidence": {"type": "array", "minItems": 2, "items": {"type": "string"}},
-            "reason": {"type": "string"},
+            "reason": {"type": "string", "maxLength": REASON_LIMIT},
             "signal": {"type": ["string", "null"]},
             "cheaper": {
                 "type": ["object", "null"], "additionalProperties": false,
                 "required": ["remove", "check", "standard", "project"],
                 "properties": {
-                    "remove": {"type": "string"}, "check": {"type": "string"},
-                    "standard": {"type": "string"}, "project": {"type": "string"}
+                    "remove": cheaper, "check": cheaper, "standard": cheaper, "project": cheaper
                 }
             }
         }),

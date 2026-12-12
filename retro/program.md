@@ -52,7 +52,9 @@ A repeated kind and target needs evidence dated after its rejection.
 At the shared line cap, pair add with to_probation in the same batch.
 
 Use at least two distinct evidence hashes from the relevant lessons or mined findings.
-Give one short redacted reason. Omit names, paths, links, and session text.
+Give one short redacted reason of at most 240 characters. Omit names, paths, links, and session text.
+Write each reason, cheaper reason, and instruction on one line without slashes, backslashes, ampersands, at signs, angle brackets, square brackets, or pipes.
+Keep each cheaper reason within 120 characters and each instruction within 500.
 Make at most five operations besides renew.
 Use renew with a review date more than 14 days away for a due rule.
 Use to_probation instead when the evidence supports switching off a due rule.

@@ -626,6 +626,7 @@ fn plan(
             && operations.grades.is_empty(),
         || editor_input(cwd, &input, &operations),
     )?;
+    let proposals = drop_unsafe_wording(proposals, &evidence, summary);
     let mut plan = Plan {
         before,
         rules,
@@ -673,6 +674,47 @@ fn line_cap<'a>(
         }
     }
     Ok(())
+}
+
+/// Drops proposals with unsafe wording so one slip cannot discard the batch.
+/// Evidence, Core and other structural violations still reject the whole batch.
+fn drop_unsafe_wording(
+    proposals: Vec<model::Proposal>,
+    evidence: &Evidence,
+    summary: &mut Summary,
+) -> Vec<model::Proposal> {
+    proposals
+        .into_iter()
+        .filter(|proposal| {
+            let field = if !evidence.public_text(&proposal.reason, model::REASON_LIMIT) {
+                "reason"
+            } else if proposal
+                .text
+                .as_deref()
+                .is_some_and(|text| !evidence.public_text(text, model::TEXT_LIMIT))
+            {
+                "instruction"
+            } else if proposal
+                .cheaper
+                .as_ref()
+                .is_some_and(|reasons| !reasons.valid(evidence))
+            {
+                "cheaper reason"
+            } else {
+                return true;
+            };
+            let id = if evidence.public_text(&proposal.id, 80) {
+                &proposal.id
+            } else {
+                "unnamed"
+            };
+            summary.local.push(format!(
+                "- Editor: dropped {} {id}. It requires a redacted one-line {field}.",
+                proposal.op.label()
+            ));
+            false
+        })
+        .collect()
 }
 
 fn validate_operations<'a>(
@@ -739,16 +781,6 @@ fn validate_operations<'a>(
             return Err(format!(
                 "{id} requires at least 2 distinct new lesson hashes or mined evidence hashes"
             ));
-        }
-        if !evidence.public_text(&proposal.reason, 240) {
-            return Err(format!("{id} requires a redacted one-line reason"));
-        }
-        if proposal
-            .text
-            .as_deref()
-            .is_some_and(|text| !evidence.public_text(text, 500))
-        {
-            return Err(format!("{id} requires a redacted one-line instruction"));
         }
         operations.validate(proposal, dates, evidence, input.findings)?;
         if proposal.op.issue() {
