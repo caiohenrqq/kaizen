@@ -12,6 +12,10 @@ printf '%s' "${11}" | jq -e '.type == "object" and (.properties | length == 1)' 
 model=$7
 printf '%s\n' "$model" >> "$FIXTURE_ROOT/models"
 prompt=$(cat)
+if [ "$RETRO_CASE" = model-limit ]; then
+    echo '{"is_error":true,"subtype":"success","api_error_status":429,"api_error_type":"rate_limit_error","result":"private excerpt"}'
+    exit 1
+fi
 case "$model" in
     sonnet)
         replies=$(printf '%s\n' "$prompt" | sed -n '/^<reply-data>$/,/^<\/reply-data>$/p' | sed '1d;$d')
