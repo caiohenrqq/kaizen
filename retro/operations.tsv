@@ -1,14 +1,15 @@
 date	hash	kind	target	signal	status	source	baseline	result
-2026-12-05	pr-48	change	release labels run on every PR	ci_failed_prs	open	manual	4	
-2026-12-05	pr-52	change	editor skips lessons covered by skills	editor proposes lessons covered by skills	open	manual		
-2026-12-05	pr-56	change	review skill cut false alarms 2/2 vs 0/2	CODE-006	open	manual		
-2026-12-05	pr-61	change	check current docs before relying on memory	VERIFY-004	open	manual		
-2026-12-05	pr-62	change	push back on owner claims with evidence	PREF-005	open	manual		
+2026-12-05	pr-48	change	release labels run on every PR	ci_failed_prs	not_met	manual	4	4
+2026-12-05	pr-52	change	editor skips lessons covered by skills	editor proposes lessons covered by skills	met	manual		
+2026-12-05	pr-56	change	review skill cut false alarms 2/2 vs 0/2	CODE-006	met	manual		
+2026-12-05	pr-61	change	check current docs before relying on memory	VERIFY-004	met	manual		
+2026-12-05	pr-62	change	push back on owner claims with evidence	PREF-005	met	manual		
 2026-12-05	608d8e055662a6656f0fd73522992145edee43ad	change	GIT-011	GIT-011	open	hotfix		
 2026-12-06	b150dde956b107d623d5935a80ae04b453524552	change	GIT-011	GIT-011	open	hotfix		
 2026-12-06	f83e172746fb2110be4ac40cadf37f67058ee260	change	AGENT-010	AGENT-010	open	hotfix		
-2026-12-06	5dc7649489b429e040703cc43030a5c002b269f3	change	PREF-006	PREF-006	open	hotfix		
+2026-12-06	5dc7649489b429e040703cc43030a5c002b269f3	change	PREF-006	PREF-006	open_observed	hotfix		
 2026-12-06	c538011e759e17b3b7a74b8a32aa004568438c72	change	PREF-007	PREF-007	open	hotfix		
 2026-12-06	6c7b622d87cd59cc4ee89a0336e668d65b0eee92	change	AGENT-011	AGENT-011	open	hotfix		
 2026-12-09	36c30ab7d558ff27fc8cf3abc4f1c4663207f7ad	change	AGENT-012	AGENT-012	open	hotfix		
 2026-12-09	6b1d3ec82303fa2c03529f02fc813342c29e6245	change	PREF-006	PREF-006	open	hotfix		
+2026-12-12	882ed9b79c104e2f0a15076783c771ddab399f22	add	PREF-008	the agent admitted it had stopped to ask about queued work that needed no input from the user	open	retro		
