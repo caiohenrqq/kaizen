@@ -27,6 +27,8 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::Command;
+use std::thread;
+use std::time::Duration;
 
 pub(crate) const REVIEW_WINDOW: u64 = 14;
 const PRIVATE_LEDGER: &str = "retro-local.tsv";
@@ -203,10 +205,20 @@ fn notify(root: &Path, text: &str, core_due: &[String], failed: bool) {
     if failed {
         notification.args(["-u", "critical"]);
     }
-    match notification.args(["--", "kaizen retro", &short]).output() {
-        Ok(output) if output.status.success() => {}
-        Ok(output) => eprintln!("notify-send failed ({})", output.status),
-        Err(error) => eprintln!("notify-send: {error}"),
+    notification.args(["--", "kaizen retro", &short]);
+    // At boot the notification service can start after the retro fails.
+    let delays: &[u64] = if failed { &[1, 2, 4, 8, 15, 30] } else { &[] };
+    let mut delays = delays.iter();
+    loop {
+        match notification.output() {
+            Ok(output) if output.status.success() => return,
+            Ok(output) => eprintln!("notify-send failed ({})", output.status),
+            Err(error) => return eprintln!("notify-send: {error}"),
+        }
+        let Some(&seconds) = delays.next() else {
+            return;
+        };
+        thread::sleep(Duration::from_secs(seconds));
     }
 }
 

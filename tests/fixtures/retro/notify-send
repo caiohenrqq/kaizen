@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 [ "${KAIZEN_RETRO:-}" = 1 ]
+if [ "${RETRO_CASE:-}" = core-before-desktop ] && [ ! -e "$FIXTURE_ROOT/desktop" ]; then
+    touch "$FIXTURE_ROOT/desktop"
+    exit 1
+fi
 if [ "$1" = -u ]; then
     printf '%s\n' "$2" >> "$FIXTURE_ROOT/notification"
     shift 2
