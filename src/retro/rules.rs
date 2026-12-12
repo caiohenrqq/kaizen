@@ -129,32 +129,40 @@ impl Rules {
         Ok(())
     }
 
-    pub fn validate_proposals<'a>(
+    pub fn reject_core(&self, id: &str) -> Result<(), String> {
+        if rule(&self.shared, id).is_some_and(|entry| core(entry.before)) {
+            return Err(format!("{id}: only the owner may change Core"));
+        }
+        Ok(())
+    }
+
+    /// Returns the shared rules with only this proposal applied.
+    pub fn preview(
         &self,
-        proposals: &'a [Proposal],
+        proposal: &Proposal,
         judges: &[Judgment],
         edit: &Edit<'_>,
-    ) -> Result<Vec<(&'a Proposal, String)>, String> {
-        let mut previews = Vec::with_capacity(proposals.len());
-        for proposal in proposals.iter().filter(|proposal| !proposal.op.issue()) {
-            let id = &proposal.id;
-            if proposal.text.is_some() != matches!(proposal.op, Kind::Add | Kind::Reword)
-                || proposal.review_by.is_some() != (proposal.op == Kind::Renew)
-            {
-                return Err(format!("{id} has unexpected or missing operation fields"));
-            }
-            if proposal.op != Kind::Renew
-                && judges.iter().any(|judge| {
-                    judge.id == *id && (judge.verdict != Verdict::Inconclusive || judge.expired)
-                })
-            {
-                return Err(format!("{id} already received a trial verdict this retro"));
-            }
-            let mut preview = self.clone();
-            preview.apply(proposal, edit)?;
-            previews.push((proposal, preview.shared));
+    ) -> Result<String, String> {
+        let id = &proposal.id;
+        if proposal.text.is_some() != matches!(proposal.op, Kind::Add | Kind::Reword)
+            || proposal.review_by.is_some() != (proposal.op == Kind::Renew)
+        {
+            return Err(format!("{id} has unexpected or missing operation fields"));
         }
-        Ok(previews)
+        if proposal.op != Kind::Renew
+            && judges.iter().any(|judge| {
+                judge.id == *id && (judge.verdict != Verdict::Inconclusive || judge.expired)
+            })
+        {
+            return Err(format!("{id} already received a trial verdict this retro"));
+        }
+        let mut preview = self.clone();
+        preview.apply(proposal, edit)?;
+        if proposal.text.is_some() {
+            let entry = rule(&preview.shared, id).ok_or("edited rule disappeared")?;
+            check::check_rule(entry.line, false).map_err(|error| format!("{id}: {error}"))?;
+        }
+        Ok(preview.shared)
     }
 
     pub fn edit(
@@ -179,9 +187,7 @@ impl Rules {
         let id = &proposal.id;
         let existing = rule(&self.shared, id);
         let probation = rule(&self.probation, id).is_some();
-        if existing.as_ref().is_some_and(|entry| core(entry.before)) {
-            return Err(format!("{id}: only the owner may change Core"));
-        }
+        self.reject_core(id)?;
         match proposal.op {
             Kind::Add => {
                 let category = id.split_once('-').ok_or("missing rule category")?.0;
@@ -264,18 +270,14 @@ impl<'a> Edit<'a> {
     }
 }
 
-pub(super) fn reject_reused_ids(
+/// Returns every rule ID in the history of either rules file. Skips the scan without an add.
+pub(super) fn past_ids(
     cwd: &Path,
     base: &str,
     proposals: &[Proposal],
-) -> Result<(), String> {
-    let added: BTreeSet<_> = proposals
-        .iter()
-        .filter(|entry| entry.op == Kind::Add)
-        .map(|entry| entry.id.as_str())
-        .collect();
-    if added.is_empty() {
-        return Ok(());
+) -> Result<BTreeSet<String>, String> {
+    if !proposals.iter().any(|entry| entry.op == Kind::Add) {
+        return Ok(BTreeSet::new());
     }
     let diff = super::git_at(
         cwd,
@@ -294,17 +296,11 @@ pub(super) fn reject_reused_ids(
             PROBATION,
         ],
     )?;
-    for id in diff
+    Ok(diff
         .lines()
         .filter_map(|line| line.strip_prefix(['+', '-']).and_then(rule_id))
-    {
-        if added.contains(id) {
-            return Err(format!(
-                "{id} already appears in rule history. Use an unused ID."
-            ));
-        }
-    }
-    Ok(())
+        .map(str::to_owned)
+        .collect())
 }
 
 pub(super) struct Trial {

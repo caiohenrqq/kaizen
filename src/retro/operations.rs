@@ -454,9 +454,6 @@ impl Operations {
         findings: &BTreeMap<String, u64>,
     ) -> Result<(), String> {
         let id = &proposal.id;
-        if !valid_target(proposal.op, id) || !evidence.public_text(id, 80) {
-            return Err("editor used an invalid or repeated rule ID or operation target".into());
-        }
         if proposal.op != Kind::Renew
             && !proposal.signal.as_deref().is_some_and(|signal| {
                 (check::valid_id(signal) || (valid_signal(signal) && findings.contains_key(signal)))
@@ -598,6 +595,18 @@ fn grade(row: &Row) -> Grade {
             row.status.label()
         },
     }
+}
+
+pub(super) fn validate_target(proposal: &Proposal, evidence: &Evidence) -> Result<(), String> {
+    if valid_target(proposal.op, &proposal.id) && evidence.public_text(&proposal.id, 80) {
+        return Ok(());
+    }
+    Err(if proposal.op.issue() {
+        "The target needs a redacted slug of letters, digits and hyphens, at most 80 characters"
+    } else {
+        "The target needs a valid rule ID"
+    }
+    .into())
 }
 
 fn valid_target(kind: Kind, target: &str) -> bool {
