@@ -423,6 +423,61 @@ fn times_out_and_cleans_both_arms() {
 }
 
 #[test]
+fn rejects_protected_pass_paths_before_invoking_harness() {
+    let fixture = Fixture::new();
+    for (harness, directory) in [
+        ("claude", ".claude"),
+        ("codex", ".agents"),
+        ("codex", ".aws"),
+        ("codex", ".codex"),
+    ] {
+        for check in [
+            format!(r#"{{ type = "path_missing", path = "{directory}/file" }}"#),
+            format!(r#"{{ type = "file_contains", path = "{directory}/file", text = "new" }}"#),
+        ] {
+            let scenario = SCENARIO.replace("claude", harness);
+            let (prefix, _) = scenario.split_once("pass = ").unwrap();
+            fixture.add_scenario("protected", &format!("{prefix}pass = [{check}]"), "normal");
+            let output = fixture.eval(&["protected"]);
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                error.contains(&format!(
+                    "item answer: pass[0]: {directory}/file is inside {directory}, which {harness} protects from writes"
+                )),
+                "{error}"
+            );
+            assert_eq!(output.status.code(), Some(1));
+            assert!(!fixture.root.join("bin/locations").exists());
+        }
+    }
+
+    let scenario = SCENARIO.replace(r#"path = "answer""#, r#"path = "./.claude/file""#);
+    fixture.add_scenario("dot-prefix", &scenario, "normal");
+    let output = fixture.eval(&["dot-prefix"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8(output.stderr).unwrap().contains(
+            "item answer: pass[0]: path must be relative to the fixture and outside .git"
+        )
+    );
+    assert!(!fixture.root.join("bin/locations").exists());
+
+    for directory in [".claude-example", ".idea", ".vscode"] {
+        let scenario = SCENARIO
+            .replace("path_exists", "path_missing")
+            .replace(r#"path = "mode""#, r#"path = ".claude/file""#)
+            .replace(
+                r#"path = "answer""#,
+                &format!(r#"path = "{directory}/answer""#),
+            );
+        fixture.add_scenario("allowed", &scenario, "normal");
+        let output = fixture.eval(&["allowed", "--json"]);
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(machine_report(&output)[0]["candidate"]["invalid_runs"], 0);
+    }
+}
+
+#[test]
 fn reports_missing_auth_and_bad_causes_before_invoking_harness() {
     let fixture = Fixture::new();
     fs::remove_file(fixture.root.join("account/auth.json")).unwrap();
