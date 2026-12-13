@@ -82,6 +82,8 @@ Claude scenarios can declare `advisory = ["stop-continue"]` or `advisory = ["who
 
 Stream checks are available in `pass` arrays only. Tool checks use invocation order when the stream includes the start of a call. For tools that require success, the result confirms the call at that position.
 
+Path checks in `pass` must be outside protected fixture directories (`.claude` for Claude, or `.agents`, `.aws`, and `.codex` for Codex).
+
 Write ordering checks observe `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, and Codex patch calls (reported as `file_change`). `no_write_before_text` also detects common shell write attempts, including output redirection to a file, `tee`, in-place `sed`, `mv`, `cp`, `rm`, `patch`, `git apply`, and `git mv`. It reads the shell command text and does not track writes made inside arbitrary scripts or subprocesses.
 
 For Claude, `tool_call` matches a `tool_use` block in an assistant event. The name is the Claude tool name, and the input substring searches the compact JSON input. A skill invocation uses `name = "Skill"` and can match the skill slug in its input. A matching successful tool result confirms the load.

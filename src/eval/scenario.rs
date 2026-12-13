@@ -139,7 +139,9 @@ impl Scenario {
             if !ids.insert(id) {
                 return Err(format!("duplicate item {id}"));
             }
-            items.push(parse_item(table, id).map_err(|error| format!("item {id}: {error}"))?);
+            items.push(
+                parse_item(table, id, harness).map_err(|error| format!("item {id}: {error}"))?,
+            );
         }
         Ok(Self {
             harness,
@@ -158,7 +160,7 @@ impl Scenario {
     }
 }
 
-fn parse_item(table: &Table, id: &str) -> Result<Item, String> {
+fn parse_item(table: &Table, id: &str, harness: Harness) -> Result<Item, String> {
     fields(
         table.iter().map(|(key, _)| key),
         &["id", "role", "cause", "pass"],
@@ -173,11 +175,27 @@ fn parse_item(table: &Table, id: &str) -> Result<Item, String> {
     if cause.iter().any(Check::uses_events) {
         return Err("cause must use fixture checks".into());
     }
+    let pass = checks(table, "pass")?;
+    let protected: &[&str] = match harness {
+        Harness::Claude => &[".claude"],
+        Harness::Codex => &[".agents", ".aws", ".codex"],
+    };
+    for (index, check) in pass.iter().enumerate() {
+        if let Check::Path(path, _) | Check::File(path, ..) = check
+            && let Some(dir) = protected.iter().find(|dir| path.starts_with(dir))
+        {
+            return Err(format!(
+                "pass[{index}]: {} is inside {dir}, which {} protects from writes",
+                path.display(),
+                harness.name()
+            ));
+        }
+    }
     Ok(Item {
         id: id.into(),
         role,
         cause,
-        pass: checks(table, "pass")?,
+        pass,
     })
 }
 
