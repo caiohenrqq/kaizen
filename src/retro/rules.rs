@@ -528,20 +528,21 @@ pub(super) fn judge(
                 && pair.previous == previous
                 && evals.current(pair)
         };
-        let hard = evals.pairs.iter().filter(usable).any(|pair| !pair.win);
+        let failure = evals.pairs.iter().filter(usable).find(|pair| !pair.win);
+        let hard = failure.is_some();
         let look = trial.checkpoint(now);
         if !hard && look.is_none() {
             progress.push(trial.pending(now));
             continue;
         }
-        let (hash, counts, p, win, expired, message) = if hard {
+        let (hash, counts, p, win, expired, message) = if let Some(failure) = failure {
             (
                 trial.key("hard"),
                 [Counts::default(); 2],
                 None,
                 None,
                 false,
-                "A complete tagged eval showed a hard failure.".into(),
+                format!("A tagged {} eval showed a hard failure.", failure.harness),
             )
         } else {
             let look = look.ok_or("missing due checkpoint")?;
