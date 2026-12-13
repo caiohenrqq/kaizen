@@ -107,6 +107,7 @@ fn skills_at(dir: &Path) -> Result<BTreeMap<String, String>, String> {
 
 pub(crate) struct ResultPair {
     pub receipt: String,
+    legacy_receipt: String,
     pub rule: String,
     pub text: Option<String>,
     pub previous: Option<String>,
@@ -151,6 +152,7 @@ impl TrialHistory {
             } else if let Some(candidate) = previous.take()
                 && candidate.scenario == row.scenario
                 && candidate.base_ref == row.base_ref
+                && candidate.harness == row.harness
             {
                 result.pairs.extend(pairs(&candidate, &row));
             }
@@ -168,9 +170,19 @@ impl TrialHistory {
     }
 
     pub fn supports(&self, receipt: &str, text: Option<&str>) -> bool {
-        self.pairs.iter().any(|pair| {
-            pair.receipt == receipt && pair.text.as_deref() == text && self.current(pair)
-        })
+        let supports =
+            |pair: &ResultPair| pair.win && pair.text.as_deref() == text && self.current(pair);
+        if let Some(pair) = self.pairs.iter().find(|pair| pair.receipt == receipt) {
+            return supports(pair);
+        }
+        // Old ledger entries predate harness-specific receipts.
+        let mut legacy = self
+            .pairs
+            .iter()
+            .filter(|pair| pair.legacy_receipt == receipt);
+        legacy
+            .next()
+            .is_some_and(|pair| supports(pair) && legacy.all(|other| other.harness == pair.harness))
     }
 }
 
@@ -191,6 +203,14 @@ fn pairs(candidate: &history::EvalRow, base: &history::EvalRow) -> Vec<ResultPai
         || base.model.as_ref() != Some(model)
         || c.timestamp != b.timestamp
         || c.harness != b.harness
+        || candidate
+            .harness
+            .as_ref()
+            .is_some_and(|harness| harness != &c.harness)
+        || base
+            .harness
+            .as_ref()
+            .is_some_and(|harness| harness != &b.harness)
         || c.skills != b.skills
         || c.context.is_none()
         || c.context != b.context
@@ -219,15 +239,17 @@ fn pairs(candidate: &history::EvalRow, base: &history::EvalRow) -> Vec<ResultPai
             if c_tag.text == b_tag.text || c_tag.other_rules != b_tag.other_rules {
                 return None;
             }
+            let identity = (
+                &candidate.scenario,
+                id,
+                c.timestamp,
+                config,
+                base_config,
+                model,
+            );
             Some(ResultPair {
-                receipt: digest((
-                    &candidate.scenario,
-                    id,
-                    c.timestamp,
-                    config,
-                    base_config,
-                    model,
-                )),
+                receipt: format!("{} {}", c.harness, digest(identity)),
+                legacy_receipt: digest(identity),
                 rule: id.clone(),
                 text: c_tag.text.clone(),
                 previous: b_tag.text.clone(),
@@ -304,5 +326,43 @@ mod tests {
         assert!(history.supports(&receipt, Some("candidate")));
         history.skills.insert("relevant".into(), "v2".into());
         assert!(!history.supports(&receipt, Some("candidate")));
+    }
+
+    #[test]
+    fn mixed_harness_history_keeps_receipts_and_model_staleness_independent() {
+        let state = crate::local::Scratch::new(&std::env::temp_dir()).unwrap();
+        let mut rows = Vec::new();
+        for harness in ["claude", "codex"] {
+            for (side, passes) in [("candidate", 3), ("base", 0)] {
+                let mut row = row(side, Some("shared-model"), passes);
+                row.harness = Some(harness.into());
+                row.observed_at = Some(123);
+                row.trial.as_mut().unwrap().harness = harness.into();
+                rows.push(row);
+            }
+        }
+        assert!(pairs(&rows[0], &rows[3]).is_empty());
+        let mut next = rows[2].clone();
+        next.trial = None;
+        next.observed_at = Some(124);
+        next.model = Some("new-codex-model".into());
+        super::history::append(&super::history::log(&state.0), &rows[..2]).unwrap();
+        let mut history = TrialHistory::read(&state.0, &state.0).unwrap();
+        history.skills.insert("relevant".into(), "v1".into());
+        let legacy = &history.pairs[0].legacy_receipt;
+        assert!(history.supports(legacy, Some("candidate")));
+
+        super::history::append(&super::history::log(&state.0), &rows[2..]).unwrap();
+        super::history::append(&super::history::log(&state.0), &[next]).unwrap();
+        let mut history = TrialHistory::read(&state.0, &state.0).unwrap();
+        history.skills.insert("relevant".into(), "v1".into());
+        let [claude, codex] = history.pairs.as_slice() else {
+            panic!("expected a pair for each harness");
+        };
+        assert_eq!((&*claude.harness, &*codex.harness), ("claude", "codex"));
+        assert_ne!(claude.receipt, codex.receipt);
+        assert!(history.supports(&claude.receipt, Some("candidate")));
+        assert!(!history.supports(&codex.receipt, Some("candidate")));
+        assert!(!history.supports(&claude.legacy_receipt, Some("candidate")));
     }
 }

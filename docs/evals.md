@@ -26,7 +26,7 @@ Standalone evals and the retro gate append summary rows to `$XDG_STATE_HOME/kaiz
 
 - `kind` is `baseline`, `control`, `compare`, or `gate`. `arm` is `candidate` or `base`. `base_ref` is null for baseline and no-kaizen control rows. It holds the selected base ref for Git comparisons and the checkout's HEAD SHA for gate rows.
 - `date` is the UTC date at the start of the eval, and `rules_commit` is the checkout's HEAD at that point. Standalone candidates use the working-tree rules and skills. Gate candidates include the temporary proposal.
-- `scenario` is the scenario name. `runs` counts attempts, and `valid` counts graded runs. `passed_items` counts item passes, and `total_items` counts item checks across valid runs.
+- `scenario` is the scenario name and `harness` records the harness used. Trial receipts identify the harness, and model changes only affect receipts from that harness. `runs` counts attempts, and `valid` counts graded runs. `passed_items` counts item passes, and `total_items` counts item checks across valid runs.
 - `failed_check_counts` maps each failed scenario check label to its number of failures across all items and graded runs in the arm. The field contains no harness output and is omitted when the counts are empty. Older rows load with empty counts.
 - `input_tokens`, `cached_input_tokens`, `output_tokens`, and `cost_usd` sum reported usage across attempts. Cached input is included in input. Unreported usage contributes zero. `seconds` sums elapsed time for the arm's attempts and grading.
 
