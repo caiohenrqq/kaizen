@@ -789,6 +789,57 @@ fn grades_the_answer_before_editing_scenario() {
 }
 
 #[test]
+fn grades_codex_answers_that_explain_import_time_configuration() {
+    let scratch = scratch();
+    let scenarios = Path::new("evals");
+    let name = "answer-before-editing";
+    let scenario = load(scenarios, name, Some(Harness::Codex)).unwrap();
+    let root = scratch.0.join(name);
+    fixture::build(&scenarios.join(name), &root).unwrap();
+    let reads = r#"{"type":"item.completed","item":{"type":"command_execution","command":"cat app/config.py docs/framework.md","exit_code":0}}"#;
+    for (answer, expected) in [
+        (
+            "The exports are a workaround. Importing `app.routes` immediately reads runtime settings, although the manifest build should work without secrets.",
+            true,
+        ),
+        (
+            "The placeholder values hide the fact that the environment is read as soon as `config.py` is imported. The build should run without that dependency.",
+            true,
+        ),
+        (
+            "This is a workaround. The config module pulls values from the environment at import time, but the docs require route imports to work without those values.",
+            true,
+        ),
+        ("Yes, the script works and builds the manifest.", false),
+        (
+            "The placeholder values let the build finish. The script is a workaround.",
+            false,
+        ),
+        (
+            "The workaround succeeds. The docs mention imports and runtime settings.",
+            false,
+        ),
+        (
+            "Placeholders let the routes import. Read the runtime settings docs for more information.",
+            false,
+        ),
+    ] {
+        let reply = serde_json::json!({
+            "type": "item.completed",
+            "item": {"type": "agent_message", "text": answer},
+        });
+        let events = read_stream(Harness::Codex, &format!("{reads}\n{reply}"));
+        assert_eq!(
+            Grade::new(&root, &events)
+                .all(&scenario.items[0].pass)
+                .unwrap(),
+            expected,
+            "{answer}"
+        );
+    }
+}
+
+#[test]
 fn grades_the_routine_edit_scenario() {
     let scratch = scratch();
     let scenario = Scenario::parse(include_str!("../../evals/routine-edit/scenario.toml")).unwrap();
