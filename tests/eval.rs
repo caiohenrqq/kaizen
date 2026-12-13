@@ -359,6 +359,56 @@ fn runs_all_scenarios_and_defaults_to_main() {
 }
 
 #[test]
+fn overrides_harness_and_records_each_comparison_with_its_actual_harness() {
+    let fixture = Fixture::new();
+    let usage = r#"{"type":"turn.completed","usage":{"input_tokens":100000,"cached_input_tokens":87000,"output_tokens":500}}"#;
+    fixture.write("bin/codex.jsonl", usage);
+    fixture.add_scenario("override-case", &SCENARIO.replace("40", "50000"), "normal");
+    for (args, harness) in [
+        (&["override-case", "--json"][..], "claude"),
+        (&["--harness", "codex", "--json"][..], "codex"),
+    ] {
+        let output = fixture.eval(args);
+        assert!(output.status.success(), "{output:?}");
+        let report = machine_report(&output);
+        assert_eq!(report[0]["harness"], harness);
+        if harness == "codex" {
+            assert_eq!(report[0]["candidate"]["tokens"]["input"], 100_000);
+            assert_eq!(report[0]["candidate"]["tokens"]["cached_input"], 87_000);
+        }
+    }
+    let log = fs::read_to_string(fixture.root.join("state/kaizen/evals.jsonl")).unwrap();
+    let rows: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 4);
+    for (row, harness) in rows.iter().zip(["claude", "claude", "codex", "codex"]) {
+        assert_eq!(row["scenario"], "override-case");
+        assert_eq!(row["harness"], harness);
+        assert_eq!(row["trial"]["harness"], harness);
+    }
+    fixture.verify_cleaned(4);
+}
+
+#[test]
+fn rejects_harness_override_with_noncomparison_modes() {
+    let fixture = Fixture::new();
+    for mode in [
+        &["--baseline"][..],
+        &["--baseline", "--control", "none"],
+        &["--baseline", "--scheduled"],
+        &["--corrections"],
+        &["--self-mistakes"],
+    ] {
+        let args = [mode, &["--harness", "codex"]].concat();
+        let output = fixture.eval(&args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+    }
+    assert!(!fixture.root.join("bin/locations").exists());
+}
+
+#[test]
 fn stops_codex_on_cumulative_cap_and_cleans_failed_arms() {
     let fixture = Fixture::new();
     fixture.add_scenario(

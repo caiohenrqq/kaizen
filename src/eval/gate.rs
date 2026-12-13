@@ -34,7 +34,7 @@ impl<'a> Gate<'a> {
         let root = checkout.join("evals");
         let mut scenarios = Vec::new();
         for name in scenario_names(&root)? {
-            let scenario = load(&root, &name)?;
+            let scenario = load(&root, &name, None)?;
             if ids.iter().any(|id| tagged(&scenario, id)) {
                 scenarios.push((name, scenario));
             }

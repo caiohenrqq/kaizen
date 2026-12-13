@@ -23,6 +23,14 @@ pub(crate) enum Harness {
 }
 
 impl Harness {
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "claude" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
+            _ => None,
+        }
+    }
+
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Claude => "claude",
