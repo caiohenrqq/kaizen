@@ -1,5 +1,5 @@
 use super::{command, evidence::Evidence};
-use crate::{git, hook, scrub};
+use crate::{claude_result::api_error, git, hook, scrub};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -438,21 +438,6 @@ pub(crate) fn structured_claude_budgeted(
         model,
         config_hash: hook::config::digest(args),
     })
-}
-
-/// Names the API error without the result text, which may include prompt excerpts.
-fn api_error(envelope: &Value) -> String {
-    let Some(status) = envelope["api_error_status"].as_u64() else {
-        return String::new();
-    };
-    let kind = envelope["api_error_type"]
-        .as_str()
-        .filter(|kind| {
-            kind.bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
-        })
-        .unwrap_or("unknown type");
-    format!(". API error {status}, {kind}")
 }
 
 pub(crate) fn one_line(text: &str, limit: usize) -> bool {

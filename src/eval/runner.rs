@@ -357,9 +357,15 @@ fn finish(
 
 fn outcome(status: ExitStatus, events: &Events) -> Option<String> {
     if !status.success() {
-        Some(format!("harness failed ({status})"))
+        Some(format!(
+            "harness failed ({status}){}",
+            events.failure_detail
+        ))
     } else if events.failed {
-        Some("harness reported a failed run".into())
+        Some(format!(
+            "harness reported a failed run{}",
+            events.failure_detail
+        ))
     } else if events.tokens.is_none() {
         Some("harness did not report token usage".into())
     } else {

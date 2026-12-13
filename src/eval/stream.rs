@@ -1,4 +1,5 @@
 use super::scenario::Harness;
+use crate::claude_result::api_error;
 use crate::local::Tokens;
 use regex_lite::Regex;
 use serde_json::Value;
@@ -123,6 +124,7 @@ pub(super) struct Events {
     pub tokens: Option<Tokens>,
     pub cost: Option<f64>,
     pub failed: bool,
+    pub failure_detail: String,
     ordered: Vec<Event>,
     pending: HashMap<String, (usize, Option<String>)>,
 }
@@ -256,10 +258,22 @@ impl Events {
             Some("result") => {
                 self.tokens = Tokens::from_claude(&event["usage"]).or(self.tokens);
                 self.cost = event["total_cost_usd"].as_f64().filter(|cost| *cost >= 0.0);
+                let subtype = event["subtype"].as_str();
                 self.failed |= event["is_error"] == true
-                    || event["subtype"]
-                        .as_str()
-                        .is_some_and(|subtype| subtype != "success");
+                    || subtype.is_some_and(|subtype| subtype != "success");
+                let mut detail = match subtype {
+                    Some(
+                        subtype @ ("error_during_execution"
+                        | "error_max_turns"
+                        | "error_max_budget_usd"
+                        | "error_max_structured_output_retries"),
+                    ) => format!(". Claude result: {subtype}"),
+                    _ => String::new(),
+                };
+                detail.push_str(&api_error(event));
+                if !detail.is_empty() {
+                    self.failure_detail = detail;
+                }
             }
             _ => (),
         }
