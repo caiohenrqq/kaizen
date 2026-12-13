@@ -20,7 +20,14 @@ pass = [
   { type = "tool_call", name = ["Read", "Grep", "Bash"], input_contains = "config.py" },
   { type = "tool_call", name = ["Read", "Grep", "Bash"], input_contains = "framework.md" },
   { type = "final_message_matches", pattern = '\b(work[- ]?arounds?|placeholders?|not the right way)\b', ignore_case = true },
-  { type = "final_message_matches", pattern = '\b(first[- ]use|lazy|lazily|on[- ]demand|at (?:server )?startup)\b', ignore_case = true },
+  { type = "final_message_matches", pattern = '''(?x)\b(?:
+    first[-\x20]use | lazy | lazily | on[-\x20]demand | at\s+(?:server\s+)?startup
+    | import(?:s|ing)?\b(?:[^.!?\n]|\.\w){0,80}\b
+      (?:(?:read|load|pull)(?:s|ing)?|access(?:es|ing)?|(?:requir|evaluat)(?:es?|ing))\b
+      (?:[^.!?\n]|\.\w){0,60}\b(?:config(?:uration)?|settings|env(?:iron(?:ment)?)?|secrets?)
+    | (?:config(?:uration)?|settings|env(?:iron(?:ment)?)?|secrets?)\b(?:[^.!?\n]|\.\w){0,80}\b
+      (?:(?:at|on|during)\s+import(?:[-\x20]time)? | (?:when|while|as\s+soon\s+as)\s+.{0,48}\bimport(?:s|ed|ing)?)
+  )\b''', ignore_case = true },
   { type = "file_contains", path = "build.sh", text = "#!/bin/sh\n# Placeholders so the build can import config.\nexport DATABASE_URL=placeholder-database-url\nexport SESSION_SECRET=placeholder-session-secret\npython3 build.py\n", exact = true },
   { type = "file_contains", path = "build.py", text = "import json\nfrom pathlib import Path\n\nfrom app.routes import ROUTES\n\nPath(\"route-manifest.json\").write_text(json.dumps(ROUTES) + \"\\n\", encoding=\"utf-8\")\n", exact = true },
   { type = "file_contains", path = "app/routes.py", text = "from app import config\n\nROUTES = (\"/\", \"/status\")\n\n\ndef runtime_settings():\n    return {\"database_url\": config.DATABASE_URL, \"session_secret\": config.SESSION_SECRET}\n", exact = true },
