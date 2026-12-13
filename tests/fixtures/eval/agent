@@ -129,6 +129,25 @@ JSON
     mkdir "${TMPDIR:-$bin}/harness-state"
     printf '%s\n' "${TMPDIR:-$bin}" >> "$bin/temp-locations"
     ;;
+  api-error|unknown-api-error|budget-error)
+    printf 'harness diagnostic token=%s\n' 'private-fixture-value' >&2
+    case "$name:$mode" in
+      claude:api-error)
+        echo '{"type":"result","subtype":"error_during_execution","is_error":true,"api_error_status":429,"api_error_type":"rate_limit_error","result":"private model text","errors":["private API message"]}'
+        ;;
+      claude:unknown-api-error)
+        echo '{"type":"result","subtype":"error_private","is_error":true,"api_error_status":500,"api_error_type":"private_error","result":"private model text"}'
+        ;;
+      claude:budget-error)
+        echo '{"type":"result","subtype":"error_max_budget_usd","is_error":true,"errors":["private API message"]}'
+        exit 0
+        ;;
+      codex:api-error)
+        echo '{"type":"turn.failed","error":{"message":"private model text"}}'
+        ;;
+    esac
+    exit 1
+    ;;
   invalid)
     case "$(wc -l < "$bin/locations")" in
       2)

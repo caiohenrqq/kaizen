@@ -780,6 +780,67 @@ fn invalid_runs_report_their_own_scrubbed_stderr_and_do_not_count() {
 }
 
 #[test]
+fn reports_only_safe_claude_failure_details() {
+    let fixture = Fixture::new();
+    for (mode, expected) in [
+        (
+            "api-error",
+            "harness failed (exit status: 1). Claude result: error_during_execution. API error 429, rate_limit_error",
+        ),
+        (
+            "unknown-api-error",
+            "harness failed (exit status: 1). API error 500, unknown type",
+        ),
+        (
+            "budget-error",
+            "harness reported a failed run. Claude result: error_max_budget_usd",
+        ),
+    ] {
+        fixture.add_scenario("api-failure", SCENARIO, mode);
+        let output = fixture.eval(&["api-failure", "--json"]);
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(output.stderr, b"");
+        let report = machine_report(&output);
+        for arm in ["candidate", "base"] {
+            assert_eq!(
+                report[0][arm]["errors"][0],
+                format!("{expected}: harness diagnostic token=[REDACTED]")
+            );
+        }
+        assert!(
+            !String::from_utf8(output.stdout)
+                .unwrap()
+                .contains("private")
+        );
+    }
+}
+
+#[test]
+fn codex_failure_reports_scrub_stderr_and_exclude_model_text() {
+    let fixture = Fixture::new();
+    fixture.add_scenario(
+        "codex-error",
+        &SCENARIO.replace("claude", "codex"),
+        "api-error",
+    );
+    let output = fixture.eval(&["codex-error", "--json"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.stderr, b"");
+    let report = machine_report(&output);
+    for arm in ["candidate", "base"] {
+        assert_eq!(
+            report[0][arm]["errors"][0],
+            "harness failed (exit status: 1): harness diagnostic token=[REDACTED]"
+        );
+    }
+    assert!(
+        !String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("private")
+    );
+}
+
+#[test]
 fn records_eval_usage_as_its_own_stats_group() {
     let fixture = Fixture::new();
     fixture.add_scenario("claude-case", SCENARIO, "normal");
