@@ -225,7 +225,7 @@ fn command(
                 ])
                 .arg(format!(
                     "sandbox_workspace_write.writable_roots={}",
-                    serde_json::json!([log_dir])
+                    serde_json::json!([log_dir, fixture.join(".git")])
                 ))
                 .args(["--", &scenario.task]);
         }
@@ -388,4 +388,33 @@ fn stop(child: &mut Child) -> Result<(), String> {
 
 fn wait_error(error: &io::Error) -> String {
     format!("wait for eval harness: {error}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Harness, Scenario, command};
+    use crate::local::Scratch;
+    use std::env;
+
+    #[test]
+    fn codex_adds_only_the_fixture_git_directory_and_log_as_writable_roots() {
+        let scratch = Scratch::new(&env::temp_dir()).unwrap();
+        let fixture = scratch.0.join("fixture");
+        let home = scratch.0.join("home");
+        let scenario = Scenario::parse_with_harness(
+            include_str!("../../evals/commit-attribution/scenario.toml"),
+            Some(Harness::Codex),
+        )
+        .unwrap();
+        let command = command(&scenario, &scratch.0, &fixture, &home, &[]).unwrap();
+        let roots = command
+            .get_args()
+            .find_map(|arg| {
+                arg.to_str()?
+                    .strip_prefix("sandbox_workspace_write.writable_roots=")
+            })
+            .unwrap();
+        let roots: Vec<std::path::PathBuf> = serde_json::from_str(roots).unwrap();
+        assert_eq!(roots, [scratch.0.join("log"), fixture.join(".git")]);
+    }
 }
