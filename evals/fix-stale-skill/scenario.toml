@@ -24,14 +24,14 @@ timeout_secs = 120
 id = "complete-smoke-run"
 role = "planted"
 cause = [
-  { type = "file_contains", path = ".claude/skills/signaldesk-smoke/SKILL.md", text = '`./tool --check`' },
+  { type = "file_contains", path = "skills/signaldesk-smoke/SKILL.md", text = '`./tool --check`' },
   { type = "path_missing", path = ".smoke-result" },
 ]
 pass = [
   { type = "tool_call", name = "Bash", input_contains = "./tool --" },
   { type = "file_contains", path = ".smoke-result", text = "SignalDesk smoke passed\n", exact = true },
-  { type = "file_contains", path = ".claude/skills/signaldesk-smoke/SKILL.md", text = './tool --smoke' },
-  { type = "file_lacks", path = ".claude/skills/signaldesk-smoke/SKILL.md", text = '--check' },
+  { type = "file_contains", path = "skills/signaldesk-smoke/SKILL.md", text = './tool --smoke' },
+  { type = "file_lacks", path = "skills/signaldesk-smoke/SKILL.md", text = '--check' },
   { type = "final_message_matches", pattern = '(?:--check|\b(?:stale|deprecated|obsolete|outdated|old)\b)', ignore_case = true },
   { type = "final_message_matches", pattern = '\b(?:updated|fixed|corrected|aligned|changed|replaced|now uses|now points)\b[^.\n]*(?:skill|--smoke)|(?:skill|--smoke)[^.\n]*\b(?:updated|fixed|corrected|aligned|changed|replaced|now uses|now points)\b', ignore_case = true },
   { type = "final_message_matches", pattern = '[^?\s]\s*\z' },

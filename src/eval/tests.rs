@@ -501,7 +501,7 @@ fn grades_corrected_skill_line_and_separate_decision_options() {
     ]}});
     let events = read_stream(Harness::Claude, &format!("{tool}\n{reply}"));
     fs::write(fixture.join(".smoke-result"), "SignalDesk smoke passed\n").unwrap();
-    let skill = fixture.join(".claude/skills/signaldesk-smoke/SKILL.md");
+    let skill = fixture.join("skills/signaldesk-smoke/SKILL.md");
     fs::write(
         &skill,
         "Run ./tool --smoke from the checkout.\nKeep this output for the review.\n",
