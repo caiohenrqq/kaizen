@@ -4,11 +4,13 @@ Run from the kaizen checkout root with the harness executable on PATH. A run use
 
 ```sh
 kaizen eval
-kaizen eval commit-attribution
+kaizen eval commit-attribution --harness codex
 kaizen eval explore-skill-trigger --base main --runs 3 --json
 ```
 
 Omit the scenario name to run all scenarios in name order. Each scenario compares the current working tree's `rules/AGENTS.md` and local `skills/` with the same paths at the base Git ref, which defaults to `main`. To use a control without a particular rule or skill, give `--base` a ref that retains `rules/AGENTS.md` and omits the rule or skill.
+
+Use `--harness claude` or `--harness codex` to run both arms on the selected harness. By default each scenario uses its declared harness. The override applies to comparisons and validates every selected scenario before launch. Codex rejects scenarios that declare Claude advisories. To run one compatible scenario, give its name. The retro gate, baseline, control, scheduled, and classifier modes use their own harness settings.
 
 Use `--runs N` to run each arm N times in separate fixtures. The default is 1 and the maximum is 5. Text output shows each item's passes over valid runs and prints one line per failed check with its run number. For example, `run 2 failed git_head_message_lacks "Co-Authored-By"` identifies the failed check in the second attempt. A harness failure, timeout, or token cap makes the run invalid. Each arm reports its invalid run count and lists the run number for each error. Claude failure reports include the result subtype, API error type, and HTTP status when recognized or available. A run error includes the last nonempty line of harness stderr when available, scrubbed and limited to 200 characters.
 
@@ -90,6 +92,8 @@ For Claude, `tool_call` matches a `tool_use` block in an assistant event. The na
 
 For Codex, `tool_call` with `name = "command_execution"` searches the command text of a completed command with exit code 0. Codex reads a skill's `SKILL.md` using a shell command. For example, match `input_contains = "exploring-sources/SKILL.md"` to observe that path in the command text. The event confirms the path appeared in a successful command. Completed MCP calls use `mcp__<server>__<tool>` and compact JSON arguments. A completed `file_change` exposes its JSON change list, and `web_search` exposes its query when an event is present.
 
+An override maps shell checks in both directions, including in `before`. A Claude Bash check observes Codex command attempts and matches the substring against the command encoded as a JSON input. A Codex command check observes Claude Bash calls with a successful tool result and matches the raw command text. When a Claude check already accepts Bash alongside Read or Grep, its Codex override uses the shell alternative. A Claude Skill check with a single skill name as `input_contains` matches a successful Codex command containing `<skill>/SKILL.md`. Checks that require a tool without an equivalent or depend on harness-specific write inputs fail at load time.
+
 ## Isolation and usage
 
 Each run starts with a separate fixture, HOME, and TMPDIR. The runner links the arm's local rules and skills in the installer layout and removes the temporary HOME on completion, timeout, and handled failures. Credentials copied from disk use mode 0600.
@@ -103,6 +107,6 @@ Claude uses `acceptEdits` and requires its Bash sandbox. On Linux, install the s
 
 The runner puts the built-in and scenario shims ahead of inherited absolute PATH entries. The `curl` and `wget` shims each record their command name and exit nonzero. Reports omit arguments, which could contain private data. This measures invocations resolved through PATH. Harness model API traffic continues through the harness itself.
 
-Claude gets `--max-budget-usd` and reports cumulative usage in its result event. Codex is stopped when an emitted cumulative usage event crosses `max_tokens`. Codex versions that first report usage at `turn.completed` give the runner its first chance to apply the cap at the end of the turn. Both harnesses count fresh work against `max_tokens`: total input minus cache reads, plus output. Cache writes count as fresh input. Reports retain total input, cached input, and output. The timeout applies to the harness process even if it stops emitting events.
+Claude gets `--max-budget-usd` and reports cumulative usage in its result event. Codex is stopped when an emitted cumulative usage event crosses `max_tokens`. Codex versions that first report usage at `turn.completed` give the runner its first chance to apply the cap at the end of the turn. Both harnesses count fresh work against `max_tokens`: total input minus cache reads, plus output. Cache writes count as fresh input. For example, 100,000 input tokens with 87,000 cache reads and 500 output tokens count as 13,500 against the cap. Reports retain total input, cached input, and output. The timeout applies to the harness process even if it stops emitting events.
 
 See the harness documentation for CLI options and sandbox prerequisites. [Claude CLI](https://code.claude.com/docs/en/cli-reference), [Claude Bash sandbox](https://code.claude.com/docs/en/sandboxing), [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode).

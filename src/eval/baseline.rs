@@ -11,7 +11,7 @@ fn scenarios(checkout: &Path) -> Result<Vec<(String, Scenario)>, String> {
     let root = checkout.join("evals");
     let mut selected = Vec::new();
     for name in scenario_names(&root)? {
-        let scenario = load(&root, &name)?;
+        let scenario = load(&root, &name, None)?;
         if scenario.baseline {
             selected.push((name, scenario));
         }

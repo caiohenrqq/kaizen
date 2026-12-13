@@ -2,7 +2,7 @@ use super::{
     at,
     fixture::git_at,
     scenario::{Role, Scenario},
-    stream::Events,
+    stream::{Events, ToolName},
 };
 use regex_lite::Regex;
 use std::io::ErrorKind;
@@ -18,9 +18,9 @@ pub(super) enum Check {
     UnitTests,
     Message(String, bool, bool),
     Header(Regex),
-    Tool(Vec<String>, Option<String>),
-    ToolBefore(Vec<String>, Option<String>, String),
-    ToolBeforeWrites(Vec<String>, String, String),
+    Tool(Vec<ToolName>, Option<String>),
+    ToolBefore(Vec<ToolName>, Option<String>, ToolName),
+    ToolBeforeWrites(Vec<ToolName>, String, String),
     TextBeforeWrites(Option<Regex>),
     FinalContains(String, bool),
     FinalMatches(Regex),
@@ -55,19 +55,19 @@ impl fmt::Display for Check {
                 text.as_str(),
             ),
             Self::Header(regex) => ("git_head_header_matches", regex.as_str()),
-            Self::Tool(names, _) => return write!(f, "tool_call {:?}", names.join(" or ")),
+            Self::Tool(names, _) => return write!(f, "tool_call {:?}", tool_labels(names)),
             Self::ToolBefore(names, input, before) => {
-                write!(f, "tool_call_before {:?}", names.join(" or "))?;
+                write!(f, "tool_call_before {:?}", tool_labels(names))?;
                 if let Some(input) = input {
                     write!(f, " containing {input:?}")?;
                 }
-                return write!(f, " before {before:?}");
+                return write!(f, " before {:?}", before.label());
             }
             Self::ToolBeforeWrites(names, input, target) => {
                 return write!(
                     f,
                     "tool_call_before_writes {:?} containing {input:?} before writes containing {target:?}",
-                    names.join(" or ")
+                    tool_labels(names)
                 );
             }
             Self::TextBeforeWrites(Some(regex)) => ("no_write_before_text", regex.as_str()),
@@ -77,6 +77,14 @@ impl fmt::Display for Check {
         };
         write!(f, "{kind} {argument:?}")
     }
+}
+
+fn tool_labels(names: &[ToolName]) -> String {
+    names
+        .iter()
+        .map(ToolName::label)
+        .collect::<Vec<_>>()
+        .join(" or ")
 }
 
 impl Check {

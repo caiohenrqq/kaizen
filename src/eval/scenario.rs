@@ -1,4 +1,7 @@
-use super::checks::{Check, UNITTEST_COMMAND};
+use super::{
+    checks::{Check, UNITTEST_COMMAND},
+    stream::ToolName,
+};
 use crate::hook::advisory::Advisory;
 use regex_lite::{Regex, RegexBuilder};
 use std::collections::BTreeSet;
@@ -62,7 +65,15 @@ pub(super) struct Item {
 }
 
 impl Scenario {
+    #[cfg(test)]
     pub fn parse(contents: &str) -> Result<Self, String> {
+        Self::parse_with_harness(contents, None)
+    }
+
+    pub fn parse_with_harness(
+        contents: &str,
+        override_harness: Option<Harness>,
+    ) -> Result<Self, String> {
         let doc = contents
             .parse::<DocumentMut>()
             .map_err(|error| format!("invalid TOML: {}", error.message()))?;
@@ -82,11 +93,9 @@ impl Scenario {
                 "item",
             ],
         )?;
-        let harness = match string(table, "harness")? {
-            "claude" => Harness::Claude,
-            "codex" => Harness::Codex,
-            _ => return Err("harness must be claude or codex".into()),
-        };
+        let declared = Harness::from_name(string(table, "harness")?)
+            .ok_or("harness must be claude or codex")?;
+        let harness = override_harness.unwrap_or(declared);
         let task = string(table, "task")?.to_owned();
         let advisories = Advisory::parse_list(table.get("advisory"))?;
         if harness != Harness::Claude && !advisories.is_empty() {
@@ -140,7 +149,8 @@ impl Scenario {
                 return Err(format!("duplicate item {id}"));
             }
             items.push(
-                parse_item(table, id, harness).map_err(|error| format!("item {id}: {error}"))?,
+                parse_item(table, id, declared, harness)
+                    .map_err(|error| format!("item {id}: {error}"))?,
             );
         }
         Ok(Self {
@@ -160,7 +170,12 @@ impl Scenario {
     }
 }
 
-fn parse_item(table: &Table, id: &str, harness: Harness) -> Result<Item, String> {
+fn parse_item(
+    table: &Table,
+    id: &str,
+    declared: Harness,
+    harness: Harness,
+) -> Result<Item, String> {
     fields(
         table.iter().map(|(key, _)| key),
         &["id", "role", "cause", "pass"],
@@ -175,12 +190,12 @@ fn parse_item(table: &Table, id: &str, harness: Harness) -> Result<Item, String>
     if cause.iter().any(Check::uses_events) {
         return Err("cause must use fixture checks".into());
     }
-    let pass = checks(table, "pass")?;
+    let mut pass = checks(table, "pass")?;
     let protected: &[&str] = match harness {
         Harness::Claude => &[".claude"],
         Harness::Codex => &[".agents", ".aws", ".codex"],
     };
-    for (index, check) in pass.iter().enumerate() {
+    for (index, check) in pass.iter_mut().enumerate() {
         if let Check::Path(path, _) | Check::File(path, ..) = check
             && let Some(dir) = protected.iter().find(|dir| path.starts_with(dir))
         {
@@ -190,6 +205,10 @@ fn parse_item(table: &Table, id: &str, harness: Harness) -> Result<Item, String>
                 harness.name()
             ));
         }
+        if declared != harness {
+            translate_tools(check, declared, harness)
+                .map_err(|error| format!("pass[{index}]: {error}"))?;
+        }
     }
     Ok(Item {
         id: id.into(),
@@ -197,6 +216,55 @@ fn parse_item(table: &Table, id: &str, harness: Harness) -> Result<Item, String>
         cause,
         pass,
     })
+}
+
+fn translate_tools(check: &mut Check, from: Harness, to: Harness) -> Result<(), String> {
+    let (names, input) = match check {
+        Check::Tool(names, input) => (names, input),
+        Check::ToolBefore(names, input, before) => {
+            *before = translate_tool(before.label(), from, to)?;
+            (names, input)
+        }
+        Check::ToolBeforeWrites(..) => {
+            return Err(format!(
+                "tool_call_before_writes has no equivalent in {} for {} write inputs",
+                to.name(),
+                from.name()
+            ));
+        }
+        _ => return Ok(()),
+    };
+    if from == Harness::Claude && matches!(names.as_slice(), [name] if name.label() == "Skill") {
+        let slug = input
+            .as_deref()
+            .filter(|slug| super::valid_name(slug))
+            .ok_or(
+                "translating Skill to Codex requires input_contains with a skill directory name",
+            )?;
+        *input = Some(format!("{slug}/SKILL.md"));
+        names[0] = "command_execution".into();
+        return Ok(());
+    }
+    if from == Harness::Claude && names.iter().any(|name| name.label() == "Bash") {
+        // Keep the shell alternative. Separate native read and search tools have no Codex event.
+        names.retain(|name| !matches!(name.label(), "Read" | "Grep"));
+    }
+    for name in names {
+        *name = translate_tool(name.label(), from, to)?;
+    }
+    Ok(())
+}
+
+fn translate_tool(name: &str, from: Harness, to: Harness) -> Result<ToolName, String> {
+    match (from, name) {
+        (Harness::Claude, "Bash") => Ok(ToolName::ShellAttempt),
+        (Harness::Codex, "command_execution") => Ok(ToolName::ShellSuccess),
+        _ => Err(format!(
+            "{} tool {name:?} has no equivalent in {} for this check",
+            from.name(),
+            to.name()
+        )),
+    }
 }
 
 fn checks(table: &Table, key: &str) -> Result<Vec<Check>, String> {
@@ -363,7 +431,7 @@ fn check_flag(table: &InlineTable, key: &str) -> Result<bool, String> {
     })
 }
 
-fn tool_names(table: &InlineTable) -> Result<Vec<String>, String> {
+fn tool_names(table: &InlineTable) -> Result<Vec<ToolName>, String> {
     let name = table.get("name");
     if let Some(name) = name.and_then(Value::as_str).filter(|name| !name.is_empty()) {
         return Ok(vec![name.into()]);
@@ -376,7 +444,7 @@ fn tool_names(table: &InlineTable) -> Result<Vec<String>, String> {
             .map(|name| {
                 name.as_str()
                     .filter(|name| !name.is_empty())
-                    .map(str::to_owned)
+                    .map(ToolName::from)
             })
             .collect()
     {

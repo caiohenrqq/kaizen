@@ -6,6 +6,28 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+pub(super) enum ToolName {
+    Native(String),
+    ShellAttempt,
+    ShellSuccess,
+}
+
+impl From<&str> for ToolName {
+    fn from(name: &str) -> Self {
+        Self::Native(name.into())
+    }
+}
+
+impl ToolName {
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Native(name) => name,
+            Self::ShellAttempt => "command_execution",
+            Self::ShellSuccess => "Bash",
+        }
+    }
+}
+
 enum Event {
     Text {
         text: String,
@@ -15,14 +37,30 @@ enum Event {
         name: String,
         input: Option<String>,
         shell_write: bool,
+        shell_input: Option<String>,
     },
+    // A failed completion without a start event was invisible to native checks.
+    CodexAttempt(String),
 }
 
 impl Event {
-    fn matches_tool(&self, names: &[impl AsRef<str>], input_contains: Option<&str>) -> bool {
-        matches!(self, Self::Tool { name, input: Some(input), .. }
-            if names.iter().any(|candidate| candidate.as_ref() == name)
-                && input_contains.is_none_or(|text| input.contains(text)))
+    fn matches_tool(&self, names: &[ToolName], input_contains: Option<&str>) -> bool {
+        names.iter().any(|candidate| {
+            let input = match (candidate, self) {
+                (ToolName::Native(tool), Self::Tool { name, input, .. }) if tool == name => {
+                    input.as_deref()
+                }
+                (
+                    ToolName::ShellAttempt | ToolName::ShellSuccess,
+                    Self::Tool {
+                        name, shell_input, ..
+                    },
+                ) if name == candidate.label() => shell_input.as_deref(),
+                (ToolName::ShellAttempt, Self::CodexAttempt(input)) => Some(input.as_str()),
+                _ => None,
+            };
+            input.is_some_and(|input| input_contains.is_none_or(|text| input.contains(text)))
+        })
     }
 
     fn is_edit(&self) -> bool {
@@ -159,7 +197,7 @@ impl Events {
         })
     }
 
-    pub fn called(&self, names: &[impl AsRef<str>], input: Option<&str>) -> bool {
+    pub fn called(&self, names: &[ToolName], input: Option<&str>) -> bool {
         self.ordered
             .iter()
             .any(|event| event.matches_tool(names, input))
@@ -181,13 +219,18 @@ impl Events {
             })
     }
 
-    pub fn called_before(&self, names: &[String], input: Option<&str>, before: &str) -> bool {
+    pub fn called_before(
+        &self,
+        names: &[ToolName],
+        input: Option<&str>,
+        before: &ToolName,
+    ) -> bool {
         let mut events = self.ordered.iter();
         events.any(|event| event.matches_tool(names, input))
-            && events.any(|event| event.matches_tool(&[before], None))
+            && events.any(|event| event.matches_tool(std::slice::from_ref(before), None))
     }
 
-    pub fn called_before_writes(&self, names: &[String], input: &str, target: &str) -> bool {
+    pub fn called_before_writes(&self, names: &[ToolName], input: &str, target: &str) -> bool {
         self.ordered
             .iter()
             .take_while(|event| {
@@ -208,9 +251,13 @@ impl Events {
     }
 
     pub fn final_text(&self) -> Option<&str> {
-        match self.ordered.last()? {
+        match self
+            .ordered
+            .iter()
+            .rfind(|event| !matches!(event, Event::CodexAttempt(_)))?
+        {
             Event::Text { text, .. } => Some(text),
-            Event::Tool { .. } => None,
+            Event::Tool { .. } | Event::CodexAttempt(_) => None,
         }
     }
 
@@ -247,6 +294,7 @@ impl Events {
             name,
             input,
             shell_write,
+            shell_input: None,
         });
     }
 
@@ -304,22 +352,40 @@ impl Events {
                             );
                         }
                     }
-                    Some(name) => self.tool(
-                        name.into(),
-                        Some(block["input"].to_string()),
-                        None,
-                        name == "Bash"
-                            && block["input"]["command"].as_str().is_some_and(shell_writes),
-                    ),
+                    Some("Bash") => {
+                        let command = block["input"]["command"].as_str();
+                        if let (Some(id), Some(command)) = (block["id"].as_str(), command) {
+                            self.pending
+                                .insert(id.into(), (self.ordered.len(), Some(command.into())));
+                        }
+                        self.tool(
+                            "Bash".into(),
+                            Some(block["input"].to_string()),
+                            None,
+                            command.is_some_and(shell_writes),
+                        );
+                    }
+                    Some(name) => {
+                        self.tool(name.into(), Some(block["input"].to_string()), None, false);
+                    }
                     None => (),
                 },
                 Some("tool_result") => {
                     if let Some(id) = block["tool_use_id"].as_str()
                         && let Some((index, args)) = self.pending.remove(id)
                         && block["is_error"] != true
-                        && let Event::Tool { input, .. } = &mut self.ordered[index]
+                        && let Event::Tool {
+                            name,
+                            input,
+                            shell_input,
+                            ..
+                        } = &mut self.ordered[index]
                     {
-                        *input = args;
+                        if name == "Bash" {
+                            *shell_input = args;
+                        } else {
+                            *input = args;
+                        }
                     }
                 }
                 _ => (),
@@ -373,6 +439,11 @@ impl Events {
                 Some(id),
                 kind == "command_execution" && item["command"].as_str().is_some_and(shell_writes),
             );
+            if kind == "command_execution"
+                && let Some(Event::Tool { shell_input, .. }) = self.ordered.last_mut()
+            {
+                *shell_input = codex_shell_input(item);
+            }
         }
     }
 
@@ -387,6 +458,11 @@ impl Events {
         let started = item["id"].as_str().and_then(|id| self.pending.remove(id));
         let shell_write =
             kind == "command_execution" && item["command"].as_str().is_some_and(shell_writes);
+        let translated = if kind == "command_execution" {
+            codex_shell_input(item)
+        } else {
+            None
+        };
         let (name, input) = match kind {
             "command_execution" if item["exit_code"] == 0 => (
                 kind.into(),
@@ -411,24 +487,42 @@ impl Events {
                 (item["status"] == "completed").then(|| item["changes"].to_string()),
             ),
             "command_execution" if shell_write => (kind.into(), None),
+            "command_execution" => {
+                if let Some(input) = translated {
+                    let event = started.and_then(|(index, _)| self.ordered.get_mut(index));
+                    if let Some(Event::Tool { shell_input, .. }) = event {
+                        shell_input.get_or_insert(input);
+                    } else {
+                        self.ordered.push(Event::CodexAttempt(input));
+                    }
+                }
+                return;
+            }
             _ => return,
         };
         if let Some((index, _)) = started {
-            let shell_write = shell_write
-                || matches!(
-                    self.ordered[index],
-                    Event::Tool {
-                        shell_write: true,
-                        ..
-                    }
-                );
-            self.ordered[index] = Event::Tool {
-                name,
-                input,
-                shell_write,
-            };
+            if let Event::Tool {
+                name: old_name,
+                input: old_input,
+                shell_input,
+                shell_write: old_write,
+            } = &mut self.ordered[index]
+            {
+                *old_name = name;
+                *old_input = input;
+                *old_write |= shell_write;
+                *shell_input = translated.or_else(|| shell_input.take());
+            }
         } else {
             self.tool(name, input, None, shell_write);
+            if let Some(Event::Tool { shell_input, .. }) = self.ordered.last_mut() {
+                *shell_input = translated;
+            }
         }
     }
+}
+
+fn codex_shell_input(item: &Value) -> Option<String> {
+    let command = item["command"].as_str()?;
+    Some(serde_json::json!({"command": command}).to_string())
 }

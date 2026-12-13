@@ -34,12 +34,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "Usage: kaizen eval [<scenario>] [--base <ref>] [--runs <1-5>] [--budget-usd <amount>] [--json]\n       kaizen eval --baseline [--control none | --scheduled] [--runs <1-5>] [--json]\n       kaizen eval --corrections [--runs <1-5>] [--json]\n       kaizen eval --self-mistakes [--runs <1-5>] [--budget-usd <amount>] [--json]";
+const USAGE: &str = "Usage: kaizen eval [<scenario>] [--harness claude|codex] [--base <ref>] [--runs <1-5>] [--budget-usd <amount>] [--json]\n       kaizen eval --baseline [--control none | --scheduled] [--runs <1-5>] [--json]\n       kaizen eval --corrections [--runs <1-5>] [--json]\n       kaizen eval --self-mistakes [--runs <1-5>] [--budget-usd <amount>] [--json]";
 
 #[derive(Default)]
 struct Options {
     name: Option<String>,
     base: Option<String>,
+    harness: Option<Harness>,
     json: bool,
     mode: Option<EvalMode>,
     control: Option<Control>,
@@ -129,6 +130,9 @@ fn parse(args: impl Iterator<Item = OsString>) -> Option<Options> {
     while let Some(arg) = args.next() {
         let arg = arg.ok()?;
         match arg.as_str() {
+            "--harness" if options.harness.is_none() => {
+                options.harness = Some(Harness::from_name(&args.next()?.ok()?)?);
+            }
             "--base" if options.base.is_none() => {
                 options.base = Some(
                     args.next()?
@@ -170,7 +174,8 @@ fn parse(args: impl Iterator<Item = OsString>) -> Option<Options> {
             _ => return None,
         }
     }
-    if options.mode.is_some() && (options.name.is_some() || options.base.is_some())
+    if options.mode.is_some()
+        && (options.name.is_some() || options.base.is_some() || options.harness.is_some())
         || matches!(
             options.mode,
             Some(EvalMode::Baseline | EvalMode::Corrections)
@@ -218,7 +223,7 @@ fn run(options: &Options) -> Result<Option<bool>, String> {
     }
     let mut data = Vec::with_capacity(names.len());
     for name in &names {
-        data.push(load(&scenarios, name)?);
+        data.push(load(&scenarios, name, options.harness)?);
     }
     if options.budget_usd.is_some() && data.iter().any(|s| s.harness != Harness::Claude) {
         return Err("--budget-usd requires Claude scenarios, which report dollar costs".into());
@@ -287,10 +292,11 @@ fn run(options: &Options) -> Result<Option<bool>, String> {
     Ok(outcome)
 }
 
-fn load(root: &Path, name: &str) -> Result<Scenario, String> {
+fn load(root: &Path, name: &str, harness: Option<Harness>) -> Result<Scenario, String> {
     let path = root.join(name).join("scenario.toml");
     let contents = fs::read_to_string(&path).map_err(|error| at(&path, &error))?;
-    Scenario::parse(&contents).map_err(|error| format!("{}: {error}", path.display()))
+    Scenario::parse_with_harness(&contents, harness)
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 fn scenario_names(root: &Path) -> Result<Vec<String>, String> {

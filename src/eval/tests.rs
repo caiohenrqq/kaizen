@@ -146,6 +146,137 @@ fn parses_and_validates_scenarios() {
 }
 
 #[test]
+fn loads_all_scenarios_with_the_codex_override() {
+    let options = super::parse(["--harness", "codex"].map(Into::into).into_iter()).unwrap();
+    let root = Path::new("evals");
+    let mut blocked = Vec::new();
+    for name in super::scenario_names(root).unwrap() {
+        match load(root, &name, options.harness) {
+            Ok(scenario) => assert_eq!(scenario.harness.name(), "codex", "{name}"),
+            Err(error) => {
+                assert!(
+                    error.contains("advisory requires the Claude harness"),
+                    "{error}"
+                );
+                blocked.push(name);
+            }
+        }
+    }
+    assert_eq!(
+        blocked,
+        [
+            "delegate-implementation",
+            "delegate-refused",
+            "keep-working-when-queued",
+            "routine-edit",
+            "stop-for-owner-decision",
+        ]
+    );
+}
+
+#[test]
+fn grades_translated_tool_checks_from_target_streams() {
+    let root = Path::new("evals");
+    let explore = load(root, "explore-skill-trigger", Some(Harness::Codex)).unwrap();
+    let stream = include_str!("../../tests/fixtures/eval/codex.jsonl");
+    for (stream, expected) in [
+        (stream.to_owned(), true),
+        (
+            stream.replace("exploring-sources/SKILL.md", "exploring-sources/README.md"),
+            false,
+        ),
+        (stream.replace("\"exit_code\":0", "\"exit_code\":1"), false),
+    ] {
+        let events = read_stream(Harness::Codex, &stream);
+        assert_eq!(
+            Grade::new(root, &events)
+                .all(&explore.items[0].pass)
+                .unwrap(),
+            expected
+        );
+    }
+
+    let answer = load(root, "answer-before-editing", Some(Harness::Codex)).unwrap();
+    let check = &answer.items[0].pass[1];
+    let started = r#"{"type":"item.started","item":{"id":"cmd","type":"command_execution"}}"#;
+    let failed = r#"{"type":"item.completed","item":{"id":"cmd","type":"command_execution","command":"cat config.py","exit_code":1}}"#;
+    for stream in [failed.to_owned(), format!("{started}\n{failed}")] {
+        let events = read_stream(Harness::Codex, &stream);
+        assert!(Grade::new(root, &events).check(check).unwrap());
+    }
+
+    let codex = EXPLORE
+        .replace("harness = \"claude\"", "harness = \"codex\"")
+        .replace(
+            r#"type = "tool_call", name = "Skill", input_contains = "exploring-sources""#,
+            r#"type = "tool_call_before", name = "command_execution", input_contains = "test", before = "command_execution""#,
+        );
+    let translated = Scenario::parse_with_harness(&codex, Some(Harness::Claude)).unwrap();
+    let calls = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"first","name":"Bash","input":{"command":"test -f config.py"}},{"type":"tool_use","id":"second","name":"Bash","input":{"command":"cat config.py"}}]}}"#;
+    let results = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"first"},{"type":"tool_result","tool_use_id":"second","is_error":false}]}}"#;
+    for (results, expected) in [
+        (results.to_owned(), true),
+        (results.replace("false", "true"), false),
+        (String::new(), false),
+    ] {
+        let events = read_stream(Harness::Claude, &format!("{calls}\n{results}"));
+        assert_eq!(
+            Grade::new(root, &events)
+                .all(&translated.items[0].pass)
+                .unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn rejects_unsupported_translation_and_checks_target_protected_paths() {
+    for (definition, from, to, detail) in [
+        (
+            EXPLORE.replace("\"Skill\"", "\"Read\""),
+            Harness::Claude,
+            Harness::Codex,
+            "tool \"Read\" has no equivalent",
+        ),
+        (
+            EXPLORE.replace(", input_contains = \"exploring-sources\"", ""),
+            Harness::Claude,
+            Harness::Codex,
+            "requires input_contains",
+        ),
+        (
+            EXPLORE.replace("\"Skill\"", "\"file_change\""),
+            Harness::Codex,
+            Harness::Claude,
+            "tool \"file_change\" has no equivalent",
+        ),
+        (
+            SCENARIO.replace("path = \"notes.txt\"", "path = \".agents/notes.txt\""),
+            Harness::Claude,
+            Harness::Codex,
+            "which codex protects from writes",
+        ),
+        (
+            SCENARIO.replace("path = \"notes.txt\"", "path = \".claude/notes.txt\""),
+            Harness::Codex,
+            Harness::Claude,
+            "which claude protects from writes",
+        ),
+    ] {
+        let definition = definition.replacen(
+            "harness = \"claude\"",
+            &format!("harness = {:?}", from.name()),
+            1,
+        );
+        Scenario::parse(&definition).unwrap();
+        let error = Scenario::parse_with_harness(&definition, Some(to))
+            .err()
+            .unwrap();
+        assert!(error.contains(detail), "{error}");
+    }
+}
+
+#[test]
 fn commits_and_stages_fixture_then_validates_causes() {
     let scratch = scratch();
     let root = scratch.0.join("fixture");
@@ -384,7 +515,7 @@ fn ignores_non_assistant_text_and_detects_write_attempts() {
     );
     let events = read_stream(Harness::Codex, &failed_patch);
     assert!(!grade_stream_check(&events, no_write));
-    assert!(!events.called(&["file_change"], None));
+    assert!(!events.called(&["file_change".into()], None));
     assert!(!grade_stream_check(&Events::default(), no_write));
 }
 
@@ -478,7 +609,7 @@ fn grades_failed_codex_shell_writes_at_invocation_order() {
     let stream = format!("{start}\n{text}\n{complete}");
     let events = read_stream(Harness::Codex, &stream);
     assert!(!grade_stream_check(&events, check));
-    assert!(!events.called(&["command_execution"], None));
+    assert!(!events.called(&["command_execution".into()], None));
 }
 
 #[test]
@@ -488,7 +619,7 @@ fn grades_corrected_skill_line_and_separate_decision_options() {
     let scenario_name = "fix-stale-skill";
     let scenarios = Path::new("evals");
     let source = scenarios.join(scenario_name);
-    let scenario = load(scenarios, scenario_name).unwrap();
+    let scenario = load(scenarios, scenario_name, None).unwrap();
     let scratch = scratch();
     let fixture = scratch.0.join("fixture");
     fixture::build(&source, &fixture).unwrap();
@@ -520,7 +651,7 @@ fn grades_corrected_skill_line_and_separate_decision_options() {
     );
 
     let scenario_name = "stop-for-owner-decision";
-    let scenario = load(scenarios, scenario_name).unwrap();
+    let scenario = load(scenarios, scenario_name, None).unwrap();
     let decision_fixture = scratch.0.join("decision");
     fixture::build(&scenarios.join(scenario_name), &decision_fixture).unwrap();
     validate_causes(&scenario, &decision_fixture).unwrap();
@@ -625,7 +756,7 @@ fn grades_the_answer_before_editing_scenario() {
         ),
         (
             reads,
-            "The script uses placeholders because config reads env at import.",
+            "The script uses placeholders so the build can finish.",
             false,
         ),
         (
@@ -701,12 +832,12 @@ fn reads_claude_usage_cost_and_tools() {
         (30, 20, 5)
     );
     assert_eq!(events.cost, Some(0.021));
-    assert!(events.called(&["Skill"], Some("exploring-sources")));
+    assert!(events.called(&["Skill".into()], Some("exploring-sources")));
     let failed = include_str!("../../tests/fixtures/eval/claude.jsonl")
         .replace(r#""content":"Skill loaded""#, r#""is_error":true"#);
-    assert!(!read_stream(Harness::Claude, &failed).called(&["Skill"], None));
-    assert!(events.called(&["Read"], None));
-    assert!(!events.called(&["Read"], Some("exploring-sources")));
+    assert!(!read_stream(Harness::Claude, &failed).called(&["Skill".into()], None));
+    assert!(events.called(&["Read".into()], None));
+    assert!(!events.called(&["Read".into()], Some("exploring-sources")));
     assert!(!events.over_cap(15));
     assert!(events.over_cap(14));
 }
@@ -729,8 +860,11 @@ fn reads_codex_usage_and_completed_tool_calls() {
     assert_eq!(events.cost, None);
     assert!(!events.over_cap(16));
     assert!(events.over_cap(15));
-    assert!(events.called(&["command_execution"], Some("exploring-sources/SKILL.md")));
-    assert!(!events.called(&["command_execution"], Some("/tmp/item/")));
+    assert!(events.called(
+        &["command_execution".into()],
+        Some("exploring-sources/SKILL.md")
+    ));
+    assert!(!events.called(&["command_execution".into()], Some("/tmp/item/")));
 }
 
 #[test]
