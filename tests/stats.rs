@@ -110,30 +110,34 @@ impl Fixture {
         std::env::join_paths([self.root.clone(), PathBuf::from("/usr/bin")]).unwrap()
     }
 
-    fn sqlite(&self, sql: &str) {
+    fn sqlite(&self, sql: &str) -> String {
         fs::create_dir_all(self.root.join("config/infinitary")).unwrap();
-        let status = Command::new("sqlite3")
+        let output = Command::new("sqlite3")
             .env("PATH", self.path())
             .args(["-batch", "-init", "/dev/null"])
             .arg(self.infinitary_db())
             .arg(sql)
-            .stdout(process::Stdio::null())
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success());
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_kaizen"))
+        self.command(args).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kaizen"));
+        command
             .arg("stats")
             .args(args)
             .current_dir(&self.root)
             .env("HOME", &self.root)
             .env("XDG_CONFIG_HOME", self.root.join("config"))
             .env("XDG_STATE_HOME", self.root.join("state"))
-            .env("PATH", self.path())
-            .output()
-            .unwrap()
+            .env("PATH", self.path());
+        command
     }
 }
 
@@ -671,4 +675,52 @@ fn a_run_that_finds_the_kept_file_locked_reports_but_does_not_replace_it() {
 
     current_week(&fixture);
     assert_eq!(fs::read_to_string(&kept).unwrap().lines().count(), 2);
+}
+
+// Intent: a read of Infinitary's database blocks none of its writes, and delays
+// its checkpoint no longer than the read's deadline.
+#[test]
+fn a_running_import_blocks_no_write_and_its_deadline_frees_the_checkpoint() {
+    let fixture = Fixture::new();
+    fixture.sqlite(INFINITARY_SCHEMA);
+    // A view that yields no row and never ends keeps the read transaction open.
+    fixture.sqlite(
+        "DROP TABLE v_usage_v1; CREATE TABLE writes (n);
+         CREATE VIEW v_usage_v1 AS
+         WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n)
+         SELECT x AS id, x AS at, 'firstmate' AS task_id, '' AS provider, '' AS model,
+             0 AS input, 0 AS output, 0 AS cache_read, 0 AS cache_write
+         FROM n WHERE x < 0;",
+    );
+    let write = || fixture.sqlite("INSERT INTO writes VALUES (1);");
+    // The first column says whether a reader kept the checkpoint from finishing.
+    let checkpoint_is_held = || {
+        fixture
+            .sqlite("PRAGMA wal_checkpoint(TRUNCATE);")
+            .starts_with("1|")
+    };
+
+    let mut stats = fixture
+        .command(&["--json", "--weeks", "1"])
+        .stdout(process::Stdio::null())
+        .stderr(process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    loop {
+        write();
+        if checkpoint_is_held() {
+            break;
+        }
+        assert!(
+            stats.try_wait().unwrap().is_none(),
+            "the read never started"
+        );
+    }
+    write();
+
+    let output = stats.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let warning = String::from_utf8(output.stderr).unwrap();
+    assert!(warning.contains("(10 s limit) failed"), "{warning}");
+    assert!(!checkpoint_is_held());
 }
