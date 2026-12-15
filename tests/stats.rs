@@ -698,7 +698,7 @@ fn a_running_import_blocks_no_write_and_its_deadline_frees_the_checkpoint() {
          FROM n WHERE x < 0;",
     );
     // A CPU cap ends the reader when the deadline does not, so no failure can hang.
-    fixture.stand_in_sqlite3("ulimit -t 20\nexec /usr/bin/sqlite3 \"$@\"");
+    fixture.stand_in_sqlite3("ulimit -t 20 && exec /usr/bin/sqlite3 \"$@\"");
     let write = || fixture.sqlite("INSERT INTO writes VALUES (1);");
     // The first column says whether a reader kept the checkpoint from finishing.
     let checkpoint_is_held = || {
