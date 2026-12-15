@@ -22,6 +22,26 @@ For GitHub counts, sign in with `gh` and set `repos = ["owner/name", ...]` in yo
 
 PR outcomes go in the week of merge or closure. The rework proxy counts Conventional `fix` commits (including scoped and breaking variants) and Git `fixup!` commits on each merged PR. For a PR with a Conventional `fix` title, subtract one for the original fix, with a minimum of zero. Commit subjects make the proxy cheap to compute alongside CI data, though it can miss follow-up changes with other subjects. CI counts a PR once if a PR commit or a head from its force-push history has a failed or errored status, a failed check or a timeout. A startup failure comes from workflow or Actions policy setup, so it does not count. This includes failed check runs GitHub retains after a rerun. Default-branch commits with Git's `Revert ` prefix or the Conventional Commit type `revert` count in their UTC committer week. One GraphQL query fetches both PR and default-branch data per repository when they fit on the first page.
 
+## Infinitary usage
+
+Infinitary runs its agents without kaizen's hooks, so their tokens never reach the event log. When `$XDG_CONFIG_HOME/infinitary/firstmate.db` exists, each `kaizen stats` run first copies new model calls from it into `$XDG_STATE_HOME/kaizen/infinitary.jsonl`. This needs the `sqlite3` command. Nothing else runs in the background, and Infinitary never waits on kaizen. Retro reports leave this usage out.
+
+Kaizen opens the database read-only and queries only its published `v_usage_v1` and `v_tasks_v1` views. It keeps the call's ledger ID and time, its role, the task's opaque ID, the repository name, the provider, the model and four token counts. It keeps no titles, keys, account names, prompts or costs. If a view or column is missing, stats prints a warning and reports everything else, including calls already copied.
+
+A call belongs to one of three roles. `first_mate` is Infinitary's coordinating conversation, `crew` is work on a task and `other` is a call with no task. Crew calls are copied after their task is done or dropped, so an open task is missing until a later run. A call is counted once however often stats runs.
+
+The counts follow the other harnesses. `input` includes cache reads and cache writes, which Infinitary stores separately from its own input count. The view has no reasoning count, so `output` is the only output figure. `calls_missing_counts` is the number of calls where the provider omitted a count, which adds zero to the total.
+
+### Comparing with CLI sessions
+
+The Infinitary totals are separate from the `all` row, the harness groups and the repository groups. Keep these differences in mind.
+
+- A call counts in the week it was made. A CLI session counts in the week it ended.
+- First mate calls belong to no task or repository. Include them when comparing whole workflows.
+- Tokens alone say nothing about the quality of the work. Compare tasks that passed the same checks.
+- The ledger misses calls a provider did not report and calls lost in a client crash.
+- Only the database on this computer is read. A first mate on another computer keeps its own.
+
 ## Ledger format
 
 From the kaizen checkout root, stats reads `retro/ledger.tsv` if present. Use UTF-8, one event per row and this tab-separated header.
@@ -46,6 +66,7 @@ Use the event's UTC date (`YYYY-MM-DD`), a stable hash of the event, its verdict
 | `rule_counts` | Map from rule ID to integer count. Omitted when the ledger is absent |
 | `baseline` | Object with numeric `pass_rate`, `mean_tokens`, and `mean_cost_usd`. The pass rate is a fraction from 0 to 1 or null. Omitted when the week has no batch |
 | `signal_quality` | Integer `hook_corrections`, `mined_corrections`, `overlap`, and `memory_misses`, plus `hook_corrections_per_10`, `mined_corrections_per_10`, and `memory_misses_per_10`. Rates use direct session starts and are null with zero starts. Omitted until the weekly retro saves counts |
+| `infinitary` | Objects `by_role`, `by_repository` and `by_model`, each mapping a name to integer `calls`, `calls_missing_counts` and `tasks`, plus a `tokens` object without `reasoning_output`. Omitted when the week has no imported calls |
 | `friction_per_10_sessions` | Numeric rate or null when there are zero session starts. Uses the local components when GitHub counts are disabled |
 
 Each counts object has integer `sessions`, `corrections`, `failure_loops` and `compactions`. A counts object with classifier events also has `classifier_corrections`. Its `per_10_sessions` object has `corrections`, `failure_loops` and `compactions` as numbers, or null for each rate when the group has zero sessions. GitHub's rework rate is null when the week has zero merged PRs. JSON rates retain full precision, and the table rounds rates to one decimal place.

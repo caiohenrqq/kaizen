@@ -101,6 +101,22 @@ impl Fixture {
         }
     }
 
+    fn infinitary_db(&self) -> PathBuf {
+        self.root.join("config/infinitary/firstmate.db")
+    }
+
+    fn sqlite(&self, sql: &str) {
+        fs::create_dir_all(self.root.join("config/infinitary")).unwrap();
+        let status = Command::new("sqlite3")
+            .args(["-batch", "-init", "/dev/null"])
+            .arg(self.infinitary_db())
+            .arg(sql)
+            .stdout(process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
     fn run(&self, args: &[&str]) -> Output {
         let path = std::env::join_paths([self.root.clone(), PathBuf::from("/usr/bin")]).unwrap();
         Command::new(env!("CARGO_BIN_EXE_kaizen"))
@@ -462,4 +478,140 @@ fn reports_latest_baseline_batch_per_week() {
     assert_eq!(text.matches("Baseline ").count(), 2);
     assert!(text.contains("Baseline - pass, 12.0 tokens and $0.2500 per run"));
     assert!(text.contains("Baseline 75.0% pass, 20.0 tokens and $0.1250 per run"));
+}
+
+// The columns kaizen reads from Infinitary's published v_usage_v1 and
+// v_tasks_v1 views. The token counts are real ledger readings.
+const INFINITARY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
+CREATE TABLE v_usage_v1 (id INTEGER, at INTEGER, task_id TEXT, title TEXT, provider TEXT,
+    model TEXT, input INTEGER, output INTEGER, cache_read INTEGER, cache_write INTEGER);
+CREATE TABLE v_tasks_v1 (task_id TEXT, status TEXT, repo_name TEXT);
+INSERT INTO v_tasks_v1 VALUES ('t-done', 'done', 'sample-repo'),
+    ('t-dropped', 'dropped', 'sample-repo'), ('t-open', 'active', 'sample-repo');";
+
+fn infinitary_calls(fixture: &Fixture, rows: &[&str]) {
+    let at = fixture.monday * 1000;
+    for row in rows {
+        let row = row.replace("@AT@", &at.to_string());
+        fixture.sqlite(&format!("INSERT INTO v_usage_v1 VALUES ({row});"));
+    }
+}
+
+fn current_week(fixture: &Fixture) -> Value {
+    let output = fixture.run(&["--json", "--weeks", "1"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    report["weeks"][0].clone()
+}
+
+fn usage(calls: u32, tasks: u32, [input, cached, written, output]: [u64; 4]) -> Value {
+    json!({
+        "calls": calls, "calls_missing_counts": 0, "tasks": tasks,
+        "tokens": {"input": input, "cached_input": cached,
+                   "cache_creation_input": written, "output": output},
+    })
+}
+
+// Intent: import Infinitary's recorded usage after tasks finish, apart from the
+// CLI totals, without duplicates on a rerun and without content or titles.
+#[test]
+fn imports_finished_infinitary_usage_once_and_apart_from_cli_totals() {
+    let fixture = Fixture::new();
+    fixture.with_events();
+    let without = current_week(&fixture);
+    fixture.sqlite(INFINITARY_SCHEMA);
+    infinitary_calls(
+        &fixture,
+        &[
+            "1, @AT@, 'firstmate', 'private title', 'openai-codex', 'gpt-6.2-sol', 529, 20, 41243, 0",
+            "2, @AT@, 't-done', 'private title', 'anthropic-claude', 'claude-haiku-5-5', 2, 6, 600, 1466",
+            "3, @AT@, 't-dropped', 'private title', 'anthropic-claude', 'claude-opus-5-5', 96, 56992, 4152254, 142234",
+            "4, @AT@, 't-open', 'private title', 'anthropic-claude', 'claude-sonnet-5-5', 22, 7920, 552153, 62438",
+        ],
+    );
+    let source = fs::read(fixture.infinitary_db()).unwrap();
+
+    let mut week = current_week(&fixture);
+    assert_eq!(current_week(&fixture), week);
+    let usage_week = week.as_object_mut().unwrap().remove("infinitary").unwrap();
+    assert_eq!(week, without);
+    assert_eq!(
+        usage_week["by_role"],
+        json!({
+            "first_mate": usage(1, 0, [41_772, 41_243, 0, 20]),
+            "crew": usage(2, 2, [4_296_652, 4_152_854, 143_700, 56_998]),
+        })
+    );
+    assert_eq!(
+        usage_week["by_repository"],
+        json!({"sample-repo": usage(2, 2, [4_296_652, 4_152_854, 143_700, 56_998])})
+    );
+    assert_eq!(
+        usage_week["by_model"]["anthropic-claude/claude-haiku-5-5"],
+        usage(1, 1, [2068, 600, 1466, 6])
+    );
+    assert_eq!(fs::read(fixture.infinitary_db()).unwrap(), source);
+    let kept = fixture.root.join("state/kaizen/infinitary.jsonl");
+    assert!(!fs::read_to_string(&kept).unwrap().contains("private title"));
+    assert_eq!(
+        fs::metadata(&kept).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // The open task finishes, and a replaced ledger reuses id 1 later.
+    fixture.sqlite("UPDATE v_tasks_v1 SET status = 'done' WHERE task_id = 't-open';");
+    fixture.sqlite("DELETE FROM v_usage_v1 WHERE id < 4;");
+    infinitary_calls(
+        &fixture,
+        &[
+            "1, @AT@ + 1, 'Reply checks', NULL, 'openai-codex', 'gpt-6.2-sol', NULL, NULL, NULL, NULL",
+        ],
+    );
+    let week = current_week(&fixture);
+    let roles = &week["infinitary"]["by_role"];
+    assert_eq!(roles["first_mate"]["calls"], 1);
+    assert_eq!(roles["crew"]["calls"], 3);
+    assert_eq!(roles["crew"]["tasks"], 3);
+    assert_eq!(roles["other"]["calls"], 1);
+    assert_eq!(roles["other"]["calls_missing_counts"], 1);
+
+    let text = String::from_utf8(fixture.run(&["--weeks", "1"]).stdout).unwrap();
+    assert!(text.contains(
+        "Infinitary role \"first_mate\"  calls 1, tasks 0, input 41772, cached 41243, output 20"
+    ));
+}
+
+// Intent: an incompatible or unreadable Infinitary database leaves normal
+// kaizen use undisturbed.
+#[test]
+fn incompatible_infinitary_database_warns_and_keeps_the_report() {
+    let fixture = Fixture::new();
+    fixture.with_events();
+    fixture.sqlite(INFINITARY_SCHEMA);
+    infinitary_calls(
+        &fixture,
+        &["1, @AT@, 'firstmate', NULL, 'openai-codex', 'gpt-6.2-sol', 529, 20, 41243, 0"],
+    );
+    let before = current_week(&fixture);
+    fixture.sqlite("DROP TABLE v_usage_v1;");
+
+    let output = fixture.run(&["--json", "--weeks", "1"]);
+    assert!(output.status.success(), "{output:?}");
+    let warning = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        warning.contains("Infinitary usage was not imported"),
+        "{warning}"
+    );
+    assert!(warning.contains("v_usage_v1"), "{warning}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["weeks"][0], before);
+
+    fs::write(
+        fixture.root.join("state/kaizen/infinitary.jsonl"),
+        "not json\n",
+    )
+    .unwrap();
+    let week = current_week(&fixture);
+    assert!(week.get("infinitary").is_none());
+    assert_eq!(week["local"], before["local"]);
 }

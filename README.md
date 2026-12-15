@@ -123,6 +123,7 @@ Run `kaizen eval [<scenario>] [--harness claude|codex] [--base <ref>] [--runs <1
 Run `kaizen stats` to see friction and token usage across the current ISO week and the three prior weeks.
 Use `--weeks N` to change the window or `--json` to get machine-readable output.
 Stats counts local events and can include GitHub outcomes from repositories you configure.
+It also shows [the tokens Infinitary records](docs/stats.md#infinitary-usage), apart from your CLI totals, when Infinitary is installed.
 
 See the [stats reference](docs/stats.md) for setup, counting rules, and output formats.
 
