@@ -5,8 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{self, Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const SECONDS_PER_WEEK: u64 = 7 * 86_400;
 const EVENTS_MONDAY: u64 = 1_609_113_600_000;
@@ -124,17 +123,22 @@ impl Fixture {
         String::from_utf8(output.stdout).unwrap()
     }
 
-    fn run(&self, args: &[&str]) -> Output {
-        self.command(env!("CARGO_BIN_EXE_kaizen"))
-            .arg("stats")
-            .args(args)
-            .output()
-            .unwrap()
+    /// Shadows `sqlite3` for the CLI and the fixture with a shell script.
+    fn stand_in_sqlite3(&self, script: &str) {
+        let stand_in = self.root.join("sqlite3");
+        fs::write(&stand_in, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
-    fn command(&self, program: &str) -> Command {
-        let mut command = Command::new(program);
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kaizen"));
         command
+            .arg("stats")
+            .args(args)
             .current_dir(&self.root)
             .env("HOME", &self.root)
             .env("XDG_CONFIG_HOME", self.root.join("config"))
@@ -638,9 +642,7 @@ fn a_hung_sqlite3_leaves_stats_with_the_kept_usage() {
         &["1, @AT@, 'firstmate', NULL, 'openai-codex', 'gpt-6.2-sol', 529, 20, 41243, 0"],
     );
     let before = current_week(&fixture);
-    let stand_in = fixture.root.join("sqlite3");
-    fs::write(&stand_in, "#!/bin/sh\nexec sleep 60\n").unwrap();
-    fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o700)).unwrap();
+    fixture.stand_in_sqlite3("exec sleep 60");
 
     let started = SystemTime::now();
     let output = fixture.run(&["--json", "--weeks", "1"]);
@@ -695,6 +697,8 @@ fn a_running_import_blocks_no_write_and_its_deadline_frees_the_checkpoint() {
              0 AS input, 0 AS output, 0 AS cache_read, 0 AS cache_write
          FROM n WHERE x < 0;",
     );
+    // A CPU cap ends the reader when the deadline does not, so no failure can hang.
+    fixture.stand_in_sqlite3("ulimit -t 20\nexec /usr/bin/sqlite3 \"$@\"");
     let write = || fixture.sqlite("INSERT INTO writes VALUES (1);");
     // The first column says whether a reader kept the checkpoint from finishing.
     let checkpoint_is_held = || {
@@ -703,42 +707,30 @@ fn a_running_import_blocks_no_write_and_its_deadline_frees_the_checkpoint() {
             .starts_with("1|")
     };
 
-    std::thread::scope(|scope| {
-        // `timeout` gives sqlite3 its own process group, so the watchdog kills a session.
-        let stats = fixture
-            .command("setsid")
-            .arg(env!("CARGO_BIN_EXE_kaizen"))
-            .args(["stats", "--json", "--weeks", "1"])
-            .stdout(process::Stdio::null())
-            .stderr(process::Stdio::piped())
-            .spawn();
-        let mut stats = stats.unwrap();
-        let session = stats.id().to_string();
-        // Fires when the bound passes, or when the sender drops at the end or on a panic.
-        let (_done, finished) = mpsc::channel::<()>();
-        scope.spawn(move || {
-            let _ = finished.recv_timeout(Duration::from_secs(30));
-            let _ = Command::new("pkill")
-                .args(["-KILL", "-s", &session])
-                .status();
-        });
-
-        loop {
-            write();
-            if checkpoint_is_held() {
-                break;
-            }
-            assert!(
-                stats.try_wait().unwrap().is_none(),
-                "the read never started"
-            );
-        }
+    let started = SystemTime::now();
+    let mut stats = fixture
+        .command(&["--json", "--weeks", "1"])
+        .stdout(process::Stdio::null())
+        .stderr(process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    loop {
         write();
+        if checkpoint_is_held() {
+            break;
+        }
+        assert!(
+            stats.try_wait().unwrap().is_none(),
+            "the read never started"
+        );
+    }
+    write();
 
-        let output = stats.wait_with_output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let warning = String::from_utf8(output.stderr).unwrap();
-        assert!(warning.contains("(10 s limit) failed"), "{warning}");
-        assert!(!checkpoint_is_held());
-    });
+    let output = stats.wait_with_output().unwrap();
+    // Under the 20 CPU seconds, so only the deadline can have ended the read.
+    assert!(started.elapsed().unwrap().as_secs() < 18);
+    assert!(output.status.success(), "{output:?}");
+    let warning = String::from_utf8(output.stderr).unwrap();
+    assert!(warning.contains("(10 s limit) failed"), "{warning}");
+    assert!(!checkpoint_is_held());
 }
