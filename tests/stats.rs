@@ -5,7 +5,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{self, Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::mpsc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SECONDS_PER_WEEK: u64 = 7 * 86_400;
 const EVENTS_MONDAY: u64 = 1_609_113_600_000;
@@ -124,14 +125,16 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        self.command(args).output().unwrap()
-    }
-
-    fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_kaizen"));
-        command
+        self.command(env!("CARGO_BIN_EXE_kaizen"))
             .arg("stats")
             .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
+        command
             .current_dir(&self.root)
             .env("HOME", &self.root)
             .env("XDG_CONFIG_HOME", self.root.join("config"))
@@ -700,27 +703,42 @@ fn a_running_import_blocks_no_write_and_its_deadline_frees_the_checkpoint() {
             .starts_with("1|")
     };
 
-    let mut stats = fixture
-        .command(&["--json", "--weeks", "1"])
-        .stdout(process::Stdio::null())
-        .stderr(process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    loop {
-        write();
-        if checkpoint_is_held() {
-            break;
-        }
-        assert!(
-            stats.try_wait().unwrap().is_none(),
-            "the read never started"
-        );
-    }
-    write();
+    std::thread::scope(|scope| {
+        // `timeout` gives sqlite3 its own process group, so the watchdog kills a session.
+        let stats = fixture
+            .command("setsid")
+            .arg(env!("CARGO_BIN_EXE_kaizen"))
+            .args(["stats", "--json", "--weeks", "1"])
+            .stdout(process::Stdio::null())
+            .stderr(process::Stdio::piped())
+            .spawn();
+        let mut stats = stats.unwrap();
+        let session = stats.id().to_string();
+        // Fires when the bound passes, or when the sender drops at the end or on a panic.
+        let (_done, finished) = mpsc::channel::<()>();
+        scope.spawn(move || {
+            let _ = finished.recv_timeout(Duration::from_secs(30));
+            let _ = Command::new("pkill")
+                .args(["-KILL", "-s", &session])
+                .status();
+        });
 
-    let output = stats.wait_with_output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let warning = String::from_utf8(output.stderr).unwrap();
-    assert!(warning.contains("(10 s limit) failed"), "{warning}");
-    assert!(!checkpoint_is_held());
+        loop {
+            write();
+            if checkpoint_is_held() {
+                break;
+            }
+            assert!(
+                stats.try_wait().unwrap().is_none(),
+                "the read never started"
+            );
+        }
+        write();
+
+        let output = stats.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let warning = String::from_utf8(output.stderr).unwrap();
+        assert!(warning.contains("(10 s limit) failed"), "{warning}");
+        assert!(!checkpoint_is_held());
+    });
 }
