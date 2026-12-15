@@ -1,4 +1,5 @@
 mod github;
+mod infinitary;
 
 use crate::{
     corrections, date,
@@ -274,7 +275,7 @@ pub(crate) fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Options>
 pub(crate) fn run(options: &Options) -> Result<(), String> {
     let state = local::state_dir().ok_or("set XDG_STATE_HOME or HOME to locate the event log")?;
     let repos = repos()?;
-    let output = report(
+    let mut output = report(
         date::today()?,
         options.weeks,
         Path::new("."),
@@ -283,6 +284,7 @@ pub(crate) fn run(options: &Options) -> Result<(), String> {
         std::iter::empty(),
         |_, _, _| Ok(()),
     )?;
+    infinitary::attach(&mut output, &state);
     if options.json {
         println!("{output}");
     } else {
@@ -592,6 +594,7 @@ fn print_table(report: &Value) {
         if index + 1 == weeks.len() {
             print_control(&report["control"]);
         }
+        infinitary::print(week);
         if let Some(counts) = week["rule_counts"].as_object() {
             for (rule, count) in counts {
                 println!("  {rule}  {count}");
