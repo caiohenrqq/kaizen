@@ -105,9 +105,15 @@ impl Fixture {
         self.root.join("config/infinitary/firstmate.db")
     }
 
+    /// The CLI under test and the fixture's own sqlite3 resolve on one path.
+    fn path(&self) -> std::ffi::OsString {
+        std::env::join_paths([self.root.clone(), PathBuf::from("/usr/bin")]).unwrap()
+    }
+
     fn sqlite(&self, sql: &str) {
         fs::create_dir_all(self.root.join("config/infinitary")).unwrap();
         let status = Command::new("sqlite3")
+            .env("PATH", self.path())
             .args(["-batch", "-init", "/dev/null"])
             .arg(self.infinitary_db())
             .arg(sql)
@@ -118,7 +124,6 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        let path = std::env::join_paths([self.root.clone(), PathBuf::from("/usr/bin")]).unwrap();
         Command::new(env!("CARGO_BIN_EXE_kaizen"))
             .arg("stats")
             .args(args)
@@ -126,7 +131,7 @@ impl Fixture {
             .env("HOME", &self.root)
             .env("XDG_CONFIG_HOME", self.root.join("config"))
             .env("XDG_STATE_HOME", self.root.join("state"))
-            .env("PATH", path)
+            .env("PATH", self.path())
             .output()
             .unwrap()
     }
@@ -577,7 +582,7 @@ fn imports_finished_infinitary_usage_once_and_apart_from_cli_totals() {
 
     let text = String::from_utf8(fixture.run(&["--weeks", "1"]).stdout).unwrap();
     assert!(text.contains(
-        "Infinitary role \"first_mate\"  calls 1, tasks 0, input 41772, cached 41243, output 20"
+        "Infinitary role \"first_mate\"  records 1, tasks 0, input 41772, cached 41243, output 20"
     ));
 }
 
@@ -614,4 +619,56 @@ fn incompatible_infinitary_database_warns_and_keeps_the_report() {
     let week = current_week(&fixture);
     assert!(week.get("infinitary").is_none());
     assert_eq!(week["local"], before["local"]);
+}
+
+// Intent: an import that hangs must not take `kaizen stats` with it.
+#[test]
+fn a_hung_sqlite3_leaves_stats_with_the_kept_usage() {
+    let fixture = Fixture::new();
+    fixture.sqlite(INFINITARY_SCHEMA);
+    infinitary_calls(
+        &fixture,
+        &["1, @AT@, 'firstmate', NULL, 'openai-codex', 'gpt-6.2-sol', 529, 20, 41243, 0"],
+    );
+    let before = current_week(&fixture);
+    let stand_in = fixture.root.join("sqlite3");
+    fs::write(&stand_in, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let started = SystemTime::now();
+    let output = fixture.run(&["--json", "--weeks", "1"]);
+    assert!(started.elapsed().unwrap().as_secs() < 30);
+    assert!(output.status.success(), "{output:?}");
+    let warning = String::from_utf8(output.stderr).unwrap();
+    assert!(warning.contains("sqlite3 (10 s limit) failed"), "{warning}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["weeks"][0], before);
+}
+
+// Intent: overlapping runs must not drop each other's kept records.
+#[test]
+fn a_run_that_finds_the_kept_file_locked_reports_but_does_not_replace_it() {
+    let fixture = Fixture::new();
+    fixture.sqlite(INFINITARY_SCHEMA);
+    infinitary_calls(
+        &fixture,
+        &["1, @AT@, 'firstmate', NULL, 'openai-codex', 'gpt-6.2-sol', 529, 20, 41243, 0"],
+    );
+    current_week(&fixture);
+    let kept = fixture.root.join("state/kaizen/infinitary.jsonl");
+    let saved = fs::read(&kept).unwrap();
+    infinitary_calls(
+        &fixture,
+        &["2, @AT@, 'firstmate', NULL, 'openai-codex', 'gpt-6.2-sol', 126, 350, 70551, 0"],
+    );
+
+    let lock = fs::File::open(fixture.root.join("state/kaizen/infinitary.lock")).unwrap();
+    lock.lock().unwrap();
+    let week = current_week(&fixture);
+    assert_eq!(week["infinitary"]["by_role"]["first_mate"]["calls"], 2);
+    assert_eq!(fs::read(&kept).unwrap(), saved);
+    drop(lock);
+
+    current_week(&fixture);
+    assert_eq!(fs::read_to_string(&kept).unwrap().lines().count(), 2);
 }
