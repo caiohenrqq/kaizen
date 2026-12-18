@@ -116,7 +116,8 @@ pub(super) fn attach(report: &mut Report, state: &Path) {
     let database = local::config_home().map(|dir| dir.join("infinitary/firstmate.db"));
     let database = database.as_deref().filter(|path| path.is_file());
     let records = import(state, database);
-    let branches = if report.has_github && records.is_ok() {
+    // Without Infinitary every PR is a CLI PR, so the split would only repeat `github`.
+    let branches = if report.has_github && database.is_some() && records.is_ok() {
         match read_branches(database) {
             Ok(tasks) => Some(tasks),
             Err(error) => {

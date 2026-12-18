@@ -302,7 +302,7 @@ fn counts_prs_by_outcome_week_and_reads_ledger_and_github_pages() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(String::from_utf8_lossy(&output.stderr).contains("origin"));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("origin"));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     let weeks = report["weeks"].as_array().unwrap();
     assert_eq!(weeks.len(), 3);
@@ -850,5 +850,5 @@ fn unavailable_task_branches_warn_once_and_preserve_weekly_stats() {
     fs::remove_file(fixture.infinitary_db()).unwrap();
     let (report, warning) = run();
     assert_eq!(report, expected);
-    assert_eq!(warning.lines().count(), 1);
+    assert_eq!(warning, "");
 }
