@@ -56,7 +56,7 @@ pub(super) fn pending_week(state: &Path, current: &str) -> Result<String, String
 pub(super) struct Checkout<'a> {
     pub path: PathBuf,
     pub base: String,
-    pub origin: String,
+    origin: String,
     root: &'a Path,
     journal_path: Option<PathBuf>,
     journal: Option<PublishState>,

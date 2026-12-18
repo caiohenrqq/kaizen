@@ -58,7 +58,7 @@ Kaizen (改善) is Japanese for continuous improvement. The Friday retro applies
 
 ## Requirements
 
-- x86-64 Linux with GNU `sha256sum` for the release binary.
+- x86-64 Linux with GNU `sha256sum` and `timeout` to install the release binary.
 - A signed-in GitHub CLI (`gh auth login`) with support for `gh attestation verify --source-ref` to install kaizen.
 - Git and Rustup to build from source. Rustup reads the pinned Rust toolchain from [`rust-toolchain.toml`](rust-toolchain.toml).
 
@@ -79,7 +79,9 @@ Run `kaizen install` from the checkout root. Keep the checkout in place so both 
 
 ### Installed binary
 
-`kaizen install` downloads the latest release from the checkout's GitHub `origin`. It checks the SHA-256 checksum, verifies the GitHub attestation for the release workflow and tag, then checks the binary's version. It replaces `~/.local/bin/kaizen` atomically with a regular executable file. A failed check leaves the current binary in place. Use `kaizen install --plan` to preview the update without writing files.
+`kaizen install` downloads the latest release from the GitHub repository specified in `Cargo.toml` when kaizen was built. Changing the checkout's `origin` leaves the release source unchanged. It checks the SHA-256 checksum, verifies the GitHub attestation for the release workflow and tag, then checks the binary's version. It replaces `~/.local/bin/kaizen` atomically with a regular executable file. A failed check leaves the current binary in place. Use `kaizen install --plan` to preview the update without writing files.
+
+You must own `~/.local/bin`, and group and other users must have no write access to it. Concurrent installs wait for each other. Kaizen reports an installed file as current only when its owner can execute it, its checksum matches, and its attestation passes.
 
 Hooks and timers use `~/.local/bin/kaizen`. Local builds no longer go live. To try a local build, run `cargo build --release` and then `./target/release/kaizen`.
 

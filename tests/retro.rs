@@ -167,6 +167,7 @@ impl Fixture {
         cmd.current_dir(&self.repo)
             .env("RETRO_CASE", case)
             .env("FIXTURE_VERSION", next_minor())
+            .env("FIXTURE_REPOSITORY", env!("CARGO_PKG_REPOSITORY"))
             .env("CLAUDE_CODE_OAUTH_TOKEN", "inert fixture token")
             .arg("retro")
             .args(args);
@@ -3048,7 +3049,9 @@ fn installs_the_pushed_release_once_across_retro_reruns() {
             .contains(&format!("kaizen v{} is current", next_minor()))
     );
     let log = fs::read_to_string(f.root.join("release.log")).unwrap();
-    assert_eq!(log.matches("attestation verify").count(), 1);
+    assert_eq!(log.matches("attestation verify").count(), 2);
+    assert_eq!(log.matches("--output /").count(), 1);
+    assert!(!log.contains("example/kaizen"));
     assert!(!target.with_extension("previous").exists());
 }
 

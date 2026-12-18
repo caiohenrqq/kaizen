@@ -8,6 +8,14 @@ pub(crate) fn output(command: &mut Command, label: &str) -> Result<String, Strin
     let output = command
         .output()
         .map_err(|error| format!("{label}: {error}"))?;
+    checked_stdout(command, label, output)
+}
+
+pub(crate) fn checked_stdout(
+    command: &Command,
+    label: &str,
+    output: Output,
+) -> Result<String, String> {
     ensure_success(command, label, &output)?;
     String::from_utf8(output.stdout).map_err(|error| format!("{label}: {error}"))
 }
@@ -74,6 +82,23 @@ pub(crate) fn network_lost(error: &str) -> bool {
         "connection reset by peer",
     ];
     REASONS.iter().any(|reason| error.contains(reason))
+}
+
+pub(crate) fn package_repository() -> Result<&'static str, String> {
+    let path = [
+        "https://github.com/",
+        "git@github.com:",
+        "ssh://git@github.com/",
+    ]
+    .into_iter()
+    .find_map(|prefix| env!("CARGO_PKG_REPOSITORY").strip_prefix(prefix))
+    .unwrap_or_default()
+    .trim_end_matches('/');
+    let repo = path.strip_suffix(".git").unwrap_or(path);
+    if !valid_repo(repo) {
+        return Err("Expected the package repository to point to a GitHub owner/repository".into());
+    }
+    Ok(repo)
 }
 
 pub(crate) fn valid_repo(repo: &str) -> bool {

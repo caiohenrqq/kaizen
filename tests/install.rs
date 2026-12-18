@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output};
@@ -32,7 +33,7 @@ impl Fixture {
         fs::create_dir(&home).unwrap();
         let bin = root.join("bin");
         fs::create_dir(&bin).unwrap();
-        for program in ["git", "env", "rm", "sha256sum"] {
+        for program in ["git", "env", "rm", "sha256sum", "timeout"] {
             let source = std::env::split_paths(&std::env::var_os("PATH").unwrap())
                 .map(|dir| dir.join(program))
                 .find(|path| path.is_file())
@@ -76,18 +77,7 @@ esac
         fs::set_permissions(systemctl, fs::Permissions::from_mode(0o755)).unwrap();
         fs::create_dir_all(repo.join("rules")).unwrap();
         fs::write(repo.join("rules/AGENTS.md"), "Shared rules\n").unwrap();
-        let fixture = Self { root, home, repo };
-        fixture.git(&fixture.repo, &["init"]);
-        fixture.git(
-            &fixture.repo,
-            &[
-                "remote",
-                "add",
-                "origin",
-                "git@github.com:example/kaizen.git",
-            ],
-        );
-        fixture
+        Self { root, home, repo }
     }
 
     fn command(&self, program: &str) -> Command {
@@ -96,6 +86,7 @@ esac
             .env("HOME", &self.home)
             .env("FIXTURE_ROOT", &self.root)
             .env("FIXTURE_VERSION", env!("CARGO_PKG_VERSION"))
+            .env("FIXTURE_REPOSITORY", env!("CARGO_PKG_REPOSITORY"))
             .env("XDG_CONFIG_HOME", "")
             .env("XDG_DATA_HOME", self.home.join(".local/share"))
             .env("TMPDIR", &self.root)
@@ -720,7 +711,8 @@ fn failed_updates_preserve_the_binary_and_clean_up_staging() {
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(error.contains(reason), "{error}");
         assert_eq!(fs::read(&target).unwrap(), b"original");
-        assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+        assert!(dir.join(".kaizen-install.lock").is_file());
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
         assert_eq!(
             f.root.join("version-checked").exists(),
             marker == "bad-version"
@@ -753,6 +745,163 @@ fn backs_up_the_previous_binary_and_leaves_a_current_install_untouched() {
         assert_eq!(fs::read(&previous).unwrap(), b"previous");
     }
     let log = fs::read_to_string(f.root.join("release.log")).unwrap();
-    assert_eq!(log.matches("attestation verify").count(), 1);
+    assert_eq!(log.matches("attestation verify").count(), 3);
+    assert_eq!(
+        log.matches(&format!("attestation verify {} ", target.display()))
+            .count(),
+        2
+    );
     assert_eq!(log.matches("--output /").count(), 1);
+}
+
+#[test]
+fn release_trust_ignores_a_fork_and_needs_no_origin() {
+    let f = Fixture::new();
+    f.git(&f.repo, &["init"]);
+    f.git(
+        &f.repo,
+        &["remote", "add", "origin", "git@github.com:example/fork.git"],
+    );
+    success(f.install(&[]));
+    f.git(&f.repo, &["remote", "remove", "origin"]);
+    assert!(success(f.install(&["--plan"])).contains("is current"));
+    let log = fs::read_to_string(f.root.join("release.log")).unwrap();
+    let repo = env!("CARGO_PKG_REPOSITORY")
+        .strip_prefix("https://github.com/")
+        .unwrap();
+    assert!(
+        log.lines()
+            .all(|line| line.contains(&format!("--repo {repo} ")))
+    );
+    assert!(log.contains(&format!(
+        "--signer-workflow {repo}/.github/workflows/release.yml"
+    )));
+}
+
+#[test]
+fn refuses_to_report_current_when_installed_attestation_fails() {
+    let f = Fixture::new();
+    success(f.install(&[]));
+    let target = f.home.join(".local/bin/kaizen");
+    let ino = target.metadata().unwrap().ino();
+    fs::write(f.root.join("failed-attestation"), "").unwrap();
+    for args in [&["--plan"][..], &[]] {
+        let output = f.install(args);
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .contains("gh attestation verify")
+        );
+        assert!(
+            !String::from_utf8(output.stdout)
+                .unwrap()
+                .contains("is current")
+        );
+        assert_eq!(target.metadata().unwrap().ino(), ino);
+        assert!(!target.with_extension("previous").exists());
+    }
+}
+
+#[test]
+fn reinstalls_a_matching_binary_without_owner_execute_permission() {
+    let f = Fixture::new();
+    success(f.install(&[]));
+    let target = f.home.join(".local/bin/kaizen");
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o655)).unwrap();
+    let ino = target.metadata().unwrap().ino();
+    assert!(success(f.install(&["--plan"])).contains("Install kaizen"));
+    assert_eq!(target.metadata().unwrap().mode() & 0o777, 0o655);
+    success(f.install(&[]));
+    assert_eq!(target.metadata().unwrap().mode() & 0o777, 0o755);
+    assert_eq!(
+        target.with_extension("previous").metadata().unwrap().ino(),
+        ino
+    );
+}
+
+#[test]
+fn rejects_group_or_world_writable_bin_before_creating_the_lock() {
+    let f = Fixture::new();
+    let dir = f.home.join(".local/bin");
+    fs::create_dir_all(&dir).unwrap();
+    for mode in [0o775, 0o757] {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+        let output = f.install(&[]);
+        assert!(!output.status.success());
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains(dir.to_str().unwrap()), "{error}");
+        assert!(error.contains("writable by group or others"), "{error}");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn bounds_all_release_commands_and_reports_timeouts() {
+    let f = Fixture::new();
+    let timeout = f.root.join("bin/timeout");
+    fs::remove_file(&timeout).unwrap();
+    fs::write(
+        &timeout,
+        r#"#!/bin/sh
+set -eu
+[ "$1 $2" = "-s KILL" ]
+printf '%s\n' "$*" >> "$FIXTURE_ROOT/timeout.log"
+if [ -e "$FIXTURE_ROOT/expire" ]; then exit 124; fi
+shift 3
+exec "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(timeout, fs::Permissions::from_mode(0o755)).unwrap();
+    success(f.install(&[]));
+    let log = fs::read_to_string(f.root.join("timeout.log")).unwrap();
+    assert_eq!(log.matches("-s KILL 30 gh release view").count(), 1);
+    assert_eq!(log.matches("-s KILL 120 gh release download").count(), 2);
+    assert_eq!(log.matches("-s KILL 120 gh attestation verify").count(), 1);
+    assert_eq!(log.matches("-s KILL 30 sha256sum").count(), 1);
+    assert!(
+        log.lines()
+            .any(|line| line.starts_with("-s KILL 30 /") && line.ends_with(" --version"))
+    );
+    fs::write(f.root.join("expire"), "").unwrap();
+    let output = f.install(&[]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("gh release view timed out after 30 s")
+    );
+}
+
+#[test]
+fn waits_for_the_install_lock_before_checking_the_current_binary() {
+    let f = Fixture::new();
+    success(f.install(&[]));
+    let dir = f.home.join(".local/bin");
+    let lock = fs::File::open(dir.join(".kaizen-install.lock")).unwrap();
+    lock.lock().unwrap();
+    fs::remove_file(f.root.join("release.log")).unwrap();
+    let mut child = f
+        .installer(&[])
+        .stdout(process::Stdio::piped())
+        .stderr(process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    assert!(
+        line.contains("Waiting for another kaizen install"),
+        "{line}"
+    );
+    assert!(!f.root.join("release.log").exists());
+    assert!(child.try_wait().unwrap().is_none());
+    fs::write(dir.join("kaizen"), "intervening change").unwrap();
+    drop(lock);
+    success(child.wait_with_output().unwrap());
+    assert_eq!(
+        fs::read(dir.join("kaizen.previous")).unwrap(),
+        b"intervening change"
+    );
 }

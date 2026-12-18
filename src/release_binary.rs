@@ -1,9 +1,10 @@
 use crate::{git, local::Scratch};
 use serde::Deserialize;
 use std::env::consts::{ARCH, OS};
-use std::fs;
+use std::fs::{self, DirBuilder, File, TryLockError};
 use std::io::ErrorKind;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
@@ -13,10 +14,12 @@ pub(crate) const BINARY: &str = ".local/bin/kaizen";
 const ASSET: &str = "kaizen-x86_64-unknown-linux-musl";
 const WAIT: Duration = Duration::from_mins(20);
 const POLL: Duration = Duration::from_secs(15);
+const CHECK_SECONDS: u32 = 30;
+const TRANSFER_SECONDS: u32 = 120;
 
 pub(crate) fn latest(home: &Path, plan: bool) -> Result<bool, String> {
-    let origin = git::run(&["remote", "get-url", "origin"])?;
-    let repo = repository(origin.trim_end())?;
+    let repo = git::package_repository()?;
+    let destination = Destination::prepare(home, plan)?;
     let release = view(repo, None)?;
     if !release.ready() {
         return Err(format!(
@@ -25,7 +28,7 @@ pub(crate) fn latest(home: &Path, plan: bool) -> Result<bool, String> {
         ));
     }
     let tag = release.tag;
-    let changed = Release { repo, tag: &tag }.install(home, plan)?;
+    let changed = Release { repo, tag: &tag }.install(&destination)?;
     if changed {
         println!("Install kaizen {tag} from the release at ~/{BINARY}");
     } else {
@@ -34,9 +37,9 @@ pub(crate) fn latest(home: &Path, plan: bool) -> Result<bool, String> {
     Ok(changed)
 }
 
-pub(crate) fn published(origin: &str, tag: &str) -> Result<String, String> {
+pub(crate) fn published(tag: &str) -> Result<String, String> {
     let home = installation_home()?;
-    let repo = repository(origin)?;
+    let repo = git::package_repository()?;
     check_tag(tag)?;
     let start = Instant::now();
     wait_for_assets(
@@ -51,7 +54,7 @@ pub(crate) fn published(origin: &str, tag: &str) -> Result<String, String> {
         },
     )?;
     let release = Release { repo, tag };
-    if release.install(&home, false)? {
+    if release.install(&Destination::prepare(&home, false)?)? {
         Ok(format!("Installed kaizen {tag} from the release."))
     } else {
         Ok(format!("kaizen {tag} is current."))
@@ -78,21 +81,28 @@ pub(crate) fn installation_home() -> Result<PathBuf, String> {
         .ok_or_else(|| "Set HOME to an absolute path before installing kaizen.".into())
 }
 
-fn repository(origin: &str) -> Result<&str, String> {
-    let path = [
-        "https://github.com/",
-        "git@github.com:",
-        "ssh://git@github.com/",
-    ]
-    .into_iter()
-    .find_map(|prefix| origin.strip_prefix(prefix))
-    .unwrap_or_default()
-    .trim_end_matches('/');
-    let repo = path.strip_suffix(".git").unwrap_or(path);
-    if !git::valid_repo(repo) {
-        return Err("Expected origin to point to a GitHub owner/repository".into());
+fn bounded(command: &Command, seconds: u32, label: &str) -> Result<String, String> {
+    let mut timeout = Command::new("timeout");
+    timeout
+        .args(["-s", "KILL"])
+        .arg(seconds.to_string())
+        .arg(command.get_program())
+        .args(command.get_args());
+    // Carry the noninteractive environment from git::gh through the wrapper.
+    for (key, value) in command.get_envs() {
+        if let Some(value) = value {
+            timeout.env(key, value);
+        } else {
+            timeout.env_remove(key);
+        }
     }
-    Ok(repo)
+    let output = timeout
+        .output()
+        .map_err(|error| format!("Cannot run timeout for {label}: {error}"))?;
+    if matches!(output.status.code(), Some(124 | 137)) || output.status.signal() == Some(9) {
+        return Err(format!("{label} timed out after {seconds} s"));
+    }
+    git::checked_stdout(command, label, output)
 }
 
 pub(crate) fn version(text: &str) -> Option<[u64; 3]> {
@@ -139,13 +149,14 @@ impl ReleaseView {
 }
 
 fn view(repo: &str, tag: Option<&str>) -> Result<ReleaseView, String> {
-    let json = git::output(
+    let json = bounded(
         git::gh().args(["release", "view"]).args(tag).args([
             "--repo",
             repo,
             "--json",
             "tagName,isDraft,assets",
         ]),
+        CHECK_SECONDS,
         "gh release view",
     )?;
     let release: ReleaseView = serde_json::from_str(&json)
@@ -184,6 +195,106 @@ fn check_tag(tag: &str) -> Result<(), String> {
     Ok(())
 }
 
+struct Destination {
+    target: PathBuf,
+    // Plans never create a directory or lock file.
+    lock: Option<File>,
+}
+
+impl Destination {
+    fn prepare(home: &Path, plan: bool) -> Result<Self, String> {
+        let target = home.join(BINARY);
+        let dir = target.parent().ok_or("Missing kaizen binary directory")?;
+        let context = |error| format!("{}: {error}", dir.display());
+        if !plan {
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o755)
+                .create(dir)
+                .map_err(context)?;
+        }
+        match fs::metadata(dir) {
+            Ok(meta) => check_directory(dir, &meta, effective_uid()?)?,
+            Err(error) if plan && error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(context(error)),
+        }
+        let lock = if plan { None } else { Some(install_lock(dir)?) };
+        Ok(Self { target, lock })
+    }
+}
+
+fn effective_uid() -> Result<u32, String> {
+    // Linux lists real, effective, saved and filesystem UIDs in that order.
+    fs::read_to_string("/proc/self/status")
+        .map_err(|error| format!("Cannot read /proc/self/status: {error}"))?
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))
+        .and_then(|uids| uids.split_whitespace().nth(1))
+        .and_then(|uid| uid.parse().ok())
+        .ok_or_else(|| "Missing effective user ID in /proc/self/status".into())
+}
+
+fn check_directory(dir: &Path, meta: &fs::Metadata, uid: u32) -> Result<(), String> {
+    if !meta.is_dir() {
+        return Err(format!("{} is not a directory", dir.display()));
+    }
+    if meta.uid() != uid {
+        return Err(format!(
+            "{} is not owned by the current user",
+            dir.display()
+        ));
+    }
+    if meta.mode() & 0o022 != 0 {
+        return Err(format!("{} is writable by group or others", dir.display()));
+    }
+    Ok(())
+}
+
+fn install_lock(dir: &Path) -> Result<File, String> {
+    let path = dir.join(".kaizen-install.lock");
+    let context = |error| format!("Cannot lock {}: {error}", path.display());
+    match path.symlink_metadata() {
+        Ok(meta) if !meta.is_file() => {
+            return Err(format!("{} is not a regular file", path.display()));
+        }
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(context(error)),
+        _ => {}
+    }
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(context)?;
+    match lock.try_lock() {
+        Ok(()) => return Ok(lock),
+        Err(TryLockError::WouldBlock) => eprintln!("Waiting for another kaizen install to finish."),
+        Err(TryLockError::Error(error)) => return Err(context(error)),
+    }
+    lock.lock().map_err(context)?;
+    Ok(lock)
+}
+
+fn replace(binary: &Path, target: &Path, backup: bool) -> Result<(), String> {
+    let staged = binary.with_file_name("previous");
+    if backup {
+        fs::hard_link(target, &staged)
+            .map_err(|error| format!("Cannot stage backup of {}: {error}", target.display()))?;
+    }
+    // Keep both live paths intact until the verified binary is in place.
+    fs::rename(binary, target)
+        .map_err(|error| format!("Cannot replace {}: {error}", target.display()))?;
+    if backup && let Err(error) = fs::rename(&staged, target.with_extension("previous")) {
+        let message = format!("Cannot save kaizen.previous: {error}");
+        fs::rename(staged, target).map_err(|restore| {
+            format!("{message}. Cannot restore {}: {restore}", target.display())
+        })?;
+        return Err(message);
+    }
+    Ok(())
+}
+
 struct Release<'a> {
     repo: &'a str,
     tag: &'a str,
@@ -191,7 +302,7 @@ struct Release<'a> {
 
 impl Release<'_> {
     fn download(&self, asset: &str, output: &Path) -> Result<String, String> {
-        git::output(
+        bounded(
             git::gh()
                 .args([
                     "release",
@@ -204,31 +315,37 @@ impl Release<'_> {
                     "--output",
                 ])
                 .arg(output),
+            TRANSFER_SECONDS,
             &format!("gh release download {} {asset}", self.tag),
         )
     }
 
-    fn install(&self, home: &Path, plan: bool) -> Result<bool, String> {
-        let target = home.join(BINARY);
-        let regular = match target.symlink_metadata() {
-            Ok(meta) if meta.is_symlink() => false,
-            Ok(meta) if meta.is_file() => true,
+    fn install(&self, destination: &Destination) -> Result<bool, String> {
+        let target = &destination.target;
+        let installed = match target.symlink_metadata() {
+            Ok(meta) if meta.is_symlink() => None,
+            Ok(meta) if meta.is_file() => Some(meta),
             Ok(_) => {
                 return Err(format!(
                     "{} is not a regular file or link",
                     target.display()
                 ));
             }
-            Err(error) if error.kind() == ErrorKind::NotFound => false,
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
             Err(error) => return Err(format!("{}: {error}", target.display())),
         };
-        if plan && !regular {
+        let executable = installed
+            .as_ref()
+            .is_some_and(|meta| meta.mode() & 0o100 != 0);
+        let plan = destination.lock.is_none();
+        if plan && !executable {
             return Ok(true);
         }
         let checksum = self.download(&format!("{ASSET}.sha256"), Path::new("-"))?;
         let expected =
             digest(&checksum).ok_or_else(|| format!("Invalid SHA-256 for {}", self.tag))?;
-        if regular && matches_digest(&target, expected)? {
+        if executable && matches_digest(target, expected)? {
+            self.attest(target)?;
             return Ok(false);
         }
         if plan {
@@ -236,7 +353,6 @@ impl Release<'_> {
         }
         let dir = target.parent().ok_or("Missing kaizen binary directory")?;
         let context = |error| format!("Installing {} at {}: {error}", self.tag, target.display());
-        fs::create_dir_all(dir).map_err(context)?;
         let stage = Scratch::new(dir).map_err(context)?;
         let binary = stage.0.join(ASSET);
         self.download(ASSET, &binary)?;
@@ -244,23 +360,13 @@ impl Release<'_> {
             return Err(format!("Expected a regular file for {ASSET}"));
         }
         self.verify(&binary, expected)?;
-        if regular {
-            // Keep the live path in place until the final atomic rename.
-            let backup = stage.0.join("previous");
-            fs::hard_link(&target, &backup)
-                .and_then(|()| fs::rename(backup, target.with_extension("previous")))
-                .map_err(|error| format!("Cannot save kaizen.previous: {error}"))?;
-        }
-        fs::rename(binary, &target).map_err(context)?;
+        replace(&binary, target, installed.is_some())?;
         Ok(true)
     }
 
-    fn verify(&self, binary: &Path, expected: &str) -> Result<(), String> {
+    fn attest(&self, binary: &Path) -> Result<(), String> {
         let Self { repo, tag } = self;
-        if !matches_digest(binary, expected)? {
-            return Err(format!("SHA-256 mismatch for {ASSET} from {tag}"));
-        }
-        git::output(
+        bounded(
             git::gh().args(["attestation", "verify"]).arg(binary).args([
                 "--repo",
                 repo,
@@ -269,15 +375,26 @@ impl Release<'_> {
                 "--source-ref",
                 &format!("refs/tags/{tag}"),
             ]),
+            TRANSFER_SECONDS,
             &format!("gh attestation verify {tag}"),
-        )?;
+        )
+        .map(|_| ())
+    }
+
+    fn verify(&self, binary: &Path, expected: &str) -> Result<(), String> {
+        let tag = self.tag;
+        if !matches_digest(binary, expected)? {
+            return Err(format!("SHA-256 mismatch for {ASSET} from {tag}"));
+        }
+        self.attest(binary)?;
         let chmod = |mode| {
             fs::set_permissions(binary, fs::Permissions::from_mode(mode))
                 .map_err(|error| format!("Cannot set permissions on {}: {error}", binary.display()))
         };
         chmod(0o700)?;
-        let output = git::output(
+        let output = bounded(
             Command::new(binary).arg("--version"),
+            CHECK_SECONDS,
             &format!("{tag} --version"),
         )?;
         if output.trim_end() != format!("kaizen {}", &tag[1..]) {
@@ -294,7 +411,11 @@ fn digest(line: &str) -> Option<&str> {
 }
 
 fn matches_digest(file: &Path, expected: &str) -> Result<bool, String> {
-    let output = git::output(Command::new("sha256sum").arg(file), "sha256sum")?;
+    let output = bounded(
+        Command::new("sha256sum").arg(file),
+        CHECK_SECONDS,
+        &format!("sha256sum {}", file.display()),
+    )?;
     let actual = digest(&output).ok_or("Invalid sha256sum output")?;
     Ok(actual.eq_ignore_ascii_case(expected))
 }
@@ -302,6 +423,29 @@ fn matches_digest(file: &Path, expected: &str) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_a_directory_owned_by_another_user() {
+        let dir = Scratch::new(&std::env::temp_dir()).unwrap();
+        let meta = dir.0.metadata().unwrap();
+        let error = check_directory(&dir.0, &meta, meta.uid() ^ 1).unwrap_err();
+        assert!(error.contains(dir.0.to_str().unwrap()));
+        assert!(error.contains("not owned by the current user"));
+    }
+
+    #[test]
+    fn failed_final_rename_keeps_both_installed_and_previous_binaries() {
+        let dir = Scratch::new(&std::env::temp_dir()).unwrap();
+        let target = dir.0.join("kaizen");
+        let previous = target.with_extension("previous");
+        fs::write(&target, "installed").unwrap();
+        fs::write(&previous, "older").unwrap();
+        let stage = Scratch::new(&dir.0).unwrap();
+        let error = replace(&stage.0.join("missing"), &target, true).unwrap_err();
+        assert!(error.contains("Cannot replace"));
+        assert_eq!(fs::read(&target).unwrap(), b"installed");
+        assert_eq!(fs::read(previous).unwrap(), b"older");
+    }
 
     fn release(tag: &str, draft: bool, assets: &[&str]) -> ReleaseView {
         ReleaseView {
