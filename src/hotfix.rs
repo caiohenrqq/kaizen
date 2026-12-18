@@ -492,10 +492,18 @@ fn wait_for(
 ) -> Result<String, String> {
     let mut updating = false;
     for _ in 0..360 {
-        let result = git::output(
+        let result = match git::output(
             git::gh().args(["pr", "view", pr, "--json", fields, "--jq", filter]),
             "gh pr view",
-        )?;
+        ) {
+            // One dropped poll must not abandon a PR whose CI is still running.
+            Err(error) if git::network_lost(&error) => {
+                eprintln!("{error}. Retrying in 5s.");
+                thread::sleep(Duration::from_secs(5));
+                continue;
+            }
+            result => result?,
+        };
         match result.trim() {
             state if state.split(':').next() == Some(desired) => return Ok(state.into()),
             "BEHIND" if !updating => {

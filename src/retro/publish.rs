@@ -921,15 +921,9 @@ fn revision(cwd: &Path, reference: &str) -> Result<String, String> {
 
 /// Waits up to four minutes for the network, because systemd starts missed timers at boot.
 fn fetch_when_online(cwd: &Path) -> Result<String, String> {
-    const OFFLINE: [&str; 4] = [
-        "Could not resolve host",
-        "Temporary failure in name resolution",
-        "Network is unreachable",
-        "No route to host",
-    ];
     for seconds in [1, 2, 4, 8, 15, 30, 60, 60, 60] {
         match fetch(cwd) {
-            Err(error) if OFFLINE.iter().any(|reason| error.contains(reason)) => {
+            Err(error) if crate::git::network_lost(&error) => {
                 eprintln!("Network is not ready. Retrying in {seconds}s.");
                 thread::sleep(Duration::from_secs(seconds));
             }
