@@ -39,3 +39,61 @@ date	hash	verdict	rule_id	summary
 2026-12-06	b26cfe80fb54ee1d1f80a701ba016d2158212fad	noise		noise
 2026-12-05	c3d6bb71dd0c124a7366e30db219a62c59114e47	noise		noise
 2026-12-05	d97135879ab6ace18bc71361af057686c61c1557	noise		noise
+2026-12-18	a6265921874b6bd755cedb9773974c0d733bda37	mined_correction		Owner questioned whether the grilling skill was used correctly and asked for a font family pairing, not one pick.
+2026-12-18	46b26b8287daafd1f842fd009188b1bc7db4d47f	mined_correction		After compaction the agent dropped the owner's landing brief on animations; owner asked about it and it was re-dug.
+2026-12-18	f573f67a8b6547954dcbf2bd238c9f3892b0330d	mined_effort	AGENT-012	A delegated Codex prompt silently failed to start a turn; several resends, quits and kills were needed.
+2026-12-18	a62ac51f9defa2ef6252b87c65f16dd1cc2e4644	mined_correction	PREF-007	Owner redirected an install to the vendor's source-repo method with auto-update, not a downloaded build script.
+2026-12-18	36f9dcd463ad937149c9b0a050afd962be5b8f2e	mined_correction		Owner rejected an incognito browser context and asked to measure in their existing tab instead.
+2026-12-18	002c71f32aa4edfb710f4f3ec87420302e0daf4e	mined_mistake		The agent reported that its own asset script and a screenshot step had failed before it fixed or redid them.
+2026-12-18	29f5adf56c5b5005d99111f39304000a13672996	mined_mistake		The agent admitted it had also missed most flaws by checking design components only in isolation.
+2026-12-18	ba03f9d9d75e0a87d3583f8addf620acc5a83e9e	mined_mistake		The agent admitted it missed a phone layout problem and left a filter out of its draft.
+2026-12-18	a8446c8b28ff424c604ce42cc2e3cf3bc0ce1cac	mined_mistake		The agent admitted it had not recorded which test failed.
+2026-12-18	4ec81bd111c4744ba93933fea407e7db73d09d2d	mined_mistake		The agent admitted its first check missed layout flaws by looking at components one at a time.
+2026-12-18	96226f1a15f2a811d0dac9b067c1c1e2edbad945	mined_mistake		The agent admitted an earlier week-over-week comparison it had reported was unfair.
+2026-12-18	f1f42cfc3d3b63da571cf8e0af8c24a19f278563	mined_mistake		The agent conceded the user was right that its interaction styling was flawed and rebuilt it.
+2026-12-18	3c264ac442349eecd2f38235c0acfb84e1d9f858	mined_mistake		The agent conceded that crowded details in its table design were a flaw and fixed them.
+2026-12-18	964c27c37dfae9c31ee04bd5f62308831ca3ad78	mined_mistake		The agent acknowledged that its design system lacked any guidance for loading placeholders.
+2026-12-18	ac1742ce1d0a19e3510f91797844961cbc2e3c95	mined_mistake		The agent reported that its own style check had wrongly flagged new animations as an error.
+2026-12-18	8f02c9006d01579f3b767e3848056c8845cb58ec	mined_mistake		The agent admitted that a label it had worded was unclear and proposed changing it.
+2026-12-18	fbd0f7622baec5a1518a3929479541d1ae6c04b9	mined_mistake		The agent admitted its own design review had missed problems that a second reviewer found.
+2026-12-18	eea8dfc0d8322240da66814ae8fbe4aa09a4c307	mined_mistake		The agent admitted it should have moved design source files out of temporary storage sooner.
+2026-12-18	20a10794352f6402d3994699f67ab31db2d93798	mined_mistake		The agent admitted its earlier trial suggestion relied on failures from a broken test.
+2026-12-18	2f48c78128376ae8afc8b94b28caad79ae3832be	mined_mistake		The agent conceded the delivered design system page showed raw data and was not readable.
+2026-12-18	6c8b62b523480fbb0bbb165bbcd509a25127e42e	mined_mistake		The agent admitted approving a screen on passing checks without judging the actual phone view.
+2026-12-18	7cb421a045dff66d32748c42743ac3a99147ac12	mined_mistake		The agent conceded a filter control it had placed wasted a line and looked left over.
+2026-12-18	033498efee421aec1fc2c4ff6d2c0f0587891a02	mined_mistake		The agent admitted it was wrong to keep an oversized page title despite reviewer feedback.
+2026-12-18	08c0a5a43025e552aa0c8b3c86d36ca5cfaca06b	mined_mistake		The agent admitted it had not previously told the user about a known matching weakness.
+2026-12-18	cdd957d3f0a6f4318123cb6d692e2ce3c1e686b4	mined_mistake		The agent admitted it failed to raise the due final decision on an experiment.
+2026-12-18	944cf26565c286ebeef5e5cd8cd738eeede856b2	mined_mistake		The agent acknowledged a dropdown arrow in its screen was off center.
+2026-12-18	49e12b1162cd80a73a6bee0a42d25bd2639933c0	mined_mistake		The agent admitted its checks missed icons that were off center in their buttons.
+2026-12-18	daa2d95868d7e9291b1265283f5c18d5da769afa	mined_mistake		The agent conceded list rows omitted a fact users needed before opening an item.
+2026-12-18	a6c7658fa92b27749a533b72ee651348ea4f2a54	mined_mistake		The agent admitted its push to fit more items on screen had made the layout cramped.
+2026-12-18	fb3f5259204fd2709d7a27a19dc44f742164790e	mined_mistake		The agent flagged that tab labels in its own sketch were cut off on phones.
+2026-12-18	c00a7c94ee092122e5bd781848728703c741c596	mined_mistake		The agent admitted it had set length limits for only a few text fields.
+2026-12-18	791c4051578a7aa9be83db9bd6bcfd7df4925fa8	mined_mistake		The agent admitted publishing a version with broken item selection after skipping click tests.
+2026-12-18	6b3380f6c1fa3d6c86a3f872a30eefe0bd4968ea	mined_mistake		The agent admitted it had missed that status changes should follow a defined flow.
+2026-12-18	7dba5ae930a226aab4b2efbfd0946ec1c0de8d55	mined_mistake		The agent admitted icons were missing because it never compared screen parts side by side.
+2026-12-18	ed3dc5ecd4153186c9bd6e724b1955217b171391	mined_mistake		The agent corrected its earlier claim that a new timeline would fully replace the history section.
+2026-12-18	c4c224307a5f99ed58e3629e97bcadb7e05808de	mined_mistake		The agent acknowledged it had positioned action buttons poorly.
+2026-12-18	248e4f88daddaad5d52d86ef4549421184890360	mined_mistake		The agent admitted it had wrongly told the user that project rules required a certain label.
+2026-12-18	b0698d4cf6471b9a76f0048d2d94b4cca7e96f37	mined_mistake		The agent acknowledged its layout felt off and its first fix was slightly misaligned.
+2026-12-18	d041fccac780bcbe318537ec6afe5a48e7342a19	mined_mistake		The agent admitted its change had briefly shifted elements on an already approved screen.
+2026-12-18	da86d2ffcfa00e8973d81c372650f0c2c7d8f130	mined_mistake		The agent admitted its first draft had visual defects in arrows and menu readability, which it then fixed.
+2026-12-18	07e8abe14bf5ab4fac91f59d04e4ef6fc5a5f0aa	mined_mistake		The agent admitted its sketches missed the requested scroll-driven animation and that it failed to say so on delivery.
+2026-12-18	3eb800f63e13f2cee3d805e16ad53bb61862ab0a	mined_mistake		The agent acknowledged that its earlier sketches had missed the requested animations.
+2026-12-13	35771bc85a4a117ebec98d4316f17c32769d0adb	noise		noise
+2026-12-13	478ef2ad68d92e5c6727570a64aa2406d291af7e	noise		noise
+2026-12-13	5b9b27423e51ad7933c24a7d7138e98d395efefa	noise		noise
+2026-12-13	6180ab4c4b1e1805c4a86076a2c384b107399856	noise		noise
+2026-12-13	6887e13ee68da3bb2c722c7fe9a783caeb511cba	noise		noise
+2026-12-12	90f13df0b9ee981a17584dfba0042dcc974b0082	noise		noise
+2026-12-13	955d922e743dd8d3775f5d4c48043015fc7db75f	noise		noise
+2026-12-13	994baeac334bafd084ce8f0c72bdbd0a93f0f0c7	noise		noise
+2026-12-14	9c14e891b7e79193bcc354c634d1e3a1cd99b5d6	noise		noise
+2026-12-13	a5c896ec05992b03d318fac463af7f4b34984ea6	noise		noise
+2026-12-14	c35204b2fb0f603ddc1b3f229e929f7c02041244	noise		noise
+2026-12-13	c7b843c462ca0666cd9580e7a9bb24318e90436e	noise		noise
+2026-12-12	c92a6136fca6c3699efbccba6659554bfd828707	noise		noise
+2026-12-12	caef3dc43f6be89a79850e12d5184263bb7661f1	noise		noise
+2026-12-13	f8c239b7a5921041866a5304f735a329d3eb3b54	noise		noise
+2026-12-13	fe317f15780b7dba63bf5518ef5fbd1368255683	noise		noise
