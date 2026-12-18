@@ -48,7 +48,7 @@ Use Conventional Commits in the form `<type>(<scope>)!: <description>`. The scop
 
 Commit one logical change at a time with its tests. Keep every commit green with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`. Keep review fixes in separate commits.
 
-When the static binary exceeds the size budget in `.github/workflows/ci.yml`, remove obvious waste once. Then raise the budget in a separate `ci(cli)` commit and report the new size. Don't spend more rebuilds on linker flags.
+When the static binary exceeds the size budget in `.githooks/size-budget`, remove obvious waste once. Then raise the budget in a separate `ci(cli)` commit and report the new size. Don't spend more rebuilds on linker flags.
 
 ## Branches and pull requests
 

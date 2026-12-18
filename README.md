@@ -95,7 +95,7 @@ rules/             shared rules and inactive rules on probation
 skills/            local skill directories and the pinned upstream manifest
 retro/             Friday review program and evidence ledger
 tests/             CLI tests
-.githooks/         local commit-message checks
+.githooks/         local commit-message and size-budget checks
 .github/workflows/ CI and tag-triggered releases
 ```
 
@@ -162,7 +162,7 @@ The static binary runs directly on x86-64 Linux. Use Rustup when building from s
 
 Spotted a bug or a typo? Open an issue. Every pull request and push to `main` runs [CI](.github/workflows/ci.yml).
 
-Enable the commit-message hook once per clone.
+Enable the local hooks once per clone. They check commit messages, and before each push they build the static release binary and check its size budget, as CI does.
 
 ```sh
 git config core.hooksPath .githooks

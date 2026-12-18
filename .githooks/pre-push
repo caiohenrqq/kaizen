@@ -1,0 +1,8 @@
+#!/bin/sh
+# Builds the static release binary CI checks, so a push over the budget fails here first.
+set -eu
+
+target=x86_64-unknown-linux-musl
+cargo build --release --locked --quiet --target "$target" \
+    || { echo 'pre-push: the static release build failed.' >&2; exit 1; }
+exec "$(dirname "$0")/size-budget" "target/$target/release/kaizen"
