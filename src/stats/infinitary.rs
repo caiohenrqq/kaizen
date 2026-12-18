@@ -2,6 +2,7 @@
 //! kaizen's hooks, so `kaizen stats` copies them from Infinitary's database.
 //! Only `stats` calls this: retro publishes from its report.
 
+use super::{Report, Week, display_rate, github};
 use crate::{date, git, local};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -111,24 +112,61 @@ impl Group {
 /// Copies new records into kaizen's state, then adds an `infinitary` object to
 /// each week that has some. Every failure is a warning: the rest of the report
 /// never depends on Infinitary.
-pub(super) fn attach(report: &mut Value, state: &Path) {
-    let records = import(state).or_else(|error| {
+pub(super) fn attach(report: &mut Report, state: &Path) {
+    let database = local::config_home().map(|dir| dir.join("infinitary/firstmate.db"));
+    let database = database.as_deref().filter(|path| path.is_file());
+    let records = import(state, database);
+    let branches = if report.has_github && records.is_ok() {
+        match read_branches(database) {
+            Ok(tasks) => Some(tasks),
+            Err(error) => {
+                eprintln!("PR origins are left out: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let records = records.or_else(|error| {
         eprintln!("Infinitary usage was not imported: {error}");
         kept(state)
     });
     match records {
-        Ok(records) => add_weeks(report, records),
+        Ok(records) => add_weeks(report, records, branches.as_ref()),
         Err(error) => eprintln!("Infinitary usage is left out: {error}"),
     }
 }
 
+type Branches = BTreeMap<String, BTreeSet<String>>;
+
+fn read_branches(database: Option<&Path>) -> Result<Branches, String> {
+    #[derive(Deserialize)]
+    struct Task {
+        repo_name: String,
+        branch: String,
+    }
+    let database = database.ok_or("Infinitary database is absent")?;
+    let tasks = read_rows::<Task>(
+        database,
+        "SELECT repo_name, branch FROM v_tasks_v1
+        WHERE repo_name IS NOT NULL AND branch IS NOT NULL",
+    )?;
+    let mut branches = Branches::new();
+    for task in tasks {
+        branches
+            .entry(task.repo_name.to_ascii_lowercase())
+            .or_default()
+            .insert(task.branch);
+    }
+    Ok(branches)
+}
+
 /// Returns the kept records together with any new ones.
-fn import(state: &Path) -> Result<Records, String> {
-    let database = local::config_home().map(|dir| dir.join("infinitary/firstmate.db"));
-    let Some(database) = database.filter(|path| path.is_file()) else {
+fn import(state: &Path, database: Option<&Path>) -> Result<Records, String> {
+    let Some(database) = database else {
         return kept(state);
     };
-    let rows = read_ledger(&database)?;
+    let rows = read_rows::<Record>(database, QUERY)?;
     if rows.is_empty() {
         return kept(state);
     }
@@ -158,7 +196,10 @@ fn import(state: &Path) -> Result<Records, String> {
     Ok(records)
 }
 
-fn read_ledger(database: &Path) -> Result<Vec<Record>, String> {
+fn read_rows<T: serde::de::DeserializeOwned>(
+    database: &Path,
+    query: &str,
+) -> Result<Vec<T>, String> {
     let mut command = Command::new("timeout");
     // Read-only, and without the user's sqliterc changing the output.
     command
@@ -166,9 +207,10 @@ fn read_ledger(database: &Path) -> Result<Vec<Record>, String> {
         .args(["-readonly", "-batch", "-init", "/dev/null", "-json"])
         .args(["-cmd", ".timeout 2000"])
         .arg(database)
-        .arg(QUERY);
+        .arg(query);
     let label = format!("sqlite3 ({DEADLINE_SECONDS} s limit)");
-    let rows = git::output(&mut command, &label)?;
+    let rows = git::output(&mut command, &label)
+        .map_err(|error| error.lines().next().unwrap_or(&error).to_owned())?;
     // sqlite3 prints nothing, not [], for an empty result.
     if rows.trim().is_empty() {
         return Ok(Vec::new());
@@ -203,13 +245,11 @@ fn keep(state: &Path, records: &Records) -> std::io::Result<()> {
     fs::rename(next, state.join(KEPT))
 }
 
-fn add_weeks(report: &mut Value, records: Records) {
-    let Some(shown) = report["weeks"].as_array_mut() else {
-        return;
-    };
-    let mut weeks: BTreeMap<String, [BTreeMap<String, Group>; 3]> = shown
+fn add_weeks(report: &mut Report, records: Records, branches: Option<&Branches>) {
+    let mut weeks: BTreeMap<String, [BTreeMap<String, Group>; 3]> = report
+        .weeks
         .iter()
-        .filter_map(|week| Some((week["week"].as_str()?.to_owned(), Default::default())))
+        .map(|week| (week.name.clone(), Default::default()))
         .collect();
     for record in records.into_values() {
         let week = date::iso_week(date::day_from_millis(record.at));
@@ -227,31 +267,83 @@ fn add_weeks(report: &mut Value, records: Records) {
         );
         models.entry(model).or_default().add(&record);
     }
-    for week in shown {
-        // Every record has a role, so a week without roles has none.
-        let Some(groups) = week["week"]
-            .as_str()
-            .and_then(|name| weeks.get(name))
-            .filter(|[roles, ..]| !roles.is_empty())
-        else {
+    for week in &mut report.weeks {
+        let groups = &weeks[&week.name];
+        let roles = &groups[0];
+        if let Some(branches) = branches {
+            week.origins = Some(origins(week, branches, roles));
+        }
+        if roles.is_empty() {
             continue;
-        };
-        week["infinitary"] = GROUPS
-            .iter()
-            .zip(groups)
-            .map(|((key, _), groups)| {
-                let groups: serde_json::Map<_, _> = groups
-                    .iter()
-                    .map(|(name, group)| (name.clone(), group.json()))
-                    .collect();
-                ((*key).to_owned(), Value::Object(groups))
-            })
-            .collect::<serde_json::Map<_, _>>()
-            .into();
+        }
+        week.infinitary = Some(
+            GROUPS
+                .iter()
+                .zip(groups)
+                .map(|((key, _), groups)| {
+                    let groups: serde_json::Map<_, _> = groups
+                        .iter()
+                        .map(|(name, group)| (name.clone(), group.json()))
+                        .collect();
+                    ((*key).to_owned(), Value::Object(groups))
+                })
+                .collect::<serde_json::Map<_, _>>()
+                .into(),
+        );
     }
 }
 
+fn origins(week: &Week, branches: &Branches, roles: &BTreeMap<String, Group>) -> Value {
+    let mut infinitary = github::Counts::default();
+    let mut cli = github::Counts::default();
+    for pr in &week.prs {
+        if branches
+            .get(&pr.repo)
+            .is_some_and(|names| names.contains(&pr.branch))
+        {
+            infinitary.add(pr);
+        } else {
+            cli.add(pr);
+        }
+    }
+    let mut imported = local::Tokens::default();
+    for role in roles.values() {
+        imported.add(role.tokens);
+    }
+    let mut local = local::Tokens::default();
+    for harness in ["claude", "claude-delegated", "codex", "codex-delegated"] {
+        if let Some(tokens) = week
+            .by_harness
+            .get(harness)
+            .and_then(|counts| counts.tokens)
+        {
+            local.add(tokens);
+        }
+    }
+    json!({"infinitary": infinitary.origin(imported), "cli": cli.origin(local)})
+}
+
 pub(super) fn print(week: &Value) {
+    if let Some(origins) = week["origins"].as_object() {
+        for name in ["infinitary", "cli"] {
+            let counts = &origins[name];
+            let tokens = &counts["tokens_per_merged_pr"];
+            let average = |key: &str| {
+                tokens[key]
+                    .as_f64()
+                    .map_or_else(|| "-".into(), |n| format!("{n:.0}"))
+            };
+            println!(
+                "  Origin {name:?}  merged {}, closed {}, fix-ups/PR {}, CI-failed {}, tokens/merged PR input {} output {}",
+                counts["merged_prs"],
+                counts["closed_unmerged_prs"],
+                display_rate(&counts["rework_rounds_per_merged_pr"]),
+                counts["ci_failed_prs"],
+                average("input"),
+                average("output")
+            );
+        }
+    }
     for (key, label) in GROUPS {
         for (name, group) in week["infinitary"][key].as_object().into_iter().flatten() {
             let tokens = &group["tokens"];

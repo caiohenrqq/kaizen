@@ -14,7 +14,7 @@ case "$*" in
     cat github-next.json
     echo next >> calls
     ;;
-  *owner=sample-owner*name=sample-repo*since=*prs=true*history=true*)
+  *headRefName*owner=sample-owner*name=sample-repo*since=*prs=true*history=true*)
     cat github.json
     echo initial >> calls
     ;;

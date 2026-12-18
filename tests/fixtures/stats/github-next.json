@@ -6,6 +6,7 @@
         "nodes": [
           {
             "id": "force-pushed",
+            "headRefName": "fix/sample",
             "title": "feat: add sample",
             "updatedAt": "@CURRENT@",
             "mergedAt": "@CURRENT@",

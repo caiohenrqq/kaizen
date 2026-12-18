@@ -24,7 +24,7 @@ PR outcomes go in the week of merge or closure. The rework proxy counts Conventi
 
 ## Infinitary usage
 
-Infinitary runs its agents without kaizen's hooks, so their tokens never reach the event log. When `$XDG_CONFIG_HOME/infinitary/firstmate.db` exists, each `kaizen stats` run first copies new usage records from it into `$XDG_STATE_HOME/kaizen/infinitary.jsonl`. This needs SQLite 3.35 or later with JSON support as the `sqlite3` command, and a `timeout` command that takes `-s KILL`, as GNU coreutils does. The stats tests need both. `XDG_CONFIG_HOME` defaults to `~/.config`, so the usual Linux path is `~/.config/infinitary/firstmate.db`. The read stops after 10 seconds, and stats then reports the records already copied. Reading leaves the rows alone, but SQLite may create or update the `-wal` and `-shm` files beside the database. Infinitary can keep writing during a read. A checkpoint that truncates the write-ahead log cannot finish until the read ends, at most 10 seconds later. Nothing else runs in the background. Retro reports leave this usage out.
+Infinitary runs its agents without kaizen's hooks, so their tokens never reach the event log. When `$XDG_CONFIG_HOME/infinitary/firstmate.db` exists, each `kaizen stats` run first copies new usage records from it into `$XDG_STATE_HOME/kaizen/infinitary.jsonl`. This needs SQLite 3.35 or later with JSON support as the `sqlite3` command, and a `timeout` command that takes `-s KILL`, as GNU coreutils does. The stats tests need both. `XDG_CONFIG_HOME` defaults to `~/.config`, so the usual Linux path is `~/.config/infinitary/firstmate.db`. Each read stops after 10 seconds, and stats then reports the records already copied. Reading leaves the rows alone, but SQLite may create or update the `-wal` and `-shm` files beside the database. Infinitary can keep writing during a read. A checkpoint that truncates the write-ahead log cannot finish until the read ends, at most 10 seconds later. Nothing else runs in the background. Retro reports leave this usage out.
 
 Kaizen opens the database read-only and queries only its published `v_usage_v1` and `v_tasks_v1` views. A usage record is one ledger row, which can cover more than one model request. Kaizen keeps each record's ledger ID and time, its role, the task's opaque ID, the repository name, the provider, the model and four token counts. It keeps no titles, keys, account names, prompts or costs. If a view or column is missing, stats prints a warning and reports everything else, including records already copied.
 
@@ -34,10 +34,21 @@ The counts follow the other harnesses. `input` includes cache reads and cache wr
 
 ### Comparing with CLI sessions
 
+With GitHub counts enabled, stats compares two origins each week. A PR counts as `infinitary` if its repository name and head branch match a task's `repo_name` and `branch` in `v_tasks_v1`. Repository names ignore case and exclude the owner. Branches must match exactly, regardless of prefix or task status. Every other PR in the configured repositories counts as `cli`. Both groups use the same GitHub counting rules. Reverts stay in the weekly total.
+
+Stats reads task branches live on each run and keeps them only in memory. Changes to tasks can affect earlier weeks. If the database is absent or a read fails, stats warns once and omits the split for all weeks. Previously imported usage remains available. Retro skips the split.
+
+Tokens per merged PR measure the whole workflow. For each origin, stats divides the week's input and output separately by the number of PRs that origin merged that week. Input includes cache reads and writes. The table rounds token averages to whole tokens.
+
+- `infinitary` includes all imported usage across `crew`, `first_mate` and `other`.
+- `cli` includes only `claude`, `claude-delegated`, `codex` and `codex-delegated`. It excludes eval and retro runs.
+
+Both totals include non-PR work and work outside the configured repositories. Tokens count in the week of recorded use, while merged PRs count in the week they merge. Compare several weeks to reduce the effect of work that crosses a week boundary.
+
 The Infinitary totals are separate from the `all` row, the harness groups and the repository groups. Keep these differences in mind.
 
 - A record counts in the week it was made. A CLI session counts in the week it ended.
-- First mate records belong to no task or repository. Include them when comparing whole workflows.
+- First mate records belong to no task or repository.
 - Tokens alone say nothing about the quality of the work. Compare tasks that passed the same checks.
 - The ledger misses calls a provider did not report and calls lost in a client crash.
 - Only the database on this computer is read. A first mate on another computer keeps its own.
@@ -63,6 +74,7 @@ Use the event's UTC date (`YYYY-MM-DD`), a stable hash of the event, its verdict
 | `by_harness` | Map from harness name to counts object |
 | `by_repository` | Map from repository basename to counts object. The empty key represents events outside Git |
 | `github` | Object with integer `merged_prs`, `closed_unmerged_prs`, `fixup_commits` (adjusted by the proxy), `ci_failed_prs`, `reverts` and numeric or null `rework_rounds_per_merged_pr`. The object is null when GitHub counts are disabled |
+| `origins` | Objects `infinitary` and `cli`, each with the same fields as `github` except `reverts`, plus `tokens_per_merged_pr` with numeric `input` and `output`. Both values are null when that origin merged zero PRs. Omitted when GitHub counts are disabled or the split is unavailable |
 | `rule_counts` | Map from rule ID to integer count. Omitted when the ledger is absent |
 | `baseline` | Object with numeric `pass_rate`, `mean_tokens`, and `mean_cost_usd`. The pass rate is a fraction from 0 to 1 or null. Omitted when the week has no batch |
 | `signal_quality` | Integer `hook_corrections`, `mined_corrections`, `overlap`, and `memory_misses`, plus `hook_corrections_per_10`, `mined_corrections_per_10`, and `memory_misses_per_10`. Rates use direct session starts and are null with zero starts. Omitted until the weekly retro saves counts |
