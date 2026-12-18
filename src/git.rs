@@ -62,6 +62,20 @@ pub(crate) fn rules(revision: &str) -> Result<String, String> {
     ])
 }
 
+/// Reports whether a failed command only lost the network, so the caller may retry it.
+pub(crate) fn network_lost(error: &str) -> bool {
+    const REASONS: [&str; 7] = [
+        "Could not resolve host",
+        "Temporary failure in name resolution",
+        "Network is unreachable",
+        "No route to host",
+        "TLS handshake timeout",
+        "i/o timeout",
+        "connection reset by peer",
+    ];
+    REASONS.iter().any(|reason| error.contains(reason))
+}
+
 pub(crate) fn gh() -> Command {
     let mut command = Command::new("gh");
     command

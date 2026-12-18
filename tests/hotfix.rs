@@ -75,6 +75,11 @@ case "$2" in
         : > "$FIXTURE_ROOT/rebased"
         ;;
     view)
+        if [ -f "$FIXTURE_ROOT/drop-view" ]; then
+            rm "$FIXTURE_ROOT/drop-view"
+            echo 'Post "https://api.github.com/graphql": net/http: TLS handshake timeout' >&2
+            exit 1
+        fi
         if [ -f "$FIXTURE_ROOT/behind" ] && [ ! -f "$FIXTURE_ROOT/rebased" ]; then
             case "$7" in *BEHIND*) echo BEHIND ;; *) exit 98 ;; esac
             exit
@@ -485,6 +490,20 @@ fn hides_gh_hints_and_reports_errors_on_create_and_view() {
             )
         );
     }
+}
+
+#[test]
+fn retries_a_poll_that_lost_the_network() {
+    let fixture = Fixture::new();
+    fixture.write(&INITIAL.replace("original helper", "shared helper"));
+    fs::write(fixture.root.join("drop-view"), "").unwrap();
+
+    let output = fixture.hotfix("CODE-001");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("TLS handshake timeout. Retrying in 5s.")
+    );
+    success(output);
+    assert!(!fixture.root.join("drop-view").exists());
 }
 
 #[test]
