@@ -1,0 +1,19 @@
+#!/bin/sh
+# The one home of the static binary's size budget. CI and pre-push both run it.
+set -eu
+
+budget=1960000
+binary=${1:-target/x86_64-unknown-linux-musl/release/kaizen}
+
+fail() {
+    printf 'size-budget: %s\n' "$1" >&2
+    exit 1
+}
+
+[ -f "$binary" ] || fail "no release binary at $binary."
+if readelf -lW "$binary" | grep -qw INTERP; then
+    fail 'the release binary requires a dynamic loader.'
+fi
+size=$(wc -c < "$binary")
+echo "Binary size is $size bytes. Budget is $budget bytes."
+[ "$size" -le "$budget" ] || fail "the binary is $((size - budget)) bytes over the budget. See AGENTS.md before raising it."

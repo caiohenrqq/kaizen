@@ -38,17 +38,7 @@ jobs:
       - run: cargo test --locked
       - run: cargo build --release --locked --target "$TARGET"
       - name: Check the static binary and size budget
-        run: |
-          binary="target/$TARGET/release/kaizen"
-          headers=$(readelf -lW "$binary")
-          if grep -qw INTERP <<< "$headers"; then
-            echo "The release binary requires a dynamic loader." >&2
-            exit 1
-          fi
-          size=$(wc -c < "$binary")
-          budget=1960000
-          echo "Binary size is $size bytes. Budget is $budget bytes."
-          test "$size" -le "$budget"
+        run: .githooks/size-budget "target/$TARGET/release/kaizen"
       - name: Check rules and protect Core on automated pull requests
         env:
           HEAD_BRANCH: ${{ github.head_ref }}
