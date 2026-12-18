@@ -591,7 +591,7 @@ fn execute(
 fn after_publish(checkout: &mut Checkout<'_>, state: &Path, summary: &mut Summary) {
     let update = checkout
         .release_tag()
-        .and_then(|tag| release_binary::published(&checkout.origin, &tag));
+        .and_then(|tag| release_binary::published(&tag));
     summary.local.push(release_binary::summary(update));
     baseline::after_publish(checkout, state, summary);
 }
@@ -974,12 +974,7 @@ fn validate_operation(
             repo.map(|(owner, name)| format!("{owner}/{name}"))
         }
     } else if proposal.op.issue() {
-        Some(
-            env!("CARGO_PKG_REPOSITORY")
-                .strip_prefix("https://github.com/")
-                .ok_or("the kaizen repository must be a GitHub repository")?
-                .to_owned(),
-        )
+        Some(git::package_repository()?.to_owned())
     } else {
         None
     };
