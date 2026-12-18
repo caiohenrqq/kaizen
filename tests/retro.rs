@@ -64,6 +64,7 @@ impl Fixture {
         for (name, script) in [
             ("claude", include_str!("fixtures/retro/claude")),
             ("gh", include_str!("fixtures/retro/gh")),
+            ("release-gh", include_str!("fixtures/release-gh")),
             ("git", include_str!("fixtures/retro/git")),
             ("notify-send", include_str!("fixtures/retro/notify-send")),
         ] {
@@ -165,6 +166,7 @@ impl Fixture {
         let mut cmd = self.cmd(env!("CARGO_BIN_EXE_kaizen"));
         cmd.current_dir(&self.repo)
             .env("RETRO_CASE", case)
+            .env("FIXTURE_VERSION", next_minor())
             .env("CLAUDE_CODE_OAUTH_TOKEN", "inert fixture token")
             .arg("retro")
             .args(args);
@@ -1288,8 +1290,10 @@ fn resumes_an_interrupted_tag_push_without_another_release_bump() {
     assert!(dry.contains("publish is pending"));
     assert!(record.is_file());
     assert_eq!(f.remote(&["tag"]), "");
+    assert!(!f.root.join("release.log").exists());
 
     success(f.retro("happy", &[]));
+    assert!(f.root.join("home/.local/bin/kaizen").is_file());
     let merge = fs::read_to_string(f.root.join("merged-2")).unwrap();
     assert_eq!(
         f.remote(&["rev-parse", &format!("v{}^{{}}", next_minor())]),
@@ -3022,5 +3026,57 @@ fn malformed_self_mistake_reply_leaves_the_batch_unrecorded() {
         !fs::read_to_string(f.state.join("events.jsonl"))
             .unwrap()
             .contains("self_mistake")
+    );
+}
+
+#[test]
+fn installs_the_pushed_release_once_across_retro_reruns() {
+    let f = Fixture::new();
+    f.evidence();
+    success(f.retro("happy", &[]));
+    let target = f.root.join("home/.local/bin/kaizen");
+    assert!(target.symlink_metadata().unwrap().is_file());
+    assert!(
+        f.summary()
+            .1
+            .contains(&format!("Installed kaizen v{}", next_minor()))
+    );
+    success(f.retro("happy", &[]));
+    assert!(
+        f.summary()
+            .1
+            .contains(&format!("kaizen v{} is current", next_minor()))
+    );
+    let log = fs::read_to_string(f.root.join("release.log")).unwrap();
+    assert_eq!(log.matches("attestation verify").count(), 1);
+    assert!(!target.with_extension("previous").exists());
+}
+
+#[test]
+fn reports_a_failed_update_and_retries_an_already_published_tag() {
+    let f = Fixture::new();
+    f.evidence();
+    let target = f.root.join("home/.local/bin/kaizen");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(&target, "working").unwrap();
+    let marker = f.root.join("failed-attestation");
+    fs::write(&marker, "").unwrap();
+    success(f.retro("happy", &[]));
+    assert!(
+        f.summary()
+            .1
+            .contains("- Installed binary not updated: gh attestation verify")
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"working");
+    fs::remove_file(marker).unwrap();
+    success(f.retro("happy", &[]));
+    assert_eq!(
+        fs::read(target.with_extension("previous")).unwrap(),
+        b"working"
+    );
+    assert!(
+        f.summary()
+            .1
+            .contains(&format!("Installed kaizen v{}", next_minor()))
     );
 }

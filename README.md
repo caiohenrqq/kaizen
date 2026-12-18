@@ -58,7 +58,8 @@ Kaizen (改善) is Japanese for continuous improvement. The Friday retro applies
 
 ## Requirements
 
-- x86-64 Linux for the release binary.
+- x86-64 Linux with GNU `sha256sum` for the release binary.
+- A signed-in GitHub CLI (`gh auth login`) with support for `gh attestation verify --source-ref` to install kaizen.
 - Git and Rustup to build from source. Rustup reads the pinned Rust toolchain from [`rust-toolchain.toml`](rust-toolchain.toml).
 
 ## Quick start
@@ -74,9 +75,15 @@ cargo build --locked
 ./target/debug/kaizen install
 ```
 
-Run `kaizen install` from the checkout root. Keep the checkout in place so both agents can follow the links. If a destination already contains a different file or link, kaizen names it and stops. Move it aside before retrying.
+Run `kaizen install` from the checkout root. Keep the checkout in place so both agents can follow the links. If a rule or skill destination already contains a different file or link, kaizen names it and stops. Move it aside before retrying.
 
-The release workflow attaches a `kaizen-x86_64-unknown-linux-musl` binary and its `.sha256` checksum to each versioned release.
+### Installed binary
+
+`kaizen install` downloads the latest release from the checkout's GitHub `origin`. It checks the SHA-256 checksum, verifies the GitHub attestation for the release workflow and tag, then checks the binary's version. It replaces `~/.local/bin/kaizen` atomically with a regular executable file. A failed check leaves the current binary in place. Use `kaizen install --plan` to preview the update without writing files.
+
+Hooks and timers use `~/.local/bin/kaizen`. Local builds no longer go live. To try a local build, run `cargo build --release` and then `./target/release/kaizen`.
+
+Each update saves the previous regular file as `~/.local/bin/kaizen.previous`. To roll back, run `mv ~/.local/bin/kaizen.previous ~/.local/bin/kaizen`. The first update replaces an old build symlink without saving it.
 
 ## How it works
 
@@ -98,7 +105,7 @@ Run `kaizen check --skills` from the checkout root. Each local skill's single-li
 
 `kaizen install` links `rules/AGENTS.md` into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`. It links local skills into `~/.claude/skills` and `~/.agents/skills`. Running it again skips links and upstream skills already installed.
 
-The installer links the running executable at `~/.local/bin/kaizen`. Keep the source binary at its installed path. It adds command hooks to `~/.claude/settings.json` and `~/.codex/hooks.json` and saves a `.kaizen.bak` beside each existing settings file on the first change. With Codex on `PATH`, it queries the CLI for the hook hashes and records trust for the shared home and existing account homes under `$XDG_DATA_HOME/codex-cli-accounts` (default `~/.local/share/codex-cli-accounts`).
+The installer adds command hooks to `~/.claude/settings.json` and `~/.codex/hooks.json` and saves a `.kaizen.bak` beside each existing settings file on the first change. With Codex on `PATH`, it queries the CLI for the hook hashes and records trust for the shared home and existing account homes under `$XDG_DATA_HOME/codex-cli-accounts` (default `~/.local/share/codex-cli-accounts`).
 
 Agent settings call `kaizen hook <harness>:<event>`. Each captured signal appends one JSON line to `$XDG_STATE_HOME/kaizen/events.jsonl` (default `~/.local/state/kaizen/events.jsonl`). The timestamp is Unix time in milliseconds, and the repo is the Git toplevel basename or null outside Git. Correction snippets contain at most 200 scrubbed characters. Both harnesses record corrections, compaction, and session boundaries. Claude also records a failure loop when the same Bash command reaches three consecutive failures. A successful Bash command resets the streak. Session end clears it, and a later hook expires abandoned state after 24 hours.
 
@@ -129,7 +136,7 @@ See the [stats reference](docs/stats.md) for setup, counting rules, and output f
 
 ### Retro
 
-`kaizen install` enables three persistent systemd user timers. The Friday timer publishes at 17:00 local time. The daily timer previews at 18:00 local time and skips Friday. The baseline timer runs Saturdays at 17:00 UTC and includes the no-kaizen control every four weeks.
+`kaizen install` enables three persistent systemd user timers. The Friday timer publishes at 17:00 local time and installs the verified release after pushing its tag. The daily timer previews at 18:00 local time and skips Friday. The baseline timer runs Saturdays at 17:00 UTC and includes the no-kaizen control every four weeks.
 
 Run `kaizen retro --daily` from the checkout root for a local preview that skips eval scenarios. It keeps the seven newest summaries at `$XDG_STATE_HOME/kaizen/retro-daily-<date>.md` and sends a desktop notification only on failure. Run `kaizen retro --dry-run` to preview the weekly diff with the eval gate. See the [retro reference](docs/retro.md) for setup, outputs, and publishing.
 

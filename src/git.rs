@@ -76,6 +76,20 @@ pub(crate) fn network_lost(error: &str) -> bool {
     REASONS.iter().any(|reason| error.contains(reason))
 }
 
+pub(crate) fn valid_repo(repo: &str) -> bool {
+    repo.split_once('/')
+        .is_some_and(|(owner, name)| valid_name(owner) && valid_name(name))
+}
+
+fn valid_name(name: &str) -> bool {
+    name.as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+}
+
 pub(crate) fn gh() -> Command {
     let mut command = Command::new("gh");
     command

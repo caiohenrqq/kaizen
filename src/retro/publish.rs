@@ -1,5 +1,5 @@
 use super::{PRIVATE_LEDGER, Summary, command, evidence::valid_hash, optional, private_write};
-use crate::{check, git, hotfix};
+use crate::{check, git, hotfix, release_binary};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -261,13 +261,18 @@ impl<'a> Checkout<'a> {
         Ok(budget)
     }
 
-    pub fn checkout_release(&self) -> Result<(), String> {
+    pub fn release_tag(&self) -> Result<String, String> {
         let version = self
             .state()?
             .version
             .as_deref()
             .ok_or("published release has no version")?;
-        let commit = revision(&self.path, &format!("refs/tags/v{version}^{{commit}}"))?;
+        Ok(format!("v{version}"))
+    }
+
+    pub fn checkout_release(&self) -> Result<(), String> {
+        let tag = self.release_tag()?;
+        let commit = revision(&self.path, &format!("refs/tags/{tag}^{{commit}}"))?;
         git_at(&self.path, &["checkout", "--detach", &commit])?;
         Ok(())
     }
@@ -807,11 +812,7 @@ struct PendingTag {
 
 impl PendingTag {
     fn validate(&self, cwd: &Path) -> Result<(), String> {
-        let parts: Vec<_> = self.version.split('.').collect();
-        if parts.len() != 3
-            || parts.iter().any(|part| part.parse::<u64>().is_err())
-            || !valid_hash(&self.merged)
-        {
+        if release_binary::version(&self.version).is_none() || !valid_hash(&self.merged) {
             return Err("invalid pending release version or commit".into());
         }
         git_at(
@@ -1060,14 +1061,8 @@ fn bump(cwd: &Path) -> Result<(String, String, String), String> {
         .and_then(Item::as_value_mut)
         .ok_or("manifest has no package version")?;
     let old = version.as_str().ok_or("package version is not a string")?;
-    let parts: Vec<_> = old
-        .split('.')
-        .map(str::parse::<u64>)
-        .collect::<Result<_, _>>()
-        .map_err(|_| "expected a stable X.Y.Z package version")?;
-    let [major, minor, _] = parts[..] else {
-        return Err("expected a stable X.Y.Z package version".into());
-    };
+    let [major, minor, _] =
+        release_binary::version(old).ok_or("expected a stable X.Y.Z package version")?;
     let new = format!(
         "{major}.{}.0",
         minor.checked_add(1).ok_or("minor version overflow")?

@@ -9,6 +9,7 @@ mod hotfix;
 mod install;
 mod ledger;
 mod local;
+mod release_binary;
 mod retro;
 mod scrub;
 mod self_mistakes;

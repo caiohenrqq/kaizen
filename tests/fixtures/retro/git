@@ -4,6 +4,10 @@ if [ -z "${FIXTURE_GIT:-}" ]; then
     command -p git "$@"
     exit
 fi
+if [ "$*" = "remote get-url origin" ]; then
+    echo https://github.com/example/kaizen.git
+    exit
+fi
 if [ "$1" = push ]; then
     for argument do
         case "$argument" in

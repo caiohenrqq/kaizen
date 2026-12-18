@@ -90,7 +90,8 @@ impl Timer {
             command,
         } = *schedule;
         let service = format!(
-            "[Unit]\nDescription={description}\n\n[Service]\nType=oneshot\nWorkingDirectory={checkout}\nExecStart=%h/.local/bin/kaizen {command}\n"
+            "[Unit]\nDescription={description}\n\n[Service]\nType=oneshot\nWorkingDirectory={checkout}\nExecStart=%h/{} {command}\n",
+            crate::release_binary::BINARY
         );
         let timer = format!(
             "[Unit]\nDescription=Run the {description}\n\n[Timer]\nOnCalendar={calendar}\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"

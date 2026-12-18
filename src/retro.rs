@@ -10,7 +10,7 @@ mod trial;
 mod upstream;
 
 use crate::stats::SignalQuality;
-use crate::{check, check::RULES, date, git, install, ledger, local};
+use crate::{check, check::RULES, date, git, install, ledger, local, release_binary};
 use evidence::Evidence;
 pub(crate) use evidence::hash;
 pub(crate) use model::{
@@ -529,7 +529,7 @@ fn execute(
                 baseline::preview(&checkout.path, state, today, budget, summary)?;
             }
         } else {
-            baseline::after_publish(checkout, state, summary);
+            after_publish(checkout, state, summary);
         }
         return Ok(status);
     }
@@ -584,8 +584,16 @@ fn execute(
         private_ledger,
         plan.eval_budget,
     )?;
-    baseline::after_publish(checkout, state, summary);
+    after_publish(checkout, state, summary);
     Ok(format!("Published {tag}. {}", summary.short()))
+}
+
+fn after_publish(checkout: &mut Checkout<'_>, state: &Path, summary: &mut Summary) {
+    let update = checkout
+        .release_tag()
+        .and_then(|tag| release_binary::published(&checkout.origin, &tag));
+    summary.local.push(release_binary::summary(update));
+    baseline::after_publish(checkout, state, summary);
 }
 
 fn trial_history(

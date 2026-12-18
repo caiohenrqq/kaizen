@@ -3,6 +3,7 @@ set -eu
 [ "${KAIZEN_RETRO:-}" = 1 ]
 [ "${GH_PROMPT_DISABLED:-}" = 1 ]
 case "$1" in
+    release|attestation) exec "$FIXTURE_ROOT/bin/release-gh" "$@" ;;
     api)
         if [ "$2" = graphql ]; then
             echo '{"data":{"repository":{"pullRequests":{"nodes":[],"pageInfo":{"hasNextPage":false}},"defaultBranchRef":null}}}'

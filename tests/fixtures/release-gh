@@ -1,0 +1,58 @@
+#!/bin/sh
+set -eu
+[ "$KAIZEN_RETRO" = 1 ] && [ "$GH_PROMPT_DISABLED" = 1 ] || exit 2
+repo=example/kaizen
+asset=kaizen-x86_64-unknown-linux-musl
+tag=v$FIXTURE_VERSION
+printf '%s\n' "$*" >> "$FIXTURE_ROOT/release.log"
+binary() {
+    printf '%s\n' '#!/bin/sh' '[ "$1" = --version ] || exit 2' ': > "$FIXTURE_ROOT/version-checked"'
+    if [ -e "$FIXTURE_ROOT/bad-version" ]; then
+        echo 'echo kaizen invalid'
+    else
+        printf 'echo kaizen %s\n' "$FIXTURE_VERSION"
+    fi
+}
+case "$1 $2" in
+    "release view")
+        shift 2
+        if [ -d "$FIXTURE_ROOT/origin.git" ]; then
+            [ "$1" = "$tag" ]
+            git -C "$FIXTURE_ROOT/origin.git" show-ref --verify --quiet "refs/tags/$tag"
+            shift
+        fi
+        [ "$*" = "--repo $repo --json tagName,isDraft,assets" ]
+        if [ -e "$FIXTURE_ROOT/missing-asset" ]; then
+            printf '{"tagName":"%s","isDraft":false,"assets":[{"name":"%s"}]}\n' "$tag" "$asset"
+        else
+            printf '{"tagName":"%s","isDraft":false,"assets":[{"name":"%s"},{"name":"%s.sha256"}]}\n' "$tag" "$asset" "$asset"
+        fi
+        ;;
+    "release download")
+        [ "$3 $4 $5 $6 $8" = "$tag --repo $repo --pattern --output" ]
+        case "$7" in
+            "$asset.sha256")
+                [ "$9" = - ]
+                if [ -e "$FIXTURE_ROOT/bad-checksum" ]; then
+                    printf '%064d  %s\n' 0 "$asset"
+                else
+                    hash=$(binary | sha256sum)
+                    printf '%s  %s\n' "${hash%% *}" "$asset"
+                fi
+                ;;
+            "$asset")
+                case "$9" in "$HOME/.local/bin/.kaizen-"*/"$asset") ;; *) exit 2 ;; esac
+                binary > "$9"
+                [ ! -e "$FIXTURE_ROOT/failed-download" ]
+                ;;
+            *) exit 2 ;;
+        esac
+        ;;
+    "attestation verify")
+        [ -f "$3" ]
+        shift 3
+        [ "$*" = "--repo $repo --signer-workflow $repo/.github/workflows/release.yml --source-ref refs/tags/$tag" ]
+        [ ! -e "$FIXTURE_ROOT/failed-attestation" ]
+        ;;
+    *) exit 2 ;;
+esac

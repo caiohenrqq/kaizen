@@ -20,7 +20,9 @@ The [retro program](../retro/program.md) guides Claude's proposals. Kaizen check
 
 In weekly and daily runs, the librarian classifies compactions and failure loops. Kaizen skips the librarian when it has no new events of either type. Session boundaries and hook corrections still contribute to stats. The report counts noise verdicts in the classification totals and keeps model notes for substantive findings and proposals.
 
-A published retro merges through required CI and cuts a minor release. The local summary at `$XDG_STATE_HOME/kaizen/retro-<week>.md` includes project-specific lessons, upstream changes, and Core rules due for the owner's review.
+A published retro merges through required CI and cuts a minor release. After pushing the tag, retro checks GitHub every 15 seconds for up to 20 minutes for the release, `kaizen-x86_64-unknown-linux-musl`, and its `.sha256` file. It uses the [installer's verification and rollback process](../README.md#installed-binary) for that exact tag. Resuming a publish retries the update and skips replacement when the installed checksum already matches.
+
+If the update times out or fails verification, the publish still succeeds and the installed binary stays in place. The local summary at `$XDG_STATE_HOME/kaizen/retro-<week>.md` records the update result, project-specific lessons, upstream changes, and Core rules due for the owner's review.
 
 The weekly retro sends one batch of distinct text prompts from tracked owner sessions to Sonnet. It selects prompts by their original UTC timestamps and uses native message IDs to recognize copied history and exact scrubbed text to recognize repeated submissions in the same week. The dry run previews the classifications. Publishing appends metadata-only `correction` events with `source: "classifier"` to the local event log. Repeating the retro reuses the recorded event identities.
 
