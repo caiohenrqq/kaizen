@@ -18,7 +18,7 @@ const SKILL_DIRS: [&str; 2] = [".claude/skills", ".agents/skills"];
 const STORE: &str = ".local/share/kaizen/upstream";
 
 pub(crate) fn run(plan: bool) -> Result<(), String> {
-    let home = home()?;
+    let home = crate::release_binary::installation_home()?;
     let repo = env::current_dir().map_err(|error| format!("Cannot find checkout: {error}"))?;
     let mut links = local_links(&home, &repo.join(crate::check::RULES), &repo.join(SKILLS))
         .map_err(|error| format!("{error}. Run kaizen install from the checkout root."))?;
@@ -82,6 +82,7 @@ pub(crate) fn run(plan: bool) -> Result<(), String> {
             require_skill(&store, &source)?;
         }
     }
+    let binary_changed = crate::release_binary::latest(&home, plan)?;
     for link in pending {
         println!(
             "Link {} -> {}",
@@ -94,7 +95,7 @@ pub(crate) fn run(plan: bool) -> Result<(), String> {
     }
     let hooks_changed = hooks.run(plan)?;
     let timer_changed = timers.install(plan)?;
-    if !(hooks_changed || timer_changed || links_or_skills) {
+    if !(binary_changed || hooks_changed || timer_changed || links_or_skills) {
         println!("Already installed. No changes.");
     }
     Ok(())
@@ -122,13 +123,6 @@ fn local_links(home: &Path, rules: &Path, skills: &Path) -> Result<Vec<Link>, St
     }
 
     Ok(links)
-}
-
-fn home() -> Result<PathBuf, String> {
-    env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .ok_or_else(|| "Set HOME to an absolute path before running kaizen install.".into())
 }
 
 struct Link {
@@ -240,10 +234,8 @@ pub(crate) fn pin_name(path: &str) -> &str {
 pub(crate) fn parse_pin(line: &str) -> Option<(&str, String, &str)> {
     let mut fields = line.split_whitespace();
     let (repo, commit, path) = (fields.next()?, fields.next()?, fields.next()?);
-    let (owner, project) = repo.split_once('/')?;
     if fields.next().is_some()
-        || !valid_name(owner)
-        || !valid_name(project)
+        || !crate::git::valid_repo(repo)
         || commit.len() != 40
         || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
         || path
@@ -336,15 +328,6 @@ fn git_command() -> Command {
     }
     command.arg("git");
     command
-}
-
-fn valid_name(name: &str) -> bool {
-    name.as_bytes()
-        .first()
-        .is_some_and(u8::is_ascii_alphanumeric)
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
 }
 
 fn checkout_exists(store: &Path, commit: &str) -> Result<bool, String> {

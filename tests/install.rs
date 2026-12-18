@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,13 +32,16 @@ impl Fixture {
         fs::create_dir(&home).unwrap();
         let bin = root.join("bin");
         fs::create_dir(&bin).unwrap();
-        for program in ["git", "env", "rm"] {
+        for program in ["git", "env", "rm", "sha256sum"] {
             let source = std::env::split_paths(&std::env::var_os("PATH").unwrap())
                 .map(|dir| dir.join(program))
                 .find(|path| path.is_file())
                 .unwrap();
             symlink(source, bin.join(program)).unwrap();
         }
+        let gh = bin.join("gh");
+        fs::write(&gh, include_str!("fixtures/release-gh")).unwrap();
+        fs::set_permissions(gh, fs::Permissions::from_mode(0o755)).unwrap();
         let systemctl = bin.join("systemctl");
         fs::write(
             &systemctl,
@@ -73,13 +76,26 @@ esac
         fs::set_permissions(systemctl, fs::Permissions::from_mode(0o755)).unwrap();
         fs::create_dir_all(repo.join("rules")).unwrap();
         fs::write(repo.join("rules/AGENTS.md"), "Shared rules\n").unwrap();
-        Self { root, home, repo }
+        let fixture = Self { root, home, repo };
+        fixture.git(&fixture.repo, &["init"]);
+        fixture.git(
+            &fixture.repo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "git@github.com:example/kaizen.git",
+            ],
+        );
+        fixture
     }
 
     fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);
         command
             .env("HOME", &self.home)
+            .env("FIXTURE_ROOT", &self.root)
+            .env("FIXTURE_VERSION", env!("CARGO_PKG_VERSION"))
             .env("XDG_CONFIG_HOME", "")
             .env("XDG_DATA_HOME", self.home.join(".local/share"))
             .env("TMPDIR", &self.root)
@@ -228,17 +244,20 @@ fn links_local_skills_and_reports_no_changes_on_second_run() {
 }
 
 #[test]
-fn plan_lists_changes_without_writing_or_running_git() {
+fn plan_lists_changes_without_writing_or_downloading_assets() {
     let fixture = Fixture::new();
     fixture.manifest(&format!("example/skills {PIN} packages/demo\n"));
     fs::create_dir(fixture.repo.join("skills/local")).unwrap();
 
-    let plan = success(
-        fixture
-            .installer(&["--plan"])
-            .env("PATH", &fixture.root)
-            .output()
-            .unwrap(),
+    let plan = success(fixture.install(&["--plan"]));
+    let version = env!("CARGO_PKG_VERSION");
+    assert!(plan.contains(&format!(
+        "Install kaizen v{version} from the release at ~/.local/bin/kaizen"
+    )));
+    assert!(
+        !fs::read_to_string(fixture.root.join("release.log"))
+            .unwrap()
+            .contains("download")
     );
     for entry in [
         ".claude/CLAUDE.md",
@@ -654,4 +673,86 @@ fn installs_opt_in_claude_advisories_once_and_keeps_existing_hooks() {
     assert!(!codex.contains("advisory"));
     success(fixture.install(&[]));
     assert_eq!(fs::read_to_string(claude).unwrap(), installed);
+}
+
+#[test]
+fn replaces_a_build_symlink_with_a_verified_executable_for_both_hooks() {
+    let f = Fixture::new();
+    let target = f.home.join(".local/bin/kaizen");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    let build = f.root.join("build");
+    fs::write(&build, "local build").unwrap();
+    symlink(&build, &target).unwrap();
+
+    success(f.install(&[]));
+    let meta = target.symlink_metadata().unwrap();
+    assert!(meta.is_file());
+    assert_eq!(meta.mode() & 0o777, 0o755);
+    assert!(f.root.join("version-checked").exists());
+    assert!(!target.with_extension("previous").exists());
+    assert_eq!(fs::read_to_string(&build).unwrap(), "local build");
+    let installed = fs::read(&target).unwrap();
+    fs::write(build, "unfinished build").unwrap();
+    assert_eq!(fs::read(&target).unwrap(), installed);
+    for settings in [".claude/settings.json", ".codex/hooks.json"] {
+        let json = fs::read_to_string(f.home.join(settings)).unwrap();
+        assert!(json.contains(&format!("'{}' hook ", target.display())));
+    }
+}
+
+#[test]
+fn failed_updates_preserve_the_binary_and_clean_up_staging() {
+    for (marker, reason) in [
+        ("missing-asset", "checksum assets"),
+        ("failed-download", "gh release download"),
+        ("bad-checksum", "SHA-256 mismatch"),
+        ("failed-attestation", "gh attestation verify"),
+        ("bad-version", "--version does not match"),
+    ] {
+        let f = Fixture::new();
+        let dir = f.home.join(".local/bin");
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("kaizen");
+        fs::write(&target, "original").unwrap();
+        fs::write(f.root.join(marker), "").unwrap();
+        let output = f.install(&[]);
+        assert!(!output.status.success(), "{marker}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains(reason), "{error}");
+        assert_eq!(fs::read(&target).unwrap(), b"original");
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+        assert_eq!(
+            f.root.join("version-checked").exists(),
+            marker == "bad-version"
+        );
+        if marker == "bad-checksum" {
+            assert!(
+                !fs::read_to_string(f.root.join("release.log"))
+                    .unwrap()
+                    .contains("attestation")
+            );
+        }
+    }
+}
+
+#[test]
+fn backs_up_the_previous_binary_and_leaves_a_current_install_untouched() {
+    let f = Fixture::new();
+    let target = f.home.join(".local/bin/kaizen");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    let previous = target.with_extension("previous");
+    fs::write(&previous, "oldest").unwrap();
+    fs::write(&target, "previous").unwrap();
+    success(f.install(&[]));
+    assert_eq!(fs::read(&previous).unwrap(), b"previous");
+    let ino = target.metadata().unwrap().ino();
+    for args in [&["--plan"][..], &[]] {
+        let output = success(f.install(args));
+        assert!(output.contains(&format!("kaizen v{} is current", env!("CARGO_PKG_VERSION"))));
+        assert_eq!(target.metadata().unwrap().ino(), ino);
+        assert_eq!(fs::read(&previous).unwrap(), b"previous");
+    }
+    let log = fs::read_to_string(f.root.join("release.log")).unwrap();
+    assert_eq!(log.matches("attestation verify").count(), 1);
+    assert_eq!(log.matches("--output /").count(), 1);
 }

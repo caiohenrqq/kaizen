@@ -1,16 +1,13 @@
 use super::codex_trust::{self, TrustFile};
 use super::hook_settings::{self, Binding};
 use super::settings_file::SettingsFile;
-use super::{Link, refers_to};
 use crate::hook::{
     Harness,
     advisory::{self, Advisory},
 };
-use std::env;
 use std::path::Path;
 
 pub(super) struct Hooks {
-    links: Vec<Link>,
     json_files: Vec<(SettingsFile, String)>,
     codex_json: String,
     codex_bindings: Vec<Binding>,
@@ -19,16 +16,7 @@ pub(super) struct Hooks {
 
 impl Hooks {
     pub fn prepare(home: &Path) -> Result<Self, String> {
-        let source =
-            env::current_exe().map_err(|error| format!("Cannot find kaizen binary: {error}"))?;
-        let binary = home.join(".local/bin/kaizen");
-        let mut links = Vec::new();
-        if !refers_to(&binary, &source) {
-            let link = Link::new(&source, binary.clone());
-            if link.is_missing()? {
-                links.push(link);
-            }
-        }
+        let binary = home.join(crate::release_binary::BINARY);
         let claude = merge(
             &home.join(".claude/settings.json"),
             Harness::Claude,
@@ -47,7 +35,6 @@ impl Hooks {
             .filter(|(file, contents)| file.original.as_deref() != Some(contents))
             .collect();
         Ok(Self {
-            links,
             json_files,
             codex_json,
             codex_bindings,
@@ -57,13 +44,12 @@ impl Hooks {
 
     pub fn run(self, plan: bool) -> Result<bool, String> {
         let Self {
-            links,
             json_files,
             codex_json,
             codex_bindings,
             mut trust,
         } = self;
-        let mut changes = !links.is_empty() || !json_files.is_empty();
+        let mut changes = !json_files.is_empty();
         let mut trust_pending = false;
         for target in &mut trust {
             trust_pending |= target.changes_needed()?;
@@ -87,16 +73,6 @@ impl Hooks {
             }
         }
 
-        for link in links {
-            println!(
-                "Link {} -> {}",
-                link.target.display(),
-                link.source.display()
-            );
-            if !plan {
-                link.create()?;
-            }
-        }
         for (file, contents) in json_files {
             println!("Merge hooks into {}", file.path.display());
             if !plan {
