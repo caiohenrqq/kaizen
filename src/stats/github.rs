@@ -1,4 +1,4 @@
-use super::{Report, Week, ratio};
+use super::{Report, ratio};
 use crate::{date, git, local};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -12,7 +12,7 @@ query($owner: String!, $name: String!, $since: GitTimestamp!, $prs: Boolean!,
         orderBy: {field: UPDATED_AT, direction: DESC}) @include(if: $prs) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        id title updatedAt mergedAt closedAt
+        id title headRefName updatedAt mergedAt closedAt
         commits(first: 25) {
           pageInfo { hasNextPage endCursor }
           nodes { commit { messageHeadline ...Checks } }
@@ -92,15 +92,48 @@ pub(super) struct Counts {
     pub(super) reverts: u32,
 }
 
+pub(super) struct PullRequest {
+    pub(super) repo: String,
+    pub(super) branch: String,
+    merged: bool,
+    fixes: u32,
+    failed: bool,
+}
+
 impl Counts {
+    pub(super) fn add(&mut self, pr: &PullRequest) {
+        self.merged_prs += u32::from(pr.merged);
+        self.closed_unmerged_prs += u32::from(!pr.merged);
+        self.fixup_commits += pr.fixes;
+        self.ci_failed_prs += u32::from(pr.failed);
+    }
+
     pub(super) fn json(&self) -> Value {
+        let mut counts = self.pr_json();
+        counts["reverts"] = json!(self.reverts);
+        counts
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "token rates are floating-point averages"
+    )]
+    pub(super) fn origin(&self, tokens: local::Tokens) -> Value {
+        let mut counts = self.pr_json();
+        counts["tokens_per_merged_pr"] = json!({
+            "input": ratio(tokens.input as f64, self.merged_prs),
+            "output": ratio(tokens.output as f64, self.merged_prs),
+        });
+        counts
+    }
+
+    fn pr_json(&self) -> Value {
         json!({
             "merged_prs": self.merged_prs,
             "closed_unmerged_prs": self.closed_unmerged_prs,
             "fixup_commits": self.fixup_commits,
             "rework_rounds_per_merged_pr": ratio(f64::from(self.fixup_commits), self.merged_prs),
             "ci_failed_prs": self.ci_failed_prs,
-            "reverts": self.reverts,
         })
     }
 }
@@ -180,7 +213,7 @@ fn collect_repo(report: &mut Report, owner: &str, name: &str) -> Result<(), Stri
             return Err("missing repository data".into());
         }
         if prs.active() {
-            prs = count_prs(report, &repo["pullRequests"], &mut seen)?;
+            prs = count_prs(report, name, &repo["pullRequests"], &mut seen)?;
         }
         if history.active() {
             history = count_history(
@@ -223,6 +256,7 @@ impl Page {
 
 fn count_prs(
     report: &mut Report,
+    name: &str,
     prs: &Value,
     seen: &mut BTreeSet<String>,
 ) -> Result<Page, String> {
@@ -235,13 +269,15 @@ fn count_prs(
         if let Some(week) = report.week_mut(outcome)
             && seen.insert(field(pr, "id")?.into())
         {
-            count_pr(week, pr, merged)?;
+            let outcome = pull_request(name, pr, merged)?;
+            week.github.add(&outcome);
+            week.prs.push(outcome);
         }
     }
     Page::next(prs)
 }
 
-fn count_pr(week: &mut Week, pr: &Value, merged: bool) -> Result<(), String> {
+fn pull_request(name: &str, pr: &Value, merged: bool) -> Result<PullRequest, String> {
     let mut failed = false;
     let mut fixes = 0_u32;
     let mut extra;
@@ -267,15 +303,16 @@ fn count_pr(week: &mut Week, pr: &Value, merged: bool) -> Result<(), String> {
         )?;
         commits = &extra["commits"];
     }
-    week.github.ci_failed_prs += u32::from(failed || failed_before_force_push(pr)?);
-    if merged {
-        week.github.merged_prs += 1;
-        let original_fix = u32::from(conventional_type(field(pr, "title")?, "fix"));
-        week.github.fixup_commits += fixes.saturating_sub(original_fix);
-    } else {
-        week.github.closed_unmerged_prs += 1;
+    if merged && conventional_type(field(pr, "title")?, "fix") {
+        fixes = fixes.saturating_sub(1);
     }
-    Ok(())
+    Ok(PullRequest {
+        repo: name.into(),
+        branch: field(pr, "headRefName")?.into(),
+        merged,
+        fixes,
+        failed: failed || failed_before_force_push(pr)?,
+    })
 }
 
 fn failed_before_force_push(pr: &Value) -> Result<bool, String> {
@@ -424,7 +461,7 @@ fn day(object: &Value, key: &str) -> Result<u64, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Week, ci_failed, count_pr};
+    use super::{ci_failed, pull_request};
     use serde_json::{Value, json};
 
     fn fix_pr_rework(subjects: &[&str]) -> u32 {
@@ -435,12 +472,11 @@ mod tests {
         let page = |nodes: Vec<Value>| json!({"pageInfo": {"hasNextPage": false}, "nodes": nodes});
         let pr = json!({
             "title": "fix(cli)!: repair sample",
+            "headRefName": "fix/sample",
             "commits": page(commits),
             "timelineItems": page(vec![]),
         });
-        let mut week = Week::default();
-        count_pr(&mut week, &pr, true).unwrap();
-        week.github.fixup_commits
+        pull_request("sample", &pr, true).unwrap().fixes
     }
 
     #[test]

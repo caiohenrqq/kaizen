@@ -302,10 +302,11 @@ fn counts_prs_by_outcome_week_and_reads_ledger_and_github_pages() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.stderr, b"");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("origin"));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     let weeks = report["weeks"].as_array().unwrap();
     assert_eq!(weeks.len(), 3);
+    assert!(weeks.iter().all(|week| week.get("origins").is_none()));
     assert_eq!(
         weeks[0]["github"],
         json!({
@@ -501,8 +502,8 @@ fn reports_latest_baseline_batch_per_week() {
 const INFINITARY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
 CREATE TABLE v_usage_v1 (id INTEGER, at INTEGER, task_id TEXT, title TEXT, provider TEXT,
     model TEXT, input INTEGER, output INTEGER, cache_read INTEGER, cache_write INTEGER);
-CREATE TABLE v_tasks_v1 (task_id TEXT, status TEXT, repo_name TEXT);
-INSERT INTO v_tasks_v1 VALUES ('t-done', 'done', 'sample-repo'),
+CREATE TABLE v_tasks_v1 (task_id TEXT, status TEXT, repo_name TEXT, branch TEXT);
+INSERT INTO v_tasks_v1 (task_id, status, repo_name) VALUES ('t-done', 'done', 'sample-repo'),
     ('t-dropped', 'dropped', 'sample-repo'), ('t-open', 'active', 'sample-repo');";
 
 fn infinitary_calls(fixture: &Fixture, rows: &[&str]) {
@@ -733,4 +734,121 @@ fn a_running_import_blocks_no_write_and_its_deadline_frees_the_checkpoint() {
     let warning = String::from_utf8(output.stderr).unwrap();
     assert!(warning.contains("(10 s limit) failed"), "{warning}");
     assert!(!checkpoint_is_held());
+}
+
+#[test]
+fn splits_weekly_prs_by_live_task_branch_and_whole_workflow_tokens() {
+    let fixture = Fixture::new();
+    fixture.with_github();
+    fixture.sqlite(INFINITARY_SCHEMA);
+    fixture.sqlite(
+        "UPDATE v_tasks_v1 SET repo_name='SAMPLE-Repo', branch='fix/sample' WHERE task_id='t-done';
+        UPDATE v_tasks_v1 SET repo_name='other', branch='inf/closed' WHERE task_id='t-dropped';
+        UPDATE v_tasks_v1 SET branch='inf/sample' WHERE task_id='t-open';",
+    );
+    infinitary_calls(
+        &fixture,
+        &[
+            "1, @AT@, 'firstmate', NULL, 'a', 'b', 1, 2, 3, 4",
+            "2, @AT@, 't-done', NULL, 'a', 'b', 5, 6, 7, 8",
+            "3, @AT@, NULL, NULL, 'a', 'b', 9, 10, 11, 12",
+        ],
+    );
+    let mut events = fs::File::create(fixture.root.join("state/kaizen/events.jsonl")).unwrap();
+    for harness in ["claude", "codex"] {
+        for kind in ["direct", "delegated", "eval", "retro"] {
+            let event = json!({"signal":"session_usage", "timestamp":fixture.monday*1000,
+                "harness":harness, (kind):true, "tokens":{"input":10,"cached_input":3,
+                "cache_creation_input":2,"output":4,"reasoning_output":0}});
+            writeln!(events, "{event}").unwrap();
+        }
+    }
+    let output = fixture.run(&["--json", "--weeks", "3"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let weeks = &report["weeks"];
+    assert_eq!(
+        weeks[0]["origins"]["infinitary"],
+        json!({
+            "merged_prs":1,"closed_unmerged_prs":0,"fixup_commits":2,"ci_failed_prs":1,
+            "rework_rounds_per_merged_pr":2.0,"tokens_per_merged_pr":{"input":0.0,"output":0.0}
+        })
+    );
+    let current = &weeks[2]["origins"];
+    assert_eq!(
+        current["infinitary"]["tokens_per_merged_pr"],
+        json!({"input":60.0,"output":18.0})
+    );
+    assert_eq!(
+        current["cli"],
+        json!({
+            "merged_prs":0,"closed_unmerged_prs":1,"fixup_commits":0,"ci_failed_prs":1,
+            "rework_rounds_per_merged_pr":null,"tokens_per_merged_pr":{"input":null,"output":null}
+        })
+    );
+    assert_eq!(weeks[1]["origins"]["infinitary"]["merged_prs"], 0);
+    let table = String::from_utf8(fixture.run(&["--weeks", "1"]).stdout).unwrap();
+    assert!(table.contains(r#"  Origin "infinitary"  merged 1, closed 0, fix-ups/PR 0.0, CI-failed 1, tokens/merged PR input 60 output 18"#),"{table}");
+    assert!(table.contains(r#"  Origin "cli"  merged 0, closed 1"#));
+    let kept = fs::read_to_string(fixture.root.join("state/kaizen/infinitary.jsonl")).unwrap();
+    assert!(!kept.contains("fix/sample"));
+    let page = fixture.root.join("github-next.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&page).unwrap()).unwrap();
+    let prs = data["data"]["repository"]["pullRequests"]["nodes"]
+        .as_array_mut()
+        .unwrap();
+    let mut second = prs[0].clone();
+    second["id"] = json!("another-merge");
+    prs.insert(1, second);
+    fs::write(page, data.to_string()).unwrap();
+    assert_eq!(
+        current_week(&fixture)["origins"]["infinitary"]["tokens_per_merged_pr"],
+        json!({"input": 30.0, "output": 9.0})
+    );
+    fixture.sqlite("UPDATE v_tasks_v1 SET branch='fix/Sample' WHERE task_id='t-done';");
+    let origins = &current_week(&fixture)["origins"];
+    assert_eq!(
+        origins["cli"]["tokens_per_merged_pr"],
+        json!({"input": 20.0, "output": 8.0})
+    );
+    assert_eq!(
+        origins["infinitary"]["tokens_per_merged_pr"],
+        json!({"input":null,"output":null})
+    );
+}
+
+#[test]
+fn unavailable_task_branches_warn_once_and_preserve_weekly_stats() {
+    let fixture = Fixture::new();
+    fixture.with_github();
+    fixture.sqlite(INFINITARY_SCHEMA);
+    infinitary_calls(
+        &fixture,
+        &["1, @AT@, 'firstmate', NULL, 'a', 'b', 1, 2, 3, 4"],
+    );
+    let run = || {
+        let output = fixture.run(&["--json"]);
+        assert!(output.status.success(), "{output:?}");
+        (
+            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let (mut expected, _) = run();
+    for week in expected["weeks"].as_array_mut().unwrap() {
+        week.as_object_mut().unwrap().remove("origins").unwrap();
+    }
+    for sql in [
+        "ALTER TABLE v_tasks_v1 DROP COLUMN branch;",
+        "DROP TABLE v_tasks_v1;",
+    ] {
+        fixture.sqlite(sql);
+        let (report, warning) = run();
+        assert_eq!(report, expected);
+        assert_eq!(warning.lines().count(), 1, "{warning}");
+    }
+    fs::remove_file(fixture.infinitary_db()).unwrap();
+    let (report, warning) = run();
+    assert_eq!(report, expected);
+    assert_eq!(warning.lines().count(), 1);
 }

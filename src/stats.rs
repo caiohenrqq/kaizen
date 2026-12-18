@@ -154,12 +154,15 @@ struct Week {
     by_harness: BTreeMap<String, Counts>,
     by_repository: BTreeMap<String, Counts>,
     github: github::Counts,
+    prs: Vec<github::PullRequest>,
+    infinitary: Option<Value>,
+    origins: Option<Value>,
     rule_counts: BTreeMap<String, u32>,
     baseline: Vec<EvalRow>,
     signal_quality: Option<SignalQuality>,
 }
 
-struct Report {
+pub(crate) struct Report {
     first: u64,
     today: u64,
     weeks: Vec<Week>,
@@ -200,10 +203,10 @@ impl Report {
             .then(|| &mut self.weeks[((day - self.first) / 7) as usize])
     }
 
-    fn json(&self) -> Value {
+    pub(crate) fn into_json(self) -> Value {
         let weeks: Vec<_> = self
             .weeks
-            .iter()
+            .into_iter()
             .map(|week| {
                 let grouped = |counts: &BTreeMap<String, Counts>| {
                     counts
@@ -223,6 +226,12 @@ impl Report {
                         + f64::from(week.github.ci_failed_prs) + f64::from(week.github.reverts)
                     ), week.local.sessions),
                 });
+                if let Some(usage) = week.infinitary {
+                    value["infinitary"] = usage;
+                }
+                if let Some(origins) = week.origins {
+                    value["origins"] = origins;
+                }
                 if let Some(baseline) = baseline_stats(&week.baseline) {
                     value["baseline"] = baseline;
                 }
@@ -236,8 +245,8 @@ impl Report {
             })
             .collect();
         let mut report = json!({"schema_version": 4, "weeks": weeks});
-        if let Some(control) = &self.control {
-            report["control"] = control.clone();
+        if let Some(control) = self.control {
+            report["control"] = control;
         }
         report
     }
@@ -275,7 +284,7 @@ pub(crate) fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Options>
 pub(crate) fn run(options: &Options) -> Result<(), String> {
     let state = local::state_dir().ok_or("set XDG_STATE_HOME or HOME to locate the event log")?;
     let repos = repos()?;
-    let mut output = report(
+    let mut report = report(
         date::today()?,
         options.weeks,
         Path::new("."),
@@ -284,7 +293,8 @@ pub(crate) fn run(options: &Options) -> Result<(), String> {
         std::iter::empty(),
         |_, _, _| Ok(()),
     )?;
-    infinitary::attach(&mut output, &state);
+    infinitary::attach(&mut report, &state);
+    let output = report.into_json();
     if options.json {
         println!("{output}");
     } else {
@@ -301,7 +311,7 @@ pub(crate) fn report<'a>(
     repos: &BTreeSet<(String, String)>,
     pending: impl Iterator<Item = &'a Value>,
     mut observe: impl FnMut(&str, &Value, bool) -> Result<(), String>,
-) -> Result<Value, String> {
+) -> Result<Report, String> {
     let mut report = Report::new(today, weeks)?;
     report.qualified_corrections = qualified_corrections(state)?;
     let mut classifier_ids = BTreeSet::new();
@@ -349,7 +359,7 @@ pub(crate) fn report<'a>(
         }
     }
     report.has_github = github::collect(repos, &mut report)?;
-    Ok(report.json())
+    Ok(report)
 }
 
 pub(crate) fn repos() -> Result<BTreeSet<(String, String)>, String> {

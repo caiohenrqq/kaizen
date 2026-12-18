@@ -131,7 +131,8 @@ impl Evidence {
                     ),
                 )
             },
-        )?;
+        )?
+        .into_json();
         evidence.repos = repos;
         Ok(evidence)
     }
