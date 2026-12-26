@@ -97,3 +97,51 @@ date	hash	verdict	rule_id	summary
 2026-12-12	caef3dc43f6be89a79850e12d5184263bb7661f1	noise		noise
 2026-12-13	f8c239b7a5921041866a5304f735a329d3eb3b54	noise		noise
 2026-12-13	fe317f15780b7dba63bf5518ef5fbd1368255683	noise		noise
+2026-12-26	6c05264db8261f0ca0d5ba210b50c3ecffc2046a	mined_correction		Owner corrected an agent that resisted an approach the stated constraints already allowed.
+2026-12-26	7a9b052bf17b0591c8ce7ab73a26516332be9f5d	mined_correction		Owner had to repeat a stated constraint; carry constraints into later choices and briefs.
+2026-12-26	00b2cf24e42b7980992d556c427f8bbb43561d0c	mined_mistake		Large media extractions sat in temp scratch space while checks struggled; keep bulky data on persistent disk.
+2026-12-26	eb3f55dbf8955453069cb23f959b6ba2a54ac8c0	mined_effort		Deploying by scripting a web dashboard kept failing until the owner gave up; prefer the provider CLI or API.
+2026-12-26	89ecf6aef1fbaf615d0a690d8913f3e20b06eaa8	mined_correction		Owner asked for a lasting fix after heavy local suites exhausted memory again; run them one at a time.
+2026-12-26	cadc1cfb7a55cc7a397f9de7d5f484547c57ec0f	mined_effort		Delegate replies were repeatedly dug out of session logs; have delegates write a final report to a known file.
+2026-12-26	19cdfd91c4369316cb19783ff3bcafecabf0c9c1	mined_mistake		Admitted adding a co-author line to a commit against repo rules, which the hook rejected, then recommitted without it.
+2026-12-26	5897b8b436e7b81b03c1571f2a7e3ef4e86a5775	mined_mistake		Admitted wrongly telling the user a first mate could move stuck tasks to another account, which is not possible.
+2026-12-26	a9a049d45c020fa5f6f9f6ebc253de7975568e24	mined_mistake		The agent agreed its delivered screen design had a layout alignment flaw, as the user had noted, and fixed it.
+2026-12-26	857eb4f8d08840c28bf6a0cdb64febca7dcad7df	mined_mistake		The assistant conceded that its previous layout change had not fixed the problem the user raised.
+2026-12-26	28c152b4fb691edce067680941a0bd324d1a0af1	mined_mistake		The assistant corrected its earlier claim that a cloud storage connection would be a quick login.
+2026-12-26	19028c66407881a8a735b05f3adcb1c86d462b47	mined_mistake		The assistant admitted that a layout rule it had set pushed the design toward poor results.
+2026-12-26	d506197d6108c0a3127d4b067685f03b7a5e3208	mined_mistake		The assistant acknowledged it had earlier named the wrong settings file for adding a bookmark.
+2026-12-26	34b4bfa5493ffe8b32021a1c01d7a0d9f8df34b2	mined_mistake		The assistant admitted it first placed the wrong photo for one pet, then caught and fixed it.
+2026-12-26	6a66878fd2d42dbd84f773a27a47faff0eebfce0	mined_mistake		The agent admitted its own scripts broke twice because of quoting problems, which it resolved.
+2026-12-26	5541336e2390bc1c8b80f07dc5b9b1173d820883	mined_mistake		The agent admitted there had been an error in its own test, since fixed.
+2026-12-26	f7d998f9f3507ade96aee1963f64950e571705da	mined_mistake		The agent reported flaws in its own delivered page and preview, affecting video playback and layout, and fixed them.
+2026-12-26	d8816b6b22f904c710db2a039c0547e5ea7cc5ed	mined_mistake		The agent admitted it had searched only some locations for the user's files and called that its mistake.
+2026-12-26	337c98cb4e69149cf1b2a51f4622e59aa926e8e5	mined_mistake		The agent admitted it ran too many tests at once, causing several to fail from slowness.
+2026-12-26	3dfbc749e0a3f51e4543ce348799a2fe53b43730	mined_mistake		The agent admitted its earlier fix for a clipped animation had only solved half of the problem.
+2026-12-26	bd44cab63d57b59b3606ec585191076fefe621ac	mined_mistake		The agent acknowledged its earlier tests had missed sound errors that real audio checks then revealed.
+2026-12-26	6636628657e22672dec4a680b1f35fc79d105819	mined_mistake		The agent admitted a first attempt failed because of its own mistake in a command.
+2026-12-26	c7e9910a073aa8b6a94405963428240f364771e9	mined_mistake		The agent admitted a layout overlap and a wrong test expectation in its own work, both fixed.
+2026-12-26	15d045c36fed59faa9c82c1df887c6fa87720c26	mined_mistake		The agent admitted it made a poor choice by opening a new browser connection per step, causing repeated prompts.
+2026-12-26	ae18883b9a0993b67e635a32d8f7f9a2bd1491fc	mined_mistake		The agent admitted a misstep where its first action landed in an old login tab, which it corrected.
+2026-12-26	9820f08840ff15485c7e384968b28e0b101d19eb	mined_mistake		The agent admitted it had published an upload without checking the file count and had misstated the cause.
+2026-12-23	323b2c7f6c4b7792500898fd2c3fd95eb7744688	noise		noise
+2026-12-24	3383cadec3a402f8ff5f808e896adbe0b9490619	noise		noise
+2026-12-23	3c99af43368dc826232408af0d00a8c7d5bf1b3d	noise		noise
+2026-12-23	4232fd676d6c9e607332b4355d1a87119e71c2a5	noise		noise
+2026-12-24	69c2182ba7164539b44fbebfe1731d6c74466bbe	noise		noise
+2026-12-23	80fa64e0b1d1dc6881f2d2f6f56e862f4f74dd42	noise		noise
+2026-12-23	949011ee14c4ebdf2ec728cb37fb38f76d0e6c59	noise		noise
+2026-12-23	b8f817ae4108de4575bece4c0babd9e29cb1e0ad	noise		noise
+2026-12-24	c5f68b311c62c40407ff5f94293c5bcd7fa07d08	noise		noise
+2026-12-23	c6ddb41f5e1b6e196e56b401f561cdc601ad3eee	noise		noise
+2026-12-25	f857a6ac217072fd9a2891e08085b5b511a24344	noise		noise
+2026-12-26	judge:45f7c5028e70b63528d3cbc015cd4ee72b4069a0:PREF-006:14	inconclusive	PREF-006	Day 14. Before 0 events in 0 sessions. Share with friction 0/0 (unavailable). After 0 events in 0 sessions. Share with friction 0/0 (unavailable). Exact p unavailable.
+2026-12-26	judge:abdb59bc9aefcb9a61566fce10582fd71b084efc:AGENT-012:14	inconclusive	AGENT-012	Day 14. Before 0 events in 0 sessions. Share with friction 0/0 (unavailable). After 0 events in 0 sessions. Share with friction 0/0 (unavailable). Exact p unavailable.
+2026-12-26	judge:23f24cdf6f3423f701566ae341885dbaf9cc8013:AGENT-011:14	inconclusive	AGENT-011	Day 14. Before 0 events in 0 sessions. Share with friction 0/0 (unavailable). After 0 events in 0 sessions. Share with friction 0/0 (unavailable). Exact p unavailable.
+2026-12-26	judge:c5076f19378330a5055fdef1f12b20073667eb8e:PREF-007:14	inconclusive	PREF-007	Day 14. Before 0 events in 0 sessions. Share with friction 0/0 (unavailable). After 0 events in 0 sessions. Share with friction 0/0 (unavailable). Exact p unavailable.
+2026-12-26	judge:22662454910f7dfadb0bf2a2ab668aa25605bae4:AGENT-010:14	inconclusive	AGENT-010	Day 14. Before 0 events in 0 sessions. Share with friction 0/0 (unavailable). After 0 events in 0 sessions. Share with friction 0/0 (unavailable). Exact p unavailable.
+2026-12-26	judge:d54a33c0352f1d6d1405a02b3ff79a484553f3ac:GIT-011:14	inconclusive	GIT-011	Day 14. Before 0 events in 0 sessions. Share with friction 0/0 (unavailable). After 0 events in 0 sessions. Share with friction 0/0 (unavailable). Exact p unavailable.
+2026-12-26	judge:b04fb61cd18bb0aa77a7628334f28e06e2204b5a:PREF-005:14	inconclusive	PREF-005	Day 14. Before 0 events in 0 sessions. Share with friction 0/0 (unavailable). After 0 events in 0 sessions. Share with friction 0/0 (unavailable). Exact p unavailable.
+2026-12-26	judge:eb3765bb089caa3e792d07cdf3b9229478aa2fef:VERIFY-004:14	inconclusive	VERIFY-004	Day 14. Before 0 events in 0 sessions. Share with friction 0/0 (unavailable). After 0 events in 0 sessions. Share with friction 0/0 (unavailable). Exact p unavailable.
+2026-12-26	judge:a95e994fb9b5e397e96fac3f9e231636fd956bb5:AGENT-004:14	inconclusive	AGENT-004	Day 14. Before 0 events in 0 sessions. Share with friction 0/0 (unavailable). After 0 events in 0 sessions. Share with friction 0/0 (unavailable). Exact p unavailable.
+2026-12-26	judge:50c7b2358e7375be117200de6db3f09440c8236d:PREF-001:14	inconclusive	PREF-001	Day 14. Before 0 events in 0 sessions. Share with friction 0/0 (unavailable). After 0 events in 0 sessions. Share with friction 0/0 (unavailable). Exact p unavailable.
+2026-12-26	judge:c063301a2566680be823f31fb0e4a0e4aef06ea6:DOC-002:14	inconclusive	DOC-002	Day 14. Before 0 events in 0 sessions. Share with friction 0/0 (unavailable). After 0 events in 0 sessions. Share with friction 0/0 (unavailable). Exact p unavailable.
