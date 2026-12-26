@@ -199,21 +199,28 @@ fn capture(selector: &str, input: &[u8]) -> Option<()> {
     local::append_event(&log, &record, &mut Vec::new()).ok()
 }
 
+/// Reports whether another Claude session launched this one.
+///
+/// One session can run as several directly nested Claude processes. An agent's session starts from
+/// a shell, so only a separate group of Claude processes is another session.
 fn nested_claude(procfs: &Path, mut pid: u32) -> bool {
     let mut child = false;
+    let mut in_group = false;
     while pid > 1 {
         let process = procfs.join(pid.to_string());
-        if let Ok(exe) = fs::read_link(process.join("exe"))
-            && (exe.file_name().is_some_and(|name| name == "claude")
+        let claude = fs::read_link(process.join("exe")).is_ok_and(|exe| {
+            exe.file_name().is_some_and(|name| name == "claude")
                 || exe
                     .parent()
-                    .is_some_and(|dir| dir.ends_with("claude/versions")))
-        {
+                    .is_some_and(|dir| dir.ends_with("claude/versions"))
+        });
+        if claude && !in_group {
             if child {
                 return true;
             }
             child = true;
         }
+        in_group = claude;
         // The comm field can contain spaces or parentheses. PPID follows its final ')'.
         let Some(parent) = fs::read_to_string(process.join("stat"))
             .ok()
@@ -519,16 +526,15 @@ mod delegation_tests {
     use crate::local::Scratch;
     use std::{env, fs, os::unix::fs::symlink};
 
-    #[test]
-    fn detects_a_second_claude_across_shell_ancestors() {
+    const CLAUDE: &str = "/usr/lib/claude-code/claude";
+
+    /// Builds a process chain from the outermost executable to the hook. Returns the hook's pid.
+    fn chain(executables: &[&str]) -> (Scratch, u32) {
         let procfs = Scratch::new(&env::temp_dir()).unwrap();
-        for (pid, parent, exe) in [
-            (9, 8, "/example/kaizen"),
-            (8, 7, "/bin/sh"),
-            (7, 6, "/usr/lib/claude-code/claude"),
-            (6, 5, "/bin/sh"),
-            (5, 1, "/example/codex"),
-        ] {
+        let mut pid = 1;
+        for exe in executables {
+            let parent = pid;
+            pid += 1;
             let process = procfs.0.join(pid.to_string());
             fs::create_dir(&process).unwrap();
             symlink(exe, process.join("exe")).unwrap();
@@ -538,10 +544,29 @@ mod delegation_tests {
             )
             .unwrap();
         }
-        assert!(!nested_claude(&procfs.0, 9));
-        let outer = procfs.0.join("5/exe");
-        fs::remove_file(&outer).unwrap();
-        symlink("/example/claude/versions/2.1.337", outer).unwrap();
-        assert!(nested_claude(&procfs.0, 9));
+        (procfs, pid)
+    }
+
+    fn nested(executables: &[&str]) -> bool {
+        let (procfs, pid) = chain(executables);
+        nested_claude(&procfs.0, pid)
+    }
+
+    #[test]
+    fn detects_a_second_claude_across_shell_ancestors() {
+        let versioned = "/example/claude/versions/2.1.337";
+        for (outer, expected) in [("/example/codex", false), (versioned, true)] {
+            let chain = [outer, "/bin/sh", CLAUDE, "/bin/sh", "/example/kaizen"];
+            assert_eq!(nested(&chain), expected, "{outer}");
+        }
+    }
+
+    #[test]
+    fn counts_directly_nested_claude_processes_as_one_session() {
+        let owner = ["/bin/bash", CLAUDE, CLAUDE, CLAUDE, CLAUDE, "/bin/sh"];
+        assert!(!nested(&[&owner[..], &["/example/kaizen"]].concat()));
+        assert!(nested(
+            &[&owner[..], &[CLAUDE, "/bin/sh", "/example/kaizen"]].concat()
+        ));
     }
 }
