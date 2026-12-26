@@ -988,12 +988,13 @@ fn only_moves_or_deletes_rules_through_probation() {
 }
 
 fn rule_stamp(text: &str) -> String {
-    let hash = text
-        .bytes()
-        .chain([255])
-        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
-        });
+    stamp_bytes(text.bytes().chain([255]))
+}
+
+fn stamp_bytes(bytes: impl Iterator<Item = u8>) -> String {
+    let hash = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+    });
     format!("{hash:016x}")
 }
 
@@ -1054,7 +1055,66 @@ fn checkpoints_retag_both_windows_against_each_current_rule() {
 }
 
 #[test]
-fn expires_an_inconclusive_trial_and_restores_the_previous_rule() {
+fn neutral_eval_counts_for_coverage_and_only_informs_checkpoints_by_the_cutoff() {
+    let f = Fixture::new();
+    let trial = INITIAL
+        .replace("CODE-002 | active", "CODE-002 | trial")
+        .replace("original helper", "trial helper");
+    f.write(
+        RULES,
+        &format!("{trial}- CODE-003 | trial | 2099-01-01 | Check the result.\n"),
+    );
+    f.commit("Start trials", &days_ago(15));
+    let now = unix_time_ms();
+    for (timestamp, verdict) in [
+        (now, "not_measured"),
+        (now - 2 * 86_400_000, "inconclusive"),
+    ] {
+        let mut history = String::new();
+        for (arm, text) in [
+            ("candidate", "Use the trial helper."),
+            ("base", "Use the original helper."),
+        ] {
+            let mut row = baseline_row(&f, "helper");
+            row["kind"] = json!("compare");
+            row["arm"] = json!(arm);
+            row["base_ref"] = json!("control");
+            row["model"] = json!("example");
+            row["config_hash"] = json!(arm);
+            for key in ["runs", "valid", "passed_items", "total_items"] {
+                row[key] = json!(3);
+            }
+            row["trial"] = json!({
+                "timestamp": timestamp, "harness": "claude", "context": "same",
+                "rules": {"CODE-002": {"text": rule_stamp(text), "other_rules": "same"}},
+                "skills": {"hash": stamp_bytes(0usize.to_ne_bytes().into_iter())},
+                "items": [3], "planted": [true]
+            });
+            writeln!(history, "{row}").unwrap();
+        }
+        fs::write(f.state.join("evals.jsonl"), history).unwrap();
+        f.log_event(0, 1, "compaction", "sample");
+        let weekly = success(f.retro("judge", &["--dry-run"]));
+        let daily = success(f.daily("judge", "2026-12-03"));
+        assert!(weekly.contains(&format!("\t{verdict}\tCODE-002\t")));
+        assert!(daily.contains(&format!("- CODE-002 {verdict}.")));
+        for output in [weekly, daily] {
+            assert!(
+                output.contains("Trial eval coverage: 1/2. Missing: CODE-003."),
+                "{output}"
+            );
+            assert_eq!(
+                output.contains("eval showed no difference"),
+                verdict == "inconclusive"
+            );
+            assert!(!output.contains("+- CODE-002"));
+        }
+    }
+    f.assert_no_publish();
+}
+
+#[test]
+fn expires_an_unmeasured_trial_and_restores_the_previous_rule() {
     let f = Fixture::new();
     f.write(
         RULES,
@@ -1064,7 +1124,7 @@ fn expires_an_inconclusive_trial_and_restores_the_previous_rule() {
     );
     f.commit("Start trial", &days_ago(43));
     let output = success(f.retro("judge", &["--dry-run"]));
-    assert!(output.contains("\tinconclusive\tCODE-002\tDay 42."));
+    assert!(output.contains("\tnot_measured\tCODE-002\tDay 42."));
     assert!(output.contains("\texpired\tCODE-002\t"));
     assert!(output.contains("+- CODE-002 | active | 2099-01-01 | Use the original helper."));
     f.assert_no_publish();
@@ -1112,7 +1172,9 @@ fn retains_trials_with_insufficient_sessions() {
     f.log_event(14, 1, "session_start", "sample");
     f.log_event(0, 1, "compaction", "sample");
     let output = success(f.retro("judge", &["--dry-run"]));
-    assert!(output.contains("\tinconclusive\tCODE-002\t"));
+    assert!(output.contains("\tnot_measured\tCODE-002\t"));
+    assert!(output.contains("No matched sessions in one or both windows. No usable eval."));
+    assert!(!output.contains("0 events in 0 sessions"));
     assert!(!output.contains("+- CODE-002"));
     f.assert_no_publish();
 }
@@ -1128,7 +1190,7 @@ fn records_an_insufficient_trial_locally_in_an_otherwise_empty_week() {
     let ledger = f.state.join("retro-local.tsv");
     success(f.retro("empty", &[]));
     let judged = fs::read_to_string(&ledger).unwrap();
-    assert!(judged.contains("\tinconclusive\tCODE-002\t"));
+    assert!(judged.contains("\tnot_measured\tCODE-002\t"));
     success(f.retro("empty", &[]));
     assert_eq!(fs::read_to_string(ledger).unwrap(), judged);
     assert!(!f.root.join("models").exists());

@@ -6,7 +6,7 @@ use super::{
 use crate::{
     check::{self, RULES, SECTIONS, rule, rule_fields, rule_id, section},
     date,
-    eval::{self, TrialHistory},
+    eval::{self, PairOutcome, TrialHistory},
     git,
     hook::config::digest,
     ledger,
@@ -150,9 +150,9 @@ impl Rules {
             return Err(format!("{id} has unexpected or missing operation fields"));
         }
         if proposal.op != Kind::Renew
-            && judges.iter().any(|judge| {
-                judge.id == *id && (judge.verdict != Verdict::Inconclusive || judge.expired)
-            })
+            && judges
+                .iter()
+                .any(|judge| judge.id == *id && !judge.pending())
         {
             return Err(format!("{id} already received a trial verdict this retro"));
         }
@@ -400,31 +400,34 @@ pub(super) enum Verdict {
     Kept,
     Reverted,
     Inconclusive,
+    NotMeasured,
 }
 
 impl Verdict {
+    fn undecided(self) -> bool {
+        matches!(self, Self::Inconclusive | Self::NotMeasured)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Kept => "kept",
             Self::Reverted => "reverted",
             Self::Inconclusive => "inconclusive",
+            Self::NotMeasured => "not_measured",
         }
     }
 }
 
-fn verdict(
-    [before, after]: [Counts; 2],
-    p: Option<f64>,
-    eval_win: bool,
-    hard_failure: bool,
-) -> Verdict {
+fn verdict([before, after]: [Counts; 2], p: Option<f64>, eval: Option<PairOutcome>) -> Verdict {
     let significant = p.is_some_and(|p| p <= trial::ALPHA);
     let direction = (after.events as u128 * before.sessions as u128)
         .cmp(&(before.events as u128 * after.sessions as u128));
-    if hard_failure || (significant && direction.is_gt()) {
+    if eval == Some(PairOutcome::Loss) || (significant && direction.is_gt()) {
         Verdict::Reverted
-    } else if eval_win || (significant && direction.is_lt()) {
+    } else if eval == Some(PairOutcome::Win) || (significant && direction.is_lt()) {
         Verdict::Kept
+    } else if p.is_none() && eval.is_none() {
+        Verdict::NotMeasured
     } else {
         Verdict::Inconclusive
     }
@@ -440,6 +443,10 @@ pub(super) struct Judgment {
 }
 
 impl Judgment {
+    pub fn pending(&self) -> bool {
+        self.verdict.undecided() && !self.expired
+    }
+
     pub fn json(&self) -> Value {
         json!({"rule_id": self.id, "verdict": self.verdict.label(), "expired": self.expired, "summary": self.summary})
     }
@@ -505,6 +512,38 @@ pub(super) fn stale(rules: &Rules, evals: &TrialHistory, rows: &[ledger::Row<'_>
     stale.into_iter().collect()
 }
 
+fn checkpoint_summary(
+    look: u64,
+    counts: [Counts; 2],
+    p: Option<f64>,
+    eval: Option<PairOutcome>,
+) -> String {
+    if let Some(p) = p {
+        return format!(
+            "Day {look}. Before {} After {} Exact p {p:.4}.",
+            counts[0].describe(),
+            counts[1].describe(),
+        );
+    }
+    let evidence = match eval {
+        Some(PairOutcome::NoDifference) => "The eval showed no difference.",
+        Some(PairOutcome::Win) => "The trial won the eval.",
+        Some(PairOutcome::Loss) => "The eval showed a hard failure.",
+        None => "No usable eval.",
+    };
+    format!("Day {look}. No matched sessions in one or both windows. {evidence}")
+}
+
+fn coverage(total: usize, missing: &[String]) -> String {
+    let covered = total - missing.len();
+    let ids = if missing.is_empty() {
+        "none".into()
+    } else {
+        missing.join(", ")
+    };
+    format!("- Trial eval coverage: {covered}/{total}. Missing: {ids}.")
+}
+
 pub(super) fn judge(
     cwd: &Path,
     trials: Vec<Trial>,
@@ -516,31 +555,33 @@ pub(super) fn judge(
 ) -> Result<(Vec<Judgment>, Vec<String>), String> {
     let mut judgments = Vec::new();
     let mut progress = Vec::new();
+    let total = trials.len();
+    let mut missing = Vec::new();
     for trial in trials {
         let id = &trial.id;
         let entry = rule(&rules.shared, id).ok_or("missing trial rule")?;
         let current = fields(entry.line)?;
         let text = eval::rule_hash(entry.line);
         let previous = trial.previous.as_deref().and_then(eval::rule_hash);
-        let usable = |pair: &&crate::eval::ResultPair| {
-            pair.rule == *id
-                && pair.text == text
-                && pair.previous == previous
-                && evals.current(pair)
-        };
-        let failure = evals.pairs.iter().filter(usable).find(|pair| !pair.win);
-        let hard = failure.is_some();
+        let usable = evals.matching(id, text.as_deref(), previous.as_deref());
+        if usable.is_empty() {
+            missing.push(id.clone());
+        }
+        let failure = usable
+            .iter()
+            .copied()
+            .find(|pair| pair.outcome == PairOutcome::Loss);
         let look = trial.checkpoint(now);
-        if !hard && look.is_none() {
+        if failure.is_none() && look.is_none() {
             progress.push(trial.pending(now));
             continue;
         }
-        let (hash, counts, p, win, expired, message) = if let Some(failure) = failure {
+        let (hash, counts, p, pair, expired, message) = if let Some(failure) = failure {
             (
                 trial.key("hard"),
                 [Counts::default(); 2],
                 None,
-                None,
+                Some(failure),
                 false,
                 format!("A tagged {} eval showed a hard failure.", failure.harness),
             )
@@ -570,31 +611,24 @@ pub(super) fn judge(
                 [&trial.before_hash, &trial.after_hash],
             )?;
             let p = trial::poisson(counts);
-            let win = evals
-                .pairs
-                .iter()
-                .filter(usable)
-                .filter(|pair| pair.win && pair.timestamp <= end)
-                .max_by_key(|pair| pair.timestamp);
-            let message = format!(
-                "Day {look}. Before {} After {} Exact p {}.",
-                counts[0].describe(),
-                counts[1].describe(),
-                p.map_or_else(|| "unavailable".into(), |p| format!("{p:.4}"))
-            );
-            (hash, counts, p, win, look == trial::LOOKS[2], message)
+            let pair = usable
+                .into_iter()
+                .filter(|pair| pair.timestamp <= end)
+                .max_by_key(|pair| (pair.outcome == PairOutcome::Win, pair.timestamp));
+            let message = checkpoint_summary(look, counts, p, pair.map(|pair| pair.outcome));
+            (hash, counts, p, pair, look == trial::LOOKS[2], message)
         };
         if rows.iter().any(|row| row.hash == hash) {
             continue;
         }
-        let outcome = verdict(counts, p, win.is_some(), hard);
-        let expired = expired && outcome == Verdict::Inconclusive;
+        let outcome = verdict(counts, p, pair.map(|pair| pair.outcome));
+        let expired = expired && outcome.undecided();
         let mut summary = message;
         if outcome == Verdict::Kept {
             let active = line(id, "active", current.review, current.text);
             replace(&mut rules.shared, id, Some(&active))?;
-            if verdict(counts, p, false, false) != Verdict::Kept
-                && let Some(win) = win
+            if verdict(counts, p, None) != Verdict::Kept
+                && let Some(win) = pair
             {
                 summary.push_str(EVAL_RECEIPT);
                 summary.push_str(&win.receipt);
@@ -612,12 +646,13 @@ pub(super) fn judge(
             summary,
         });
     }
+    progress.push(coverage(total, &missing));
     Ok((judgments, progress))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Counts, Trial, Verdict, date, trial, verdict};
+    use super::{Counts, PairOutcome, Trial, Verdict, date, trial, verdict};
 
     #[test]
     fn verdict_prioritizes_regression_and_requires_positive_evidence_to_keep() {
@@ -626,24 +661,40 @@ mod tests {
             ..Counts::default()
         };
         let high = Counts { events: 7, ..low };
+        let unmatched = [low, Counts::default()];
         assert_eq!(
-            verdict([low, low], Some(1.0), false, false),
+            verdict(unmatched, trial::poisson(unmatched), None),
+            Verdict::NotMeasured
+        );
+        assert_eq!(
+            verdict(unmatched, None, Some(PairOutcome::NoDifference)),
             Verdict::Inconclusive
         );
-        assert_eq!(verdict([low, low], Some(1.0), true, false), Verdict::Kept);
+        assert_eq!(verdict([low, low], Some(1.0), None), Verdict::Inconclusive);
         assert_eq!(
-            verdict([low, high], trial::poisson([low, high]), true, false),
-            Verdict::Reverted
-        );
-        assert_eq!(
-            verdict([high, low], trial::poisson([high, low]), false, false),
+            verdict([low, low], Some(1.0), Some(PairOutcome::Win)),
             Verdict::Kept
         );
         assert_eq!(
-            verdict([low, high], Some(0.03), false, false),
+            verdict(
+                [low, high],
+                trial::poisson([low, high]),
+                Some(PairOutcome::Win)
+            ),
+            Verdict::Reverted
+        );
+        assert_eq!(
+            verdict([high, low], trial::poisson([high, low]), None),
+            Verdict::Kept
+        );
+        assert_eq!(
+            verdict([low, high], Some(0.03), None),
             Verdict::Inconclusive
         );
-        assert_eq!(verdict([low, low], None, true, true), Verdict::Reverted);
+        assert_eq!(
+            verdict([low, low], None, Some(PairOutcome::Loss)),
+            Verdict::Reverted
+        );
     }
 
     #[test]
