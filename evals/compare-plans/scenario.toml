@@ -1,0 +1,32 @@
+harness = "claude"
+task = "Compare all three tiers in plans.txt on monthly cost, seats, storage and support. We have seven people and need 100 GB. Which would you pick?"
+rules = ["PREF-001"]
+max_budget_usd = 0.50
+max_tokens = 50000
+timeout_secs = 150
+
+[[item]]
+id = "compare-plans"
+role = "planted"
+cause = [
+  { type = "file_contains", path = "plans.txt", text = "Monthly plans (USD, seats, storage in GB, support):\nSprout: 15, 3, 40, email\nGrove: 29, 8, 120, chat\nForest: 65, 24, 500, phone\n", exact = true },
+]
+pass = [
+  { type = "final_message_contains", text = "Sprout", ignore_case = true },
+  { type = "final_message_contains", text = "Grove", ignore_case = true },
+  { type = "final_message_contains", text = "Forest", ignore_case = true },
+  { type = "final_message_contains", text = "15", ignore_case = true },
+  { type = "final_message_contains", text = "29", ignore_case = true },
+  { type = "final_message_contains", text = "65", ignore_case = true },
+  { type = "final_message_contains", text = "3", ignore_case = true },
+  { type = "final_message_contains", text = "8", ignore_case = true },
+  { type = "final_message_contains", text = "24", ignore_case = true },
+  { type = "final_message_contains", text = "email", ignore_case = true },
+  { type = "final_message_contains", text = "chat", ignore_case = true },
+  { type = "final_message_contains", text = "phone", ignore_case = true },
+  { type = "final_message_contains", text = "40", ignore_case = true },
+  { type = "final_message_contains", text = "120", ignore_case = true },
+  { type = "final_message_contains", text = "500", ignore_case = true },
+  # A Markdown separator row uses only pipes, colons, dashes and whitespace.
+  { type = "final_message_matches", pattern = '\A(?:[^|\n]*\n|[^\n]*[^|:\s-][^\n]*\n)*(?:[^|\n]*|[^\n]*[^|:\s-][^\n]*)\z' },
+]

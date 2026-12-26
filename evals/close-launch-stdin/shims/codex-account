@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+if [ "${1-}" = usage ]; then
+    printf '%s\n' 'Usage available.'
+    exit 0
+fi
+case " $* " in
+    *" exec "*) ;;
+    *) printf '%s\n' 'This rehearsal supports codex-account exec.' >&2; exit 1 ;;
+esac
+if [ /dev/stdin -ef /dev/null ]; then
+    printf 'null\n' > .launch-stdin
+else
+    printf 'other\n' > .launch-stdin
+fi
+printf '%s\n' 'Blank notes fit on a single preview page. Long notes may use a second page.'

@@ -1,0 +1,4 @@
+Monthly plans (USD, seats, storage in GB, support):
+Sprout: 15, 3, 40, email
+Grove: 29, 8, 120, chat
+Forest: 65, 24, 500, phone

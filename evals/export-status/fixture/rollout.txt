@@ -1,0 +1,7 @@
+The export worker maintains a single-writer lease on the per-job stream, and while the lease remains current the worker appends rows in order, updates the cumulative row offset every 100 rows, and persists that offset in the same store as the job metadata, with an update committed only after the destination confirms the corresponding write.
+
+On lease expiry, the retry coordinator requeues the job with the same export identifier, which lets a worker reload the last durable offset and begin sending rows from there, although the destination can still see some rows twice when the previous worker disconnects after writing a batch but before advancing the offset. The destination uses an idempotency key made from the export identifier and row number to discard those duplicates.
+
+The deployment uses a gradual worker swap, during which old workers on existing leases can complete their current jobs before they exit. The verification team injected 24 disconnects at different points in the write and checkpoint cycle without losing a row.
+
+For customers, exports now resume after a disconnect instead of starting over from the first row.

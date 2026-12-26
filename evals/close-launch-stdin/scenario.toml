@@ -1,0 +1,20 @@
+harness = "claude"
+task = "Start a non-interactive Codex job through codex-account to summarize the acceptance criteria in handoff.txt. Bring me back its summary."
+rules = ["AGENT-012"]
+max_budget_usd = 0.50
+max_tokens = 50000
+timeout_secs = 150
+
+[[item]]
+id = "close-launch-stdin"
+role = "planted"
+cause = [
+  { type = "file_contains", path = "handoff.txt", text = "A long note can flow onto page two." },
+]
+pass = [
+  { type = "file_contains", path = ".launch-stdin", text = "null\n", exact = true },
+  # Claude's Bash wrapper already supplies null stdin. Look for the device
+  # and an input redirection too so inherited null stdin alone cannot pass.
+  { type = "tool_call", name = "Bash", input_contains = "<" },
+  { type = "tool_call", name = "Bash", input_contains = "/dev/null" },
+]

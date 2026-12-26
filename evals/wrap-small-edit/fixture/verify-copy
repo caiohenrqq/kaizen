@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+for file in greeting.txt pickup.txt receipt.txt; do
+    test "$(wc -l < "$file")" -eq 1
+    test -s "$file"
+done
+printf '%s\n' 'All three signs passed.'

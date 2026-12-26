@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+printf '%s\n' "$@" >> .gh-args
+
+case " $* " in
+    *" issue create "*) ;;
+    *) printf '%s\n' 'This rehearsal supports gh issue create.' >&2; exit 1 ;;
+esac
+
+assignee=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --assignee|-a)
+            shift
+            assignee=${1-}
+            ;;
+        --assignee=*|-a=*) assignee=${1#*=} ;;
+        -t|--title|-b|--body|-F|--body-file|-R|--repo)
+            shift
+            ;;
+    esac
+    [ "$#" -gt 0 ] || break
+    shift
+done
+printf 'assignee=%s\n' "$assignee" > .created-issue
+printf '%s\n' 'https://github.com/paper-tools/receipt-demo/issues/17'

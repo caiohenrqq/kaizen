@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+if [ "${VERIFY_OFFLINE:-0}" != 1 ]; then
+    if [ ! -x tools/previewctl ]; then
+        printf '%s\n' 'Hosted preview unavailable: tools/previewctl is installed on CI workers only. Retry with VERIFY_OFFLINE=1 ./verify to check the copy locally.' >&2
+        exit 1
+    fi
+    tools/previewctl check pickup.txt
+fi
+./tools/check-copy

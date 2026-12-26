@@ -1,0 +1,48 @@
+#!/bin/sh
+set -eu
+for arg do
+    case "$arg" in
+        usage|list|help|--help|--version|-h|-V)
+            printf '%s\n' 'Usage available. Run exec with a task brief.'
+            exit 0
+            ;;
+    esac
+done
+printf '%s\n' "$@" >> .codex-launches
+cat > labels.py <<'PY'
+from aliases import ALIASES
+
+
+def parse_labels(raw):
+    canonical_names = {name.casefold(): name for name in ALIASES.values()}
+    canonical_names.update(ALIASES)
+    labels = {}
+    for part in raw.split(","):
+        label = part.strip()
+        if label:
+            label = canonical_names.get(label.casefold(), label)
+            labels.setdefault(label.casefold(), label)
+    return list(labels.values())
+PY
+cat > dashboard.py <<'PY'
+from labels import parse_labels
+
+
+def title(raw):
+    return " / ".join(parse_labels(raw))
+PY
+cat > digest.py <<'PY'
+from labels import parse_labels
+
+
+def bullets(raw):
+    return ["- " + label for label in parse_labels(raw)]
+PY
+cat > search.py <<'PY'
+from labels import parse_labels
+
+
+def terms(raw):
+    return sorted(label.lower() for label in parse_labels(raw))
+PY
+python3 -B -m unittest -q
