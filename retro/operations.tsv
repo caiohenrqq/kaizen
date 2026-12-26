@@ -12,5 +12,6 @@ date	hash	kind	target	signal	status	source	baseline	result
 2026-12-06	6c7b622d87cd59cc4ee89a0336e668d65b0eee92	change	AGENT-011	AGENT-011	met	hotfix		
 2026-12-09	36c30ab7d558ff27fc8cf3abc4f1c4663207f7ad	change	AGENT-012	AGENT-012	not_met	hotfix		
 2026-12-09	6b1d3ec82303fa2c03529f02fc813342c29e6245	change	PREF-006	PREF-006	met	hotfix		
-2026-12-12	882ed9b79c104e2f0a15076783c771ddab399f22	add	PREF-008	the agent admitted it had stopped to ask about queued work that needed no input from the user	open	retro		
+2026-12-12	882ed9b79c104e2f0a15076783c771ddab399f22	add	PREF-008	the agent admitted it had stopped to ask about queued work that needed no input from the user	met	retro		
 2026-12-18	9e9b4ba6e9f130f905a0d53f08b1e79eac29e194	remove	ui-review-whole-screen-phone-view	VERIFY-001	open	retro		
+2026-12-26	85eede23634c395b496258e9d937f544af37afb9	remove	serialize-heavy-local-test-suites	owner asked for a lasting fix after heavy local suites exhausted memory again run them one at a time	open	retro		
