@@ -1,4 +1,5 @@
 use std::process::{Command, Output};
+use std::{thread, time::Duration};
 
 pub(crate) fn run(args: &[&str]) -> Result<String, String> {
     output(Command::new("git").args(args), &format!("git {}", args[0]))
@@ -82,6 +83,20 @@ pub(crate) fn network_lost(error: &str) -> bool {
         "connection reset by peer",
     ];
     REASONS.iter().any(|reason| error.contains(reason))
+}
+
+/// Waits up to four minutes for the network, because systemd starts missed timers at boot.
+pub(crate) fn when_online<T>(attempt: impl Fn() -> Result<T, String>) -> Result<T, String> {
+    for seconds in [1, 2, 4, 8, 15, 30, 60, 60, 60] {
+        match attempt() {
+            Err(error) if network_lost(&error) => {
+                eprintln!("Network is not ready. Retrying in {seconds}s.");
+                thread::sleep(Duration::from_secs(seconds));
+            }
+            result => return result,
+        }
+    }
+    attempt()
 }
 
 pub(crate) fn package_repository() -> Result<&'static str, String> {

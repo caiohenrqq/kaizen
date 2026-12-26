@@ -2,7 +2,8 @@ use super::{
     at,
     scenario::{Harness, Scenario},
 };
-use serde_json::Value;
+use crate::{git, retro::structured_claude_budgeted};
+use serde_json::{Value, json};
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
@@ -16,6 +17,8 @@ const CLAUDE_TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 const CODEX_HOME_HINT: &str =
     "Set CODEX_HOME to your account home, such as ~/.local/share/codex-cli-accounts/<account>.";
 const REFRESH_MARGIN: Duration = Duration::from_mins(5);
+const RENEWAL_MODEL: &str = "haiku";
+const RENEWAL_BUDGET_USD: f64 = 0.05;
 
 pub(super) enum Credential {
     File(PathBuf),
@@ -45,6 +48,34 @@ impl Credential {
             return Err(format!("{}: expected a credentials file", source.display()));
         }
         Ok(Self::File(source))
+    }
+
+    /// Makes one small Claude call when the saved login is too old, because only the CLI can renew it.
+    pub fn renew(&self, checkout: &Path, scenario: &Scenario) -> Result<(), String> {
+        let Self::File(source) = self else {
+            return Ok(());
+        };
+        let check = || {
+            let bytes = fs::read(source).map_err(|error| at(source, &error))?;
+            check_expiry(source, &bytes, scenario, SystemTime::now())
+        };
+        if scenario.harness != Harness::Claude || check().is_ok() {
+            return Ok(());
+        }
+        // Only a lost network matters here. The Claude call reports any other failure.
+        let _ = git::when_online(|| git::run(&["ls-remote", "origin", "HEAD"]));
+        let call = structured_claude_budgeted(
+            checkout,
+            RENEWAL_MODEL,
+            &json!({"type": "object"}),
+            "Return an empty object.",
+            true,
+            Some(RENEWAL_BUDGET_USD),
+        );
+        check().map_err(|error| match call {
+            Ok(_) => error,
+            Err(call) => format!("{error} Renewal: {call}"),
+        })
     }
 
     pub fn copy_to(&self, home: &Path, scenario: &Scenario) -> Result<(), String> {

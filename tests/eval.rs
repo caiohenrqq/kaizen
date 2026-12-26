@@ -1195,3 +1195,35 @@ fn scheduled_baseline_runs_control_every_four_weeks() {
     assert_eq!(due[1]["kind"], "control");
     fixture.verify_cleaned(5);
 }
+
+#[test]
+fn scheduled_baseline_renews_an_old_login_and_retries_an_unmeasured_week() {
+    let fixture = Fixture::new();
+    fixture.add_scenario("weekly", &format!("baseline = true\n{SCENARIO}"), "control");
+    let scheduled = || fixture.eval(&["--baseline", "--scheduled", "--json"]);
+    let renewals = || fs::read_to_string(fixture.root.join("bin/renewals")).unwrap();
+    let log = fixture.root.join("state/kaizen/evals.jsonl");
+    let fresh = fs::read(fixture.root.join("home/.claude/.credentials.json")).unwrap();
+
+    fixture.claude_expiring_in(Duration::ZERO);
+    let output = scheduled();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("access token has expired"));
+    assert_eq!(renewals(), "call\n");
+    assert!(!log.exists());
+
+    // A manual run still records the refusal, which must not count as this week's batch.
+    let output = fixture.eval(&["--baseline", "--control", "none", "--json"]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(fs::read_to_string(&log).unwrap().contains(r#""valid":0"#));
+
+    fs::write(fixture.root.join("bin/renewed.json"), fresh).unwrap();
+    let output = scheduled();
+    assert!(output.status.success(), "{output:?}");
+    let report = machine_report(&output);
+    assert_eq!(report.as_array().unwrap().len(), 2);
+    assert_eq!(report[0]["valid"], 1);
+    assert_eq!(renewals(), "call\ncall\n");
+    assert_eq!(machine_report(&scheduled()), serde_json::json!([]));
+    assert_eq!(renewals(), "call\ncall\n");
+}

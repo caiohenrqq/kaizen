@@ -1,5 +1,6 @@
 use super::{
-    Arm, Budget, BuiltScenario, Control, Options, Scenario, Scratch, Source, at, combine, fixture,
+    Arm, Budget, BuiltScenario, Control, Credential, Harness, Options, Scenario, Scratch, Source,
+    at, combine, fixture,
     history::{EvalRow, History, Kind, Side, benchmark_history},
     load, scenario_names,
 };
@@ -40,9 +41,14 @@ pub(super) fn standalone(checkout: &Path, options: &Options) -> Result<Option<bo
         let history = benchmark_history(&state, day)?;
         control = history
             .control
-            .first()
+            .iter()
+            .find(|row| row.valid > 0)
             .is_none_or(|row| day.saturating_sub(row.day()) >= CONTROL_INTERVAL_DAYS);
-        if !control && history.baselines.contains_key(&date::monday(day)) {
+        let recorded = history
+            .baselines
+            .get(&date::monday(day))
+            .is_some_and(|rows| rows.iter().any(|row| row.valid > 0));
+        if !control && recorded {
             if options.json {
                 println!("[]");
             } else {
@@ -50,6 +56,7 @@ pub(super) fn standalone(checkout: &Path, options: &Options) -> Result<Option<bo
             }
             return Ok(Some(true));
         }
+        renew_login(checkout)?;
     }
     let result = run_baseline(
         checkout,
@@ -89,6 +96,18 @@ pub(super) fn standalone(checkout: &Path, options: &Options) -> Result<Option<bo
         }
     }
     Ok(result.outcome)
+}
+
+fn renew_login(checkout: &Path) -> Result<(), String> {
+    let selected = scenarios(checkout)?;
+    let Some((_, longest)) = selected
+        .iter()
+        .filter(|(_, scenario)| scenario.harness == Harness::Claude)
+        .max_by_key(|(_, scenario)| scenario.timeout)
+    else {
+        return Ok(());
+    };
+    Credential::select(longest.harness)?.renew(checkout, longest)
 }
 
 #[derive(Serialize)]
