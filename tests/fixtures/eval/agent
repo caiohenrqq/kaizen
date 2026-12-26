@@ -3,6 +3,18 @@ set -eu
 
 bin=${0%/*}
 name=${0##*/}
+case " $* " in
+  *" --json-schema "*)
+    # A normal call in the owner's home renews the login. Eval runs only copy it.
+    test "$KAIZEN_RETRO" = 1
+    echo call >> "$bin/renewals"
+    if [ -e "$bin/renewed.json" ]; then
+      cp "$bin/renewed.json" "$HOME/.claude/.credentials.json"
+    fi
+    echo '{"type":"result","subtype":"success","is_error":false,"structured_output":{},"total_cost_usd":0.001}'
+    exit 0
+    ;;
+esac
 printf '%s\n' "$HOME" "$PWD" >> "$bin/locations"
 test "$KAIZEN_RETRO" = 1
 test "$GIT_CONFIG_NOSYSTEM" = 1
