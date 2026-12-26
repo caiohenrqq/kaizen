@@ -105,6 +105,13 @@ fn skills_at(dir: &Path) -> Result<BTreeMap<String, String>, String> {
     Ok(contents)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PairOutcome {
+    Win,
+    Loss,
+    NoDifference,
+}
+
 pub(crate) struct ResultPair {
     pub receipt: String,
     legacy_receipt: String,
@@ -114,12 +121,12 @@ pub(crate) struct ResultPair {
     pub model: String,
     pub harness: String,
     pub timestamp: u64,
-    pub win: bool,
+    pub outcome: PairOutcome,
     skills: Skills,
 }
 
 pub(crate) struct TrialHistory {
-    pub pairs: Vec<ResultPair>,
+    pairs: Vec<ResultPair>,
     skills: BTreeMap<String, String>,
     pub models: BTreeMap<String, (u64, Vec<String>)>,
 }
@@ -161,7 +168,24 @@ impl TrialHistory {
         Ok(result)
     }
 
-    pub fn current(&self, pair: &ResultPair) -> bool {
+    pub fn matching(
+        &self,
+        id: &str,
+        text: Option<&str>,
+        previous: Option<&str>,
+    ) -> Vec<&ResultPair> {
+        self.pairs
+            .iter()
+            .filter(|pair| {
+                pair.rule == id
+                    && pair.text.as_deref() == text
+                    && pair.previous.as_deref() == previous
+                    && self.current(pair)
+            })
+            .collect()
+    }
+
+    fn current(&self, pair: &ResultPair) -> bool {
         pair.skills == Skills::new(&self.skills, &pair.skills.tags)
             && self
                 .models
@@ -170,16 +194,19 @@ impl TrialHistory {
     }
 
     pub fn supports(&self, receipt: &str, text: Option<&str>) -> bool {
-        let supports =
-            |pair: &ResultPair| pair.win && pair.text.as_deref() == text && self.current(pair);
-        if let Some(pair) = self.pairs.iter().find(|pair| pair.receipt == receipt) {
+        let supports = |pair: &ResultPair| {
+            pair.outcome == PairOutcome::Win && pair.text.as_deref() == text && self.current(pair)
+        };
+        // Neutral comparisons were absent when legacy receipts were resolved.
+        let decisive = self
+            .pairs
+            .iter()
+            .filter(|pair| pair.outcome != PairOutcome::NoDifference);
+        if let Some(pair) = decisive.clone().find(|pair| pair.receipt == receipt) {
             return supports(pair);
         }
         // Old ledger entries predate harness-specific receipts.
-        let mut legacy = self
-            .pairs
-            .iter()
-            .filter(|pair| pair.legacy_receipt == receipt);
+        let mut legacy = decisive.filter(|pair| pair.legacy_receipt == receipt);
         legacy
             .next()
             .is_some_and(|pair| supports(pair) && legacy.all(|other| other.harness == pair.harness))
@@ -228,10 +255,13 @@ fn pairs(candidate: &history::EvalRow, base: &history::EvalRow) -> Vec<ResultPai
                 .zip(&c.planted)
                 .any(|((&a, &b), &planted)| planted && a == candidate.runs && b == 0)
     };
-    let win = sweep(&c.items, &b.items);
-    if !win && !sweep(&b.items, &c.items) {
-        return Vec::new();
-    }
+    let outcome = if sweep(&c.items, &b.items) {
+        PairOutcome::Win
+    } else if sweep(&b.items, &c.items) {
+        PairOutcome::Loss
+    } else {
+        PairOutcome::NoDifference
+    };
     c.rules
         .iter()
         .filter_map(|(id, c_tag)| {
@@ -256,7 +286,7 @@ fn pairs(candidate: &history::EvalRow, base: &history::EvalRow) -> Vec<ResultPai
                 harness: c.harness.clone(),
                 model: model.clone(),
                 timestamp: c.timestamp,
-                win,
+                outcome,
                 skills: c.skills.clone(),
             })
         })
@@ -265,7 +295,7 @@ fn pairs(candidate: &history::EvalRow, base: &history::EvalRow) -> Vec<ResultPai
 
 #[cfg(test)]
 mod tests {
-    use super::{Skills, TrialHistory, history::EvalRow, pairs};
+    use super::{PairOutcome, Skills, TrialHistory, history::EvalRow, pairs};
     use serde_json::json;
     use std::collections::BTreeMap;
 
@@ -292,16 +322,17 @@ mod tests {
         let base = row("base", Some("old-model"), 0);
         let pairs = super::pairs(&candidate, &base);
         assert_eq!(pairs.len(), 1);
-        assert!(pairs[0].win);
+        assert_eq!(pairs[0].outcome, PairOutcome::Win);
         assert!(super::pairs(&candidate, &row("base", None, 0)).is_empty());
         assert!(super::pairs(&candidate, &row("base", Some("different-model"), 0)).is_empty());
-        assert!(super::pairs(&row("candidate", Some("old-model"), 2), &base).is_empty());
+        let partial = super::pairs(&row("candidate", Some("old-model"), 2), &base);
+        assert_eq!(partial[0].outcome, PairOutcome::NoDifference);
         let reverse = super::pairs(
             &row("candidate", Some("old-model"), 0),
             &row("base", Some("old-model"), 3),
         );
         assert_eq!(reverse.len(), 1);
-        assert!(!reverse[0].win);
+        assert_eq!(reverse[0].outcome, PairOutcome::Loss);
     }
 
     #[test]
@@ -322,6 +353,9 @@ mod tests {
             .insert("claude".into(), (124, vec!["new-model".into()]));
         assert!(!history.supports(&receipt, Some("candidate")));
         history.models.clear();
+        history.pairs[0].outcome = PairOutcome::NoDifference;
+        assert!(!history.supports(&receipt, Some("candidate")));
+        history.pairs[0].outcome = PairOutcome::Win;
         history.skills.insert("unrelated".into(), "v2".into());
         assert!(history.supports(&receipt, Some("candidate")));
         history.skills.insert("relevant".into(), "v2".into());
@@ -364,5 +398,8 @@ mod tests {
         assert!(history.supports(&claude.receipt, Some("candidate")));
         assert!(!history.supports(&codex.receipt, Some("candidate")));
         assert!(!history.supports(&claude.legacy_receipt, Some("candidate")));
+
+        history.pairs[1].outcome = PairOutcome::NoDifference;
+        assert!(history.supports(&history.pairs[0].legacy_receipt, Some("candidate")));
     }
 }

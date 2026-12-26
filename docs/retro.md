@@ -40,7 +40,12 @@ A trial begins when its rule text first reaches the default branch with trial st
 
 - **Kept** promotes the current wording to active. A tagged eval win with no significant production regression is sufficient. A significant production improvement can also keep the trial.
 - **Reverted** restores the previous rule or removes a newly added trial. A significant production regression overrides an eval win.
-- **Inconclusive** means the available evidence did not support keeping or reverting the trial. At day 42 Kaizen records expiry separately and ends the trial by restoring its previous wording or removing the addition. Expiry carries no finding about effect.
+- **Inconclusive** means the available evidence did not support keeping or reverting the trial. A complete, valid eval with no sweep in either direction counts as no difference. It cannot keep or revert a trial on its own.
+- **Not measured** (`not_measured`) means at least one window had no matched sessions and no usable eval was available by the checkpoint cutoff.
+
+Weekly and daily summaries report how many current trials have a complete, usable eval for the current and previous wording. They list the IDs without one. Coverage includes wins, hard failures, and comparisons showing no difference, even if the comparison came after the latest checkpoint.
+
+At day 42 both inconclusive and unmeasured trials expire. Kaizen records expiry separately and ends the trial by restoring its previous wording or removing the addition. Expiry carries no finding about effect.
 
 Efficacy asks whether the rule changes the targeted behavior in a controlled A/B eval. A tagged planted check that passes every candidate run and fails every base run, with at least three valid runs per arm and no item regressions, is sufficient evidence for an operational keep of a cheap, reversible rule. A 3/3 versus 0/3 result has a two-sided Fisher p-value of 0.10. It does not establish the effect conclusively. The reverse sweep qualifies as a hard failure. The eval must isolate the tagged rule change, use the same observed model and surrounding configuration on both arms, and match the trial wording and its previous wording.
 

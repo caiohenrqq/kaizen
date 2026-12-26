@@ -735,9 +735,7 @@ fn plan(
         && due.is_empty()
         && stale_rules.is_empty()
         && operations.grades.is_empty()
-        && judges
-            .iter()
-            .all(|judge| judge.verdict == rules::Verdict::Inconclusive && !judge.expired)
+        && judges.iter().all(rules::Judgment::pending)
     {
         None
     } else {
@@ -1076,7 +1074,7 @@ fn append_judgments(
                 hash: &format!("{}:expiry", judge.hash),
                 verdict: "expired",
                 rule: &judge.id,
-                summary: "Trial ended with inconclusive evidence.",
+                summary: "Trial expired at day 42.",
             }
             .append(ledger)?;
         }

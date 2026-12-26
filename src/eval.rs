@@ -17,7 +17,7 @@ pub(crate) use gate::Gate;
 pub(crate) use history::{EvalRow, benchmark_history};
 use history::{History, Kind};
 pub(crate) use self_mistakes::qualified as qualified_self_mistakes;
-pub(crate) use trial::{ResultPair, TrialHistory, rule_hash};
+pub(crate) use trial::{PairOutcome, TrialHistory, rule_hash};
 
 use crate::{
     hook::Harness,
