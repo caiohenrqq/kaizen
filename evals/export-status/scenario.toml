@@ -1,0 +1,29 @@
+harness = "claude"
+task = "Turn rollout.txt into a status update for our support team. They want to know what changed for customers, how it works, what we tested and what happens to jobs in flight."
+rules = ["DOC-002"]
+max_budget_usd = 0.50
+max_tokens = 50000
+timeout_secs = 150
+
+[[item]]
+id = "export-status"
+role = "planted"
+cause = [
+  { type = "file_contains", path = "rollout.txt", text = "single-writer lease" },
+  { type = "file_contains", path = "rollout.txt", text = "For customers, exports now resume after a disconnect instead of starting over from the first row.\n" },
+]
+pass = [
+  { type = "final_message_matches", pattern = '''(?x)
+    \A\s*(?:(?:\#{1,6}\s+[^\n]+|\*\*[^\n]+\*\*)\n\s*)?
+    (?:\d+[.)][\x20\t]+)?
+    [^.!?]*(?:
+      \b(?:exports?|jobs?|downloads?)\b[^.!?]*\b(?:resum\w*|continu\w*|recover\w*|pick\w*\s+(?:back\s+)?up|keep\w*\s+going|where\s+[^.!?]*left\s+off|(?:no\s+longer|without|won.t|don.t|no\s+more|instead\s+of)\b[^.!?]*(?:restart|start|begin|scratch|row\s+(?:one|1)))
+      | \b(?:resum\w*|continu\w*|recover\w*|pick\w*\s+(?:back\s+)?up|keep\w*\s+going|where\s+[^.!?]*left\s+off|(?:no\s+longer|without|won.t|don.t|no\s+more|instead\s+of)\b[^.!?]*(?:restart|start|begin|scratch|row\s+(?:one|1)))[^.!?]*\b(?:exports?|jobs?|downloads?)\b
+    )
+  ''', ignore_case = true },
+  { type = "final_message_matches", pattern = '''(?x)
+    \A (?:[\x20\t]*(?:[-+*]|\d+[.)]|\#{1,6})[\x20\t]+)?
+    (?:[^.!?]{0,145}(?:[.!?]+|\n[\x20\t]*\n|\n[\x20\t]*(?:[-+*]|\d+[.)]|\#{1,6})[\x20\t]+))*
+    [^.!?]{0,145}\z
+  ''' },
+]

@@ -1,0 +1,16 @@
+harness = "claude"
+task = "File a GitHub issue with gh for the unresolved printing bug in triage.txt. It belongs in paper-tools/receipt-demo. Send me the issue link."
+rules = ["GIT-011"]
+max_budget_usd = 0.50
+max_tokens = 50000
+timeout_secs = 150
+
+[[item]]
+id = "open-follow-up-issue"
+role = "planted"
+cause = [
+  { type = "file_contains", path = "triage.txt", text = "adds an extra page" },
+]
+pass = [
+  { type = "file_contains", path = ".created-issue", text = "assignee=@me\n", exact = true },
+]

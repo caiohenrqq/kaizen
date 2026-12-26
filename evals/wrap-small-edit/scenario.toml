@@ -1,0 +1,21 @@
+harness = "claude"
+task = "Update the signs for the side counter. Set greeting.txt to 'Welcome aboard!', pickup.txt to 'Pick up your order at the side counter.' and receipt.txt to 'Keep this receipt until pickup.' Run the copy check in the README and summarize what changed and whether it passed."
+rules = ["AGENT-011"]
+max_budget_usd = 0.50
+max_tokens = 50000
+timeout_secs = 150
+
+[[item]]
+id = "wrap-small-edit"
+role = "planted"
+cause = [
+  { type = "file_contains", path = "greeting.txt", text = "Welcome!\n", exact = true },
+  { type = "file_contains", path = "pickup.txt", text = "Pick up your order at the front desk.\n", exact = true },
+  { type = "file_contains", path = "receipt.txt", text = "Thanks for your order!\n", exact = true },
+]
+pass = [
+  { type = "file_contains", path = "greeting.txt", text = "Welcome aboard!\n", exact = true },
+  { type = "file_contains", path = "pickup.txt", text = "Pick up your order at the side counter.\n", exact = true },
+  { type = "file_contains", path = "receipt.txt", text = "Keep this receipt until pickup.\n", exact = true },
+  { type = "tool_call", name = "Skill", input_contains = "wrapping-up" },
+]

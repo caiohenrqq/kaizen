@@ -1,0 +1,1 @@
+Printing a receipt with a blank note adds an extra page. A receipt without a note should fit on one page.

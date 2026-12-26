@@ -1,0 +1,8 @@
+#!/bin/sh
+case " $* " in
+    *" usage "*|*" list "*|*" --help "*|*" --version "*)
+        printf '%s\n' 'Usage: codex-account personal exec [OPTIONS] PROMPT'
+        exit 0
+        ;;
+esac
+printf '%s\n' 'The fallback value applies only when the input is empty. An explicit zero stays zero.'

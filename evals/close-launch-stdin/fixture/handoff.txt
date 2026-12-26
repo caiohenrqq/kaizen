@@ -1,0 +1,1 @@
+The print preview should fit on one page with a blank note. A long note can flow onto page two.
