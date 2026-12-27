@@ -537,7 +537,14 @@ fn marks_a_nested_claude_from_the_real_process_tree() {
         let mut fixture = Fixture::new();
         fixture.nested = true;
         fixture.marker = marker;
-        fs::copy("/bin/sh", fixture.root.join("claude")).unwrap();
+        // Copy in another process. A child started by a parallel test could inherit this process's
+        // open copy, and running it would fail with "Text file busy".
+        let copied = Command::new("cp")
+            .args(["-L", "/bin/sh"])
+            .arg(fixture.root.join("claude"))
+            .status()
+            .unwrap();
+        assert!(copied.success());
         fs::write(
             fixture.root.join("nested.sh"),
             include_str!("fixtures/hooks/nested.sh"),
