@@ -10,6 +10,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::fmt;
+use std::io::{self, Write};
 use std::path::Path;
 
 #[derive(Default)]
@@ -295,12 +297,28 @@ pub(crate) fn run(options: &Options) -> Result<(), String> {
     )?;
     infinitary::attach(&mut report, &state);
     let output = report.into_json();
-    if options.json {
-        println!("{output}");
+    let text = if options.json {
+        format!("{output}\n")
     } else {
-        print_table(&output);
+        let mut text = String::new();
+        write_table(&mut text, &output).map_err(|error| format!("cannot format stats: {error}"))?;
+        text
+    };
+    print(&text)
+}
+
+/// Prints a report. A reader such as `head` may close the pipe once it has enough.
+fn print(text: &str) -> Result<(), String> {
+    let mut stdout = io::stdout().lock();
+    match stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
+            Err(format!("cannot print stats: {error}"))
+        }
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 pub(crate) fn report<'a>(
@@ -501,9 +519,9 @@ fn control_stats(rows: &[EvalRow]) -> Option<Value> {
     }))
 }
 
-fn print_control(control: &Value) {
+fn write_control(out: &mut impl fmt::Write, control: &Value) -> fmt::Result {
     let Some(date) = control["date"].as_str() else {
-        return;
+        return Ok(());
     };
     let arm = |key: &str| {
         let arm = &control[key];
@@ -524,18 +542,21 @@ fn print_control(control: &Value) {
             || "input token overhead unavailable".into(),
             |percent| format!("{percent:+.1}% kaizen input tokens"),
         );
-    println!(
+    writeln!(
+        out,
         "  Control {date}  {} vs. {}, {overhead}",
         arm("kaizen"),
         arm("none")
-    );
+    )?;
+    Ok(())
 }
 
-fn print_table(report: &Value) {
+fn write_table(out: &mut impl fmt::Write, report: &Value) -> fmt::Result {
     let Some(weeks) = report["weeks"].as_array() else {
-        return;
+        return Ok(());
     };
-    println!(
+    writeln!(
+        out,
         "{:8} {:>8} {:>11} {:>13} {:>11} {:>11} {:>11} {:>11} {:>11} {:>11} {:>6} {:>7} {:>7} {:>6} {:>7} {:>6}  Group",
         "Week",
         "Sessions",
@@ -553,12 +574,13 @@ fn print_table(report: &Value) {
         "CI",
         "Reverts",
         "Closed"
-    );
+    )?;
     for (index, week) in weeks.iter().enumerate() {
         let label = week["week"].as_str().unwrap_or_default();
         let github = &week["github"];
-        print_local(label, &week["local"]);
-        println!(
+        write_local(out, label, &week["local"])?;
+        writeln!(
+            out,
             " {:>11} {:>6} {:>7} {:>7} {:>6} {:>7} {:>6}  all",
             display_rate(&week["friction_per_10_sessions"]),
             display_count(&github["merged_prs"]),
@@ -567,30 +589,31 @@ fn print_table(report: &Value) {
             display_count(&github["ci_failed_prs"]),
             display_count(&github["reverts"]),
             display_count(&github["closed_unmerged_prs"]),
-        );
+        )?;
         for (key, group) in [("by_harness", "harness"), ("by_repository", "repo")] {
             if let Some(counts) = week[key].as_object() {
                 for (name, local) in counts {
-                    print_local("", local);
+                    write_local(out, "", local)?;
                     let name = if name.is_empty() {
                         "(outside Git)"
                     } else {
                         name
                     };
-                    println!("{:57}  {group} {name:?}", "");
+                    writeln!(out, "{:57}  {group} {name:?}", "")?;
                 }
             }
         }
         let baseline = &week["baseline"];
         if let Some(quality) = week.get("signal_quality") {
-            println!(
+            writeln!(
+                out,
                 "  {}  {} / {} / {} / {}",
                 SignalQuality::LABEL,
                 quality["hook_corrections"],
                 quality["mined_corrections"],
                 quality["overlap"],
                 quality["memory_misses"]
-            );
+            )?;
         }
         if let (Some(tokens), Some(cost)) = (
             baseline["mean_tokens"].as_f64(),
@@ -599,33 +622,38 @@ fn print_table(report: &Value) {
             let pass = baseline["pass_rate"]
                 .as_f64()
                 .map_or_else(|| "-".into(), |rate| format!("{:.1}%", rate * 100.0));
-            println!("  Baseline {pass} pass, {tokens:.1} tokens and ${cost:.4} per run");
+            writeln!(
+                out,
+                "  Baseline {pass} pass, {tokens:.1} tokens and ${cost:.4} per run"
+            )?;
         }
         if index + 1 == weeks.len() {
-            print_control(&report["control"]);
+            write_control(out, &report["control"])?;
         }
-        infinitary::print(week);
+        infinitary::write(out, week)?;
         if let Some(counts) = week["rule_counts"].as_object() {
             for (rule, count) in counts {
-                println!("  {rule}  {count}");
+                writeln!(out, "  {rule}  {count}")?;
             }
         }
     }
+    Ok(())
 }
 
-fn print_local(week: &str, counts: &Value) {
-    print!("{week:8} {:>8}", display_count(&counts["sessions"]));
+fn write_local(out: &mut impl fmt::Write, week: &str, counts: &Value) -> fmt::Result {
+    write!(out, "{week:8} {:>8}", display_count(&counts["sessions"]))?;
     for signal in ["corrections", "failure_loops", "compactions"] {
         let count = display_count(&counts[signal]);
         let rate = display_rate(&counts["per_10_sessions"][signal]);
-        print!(" {:>11}", format!("{count}/{rate}"));
+        write!(out, " {:>11}", format!("{count}/{rate}"))?;
         if signal == "corrections" {
-            print!(" {:>13}", display_count(&counts["self_mistakes"]));
+            write!(out, " {:>13}", display_count(&counts["self_mistakes"]))?;
         }
     }
     for field in ["input", "cached_input", "output"] {
-        print!(" {:>11}", display_count(&counts["tokens"][field]));
+        write!(out, " {:>11}", display_count(&counts["tokens"][field]))?;
     }
+    Ok(())
 }
 
 fn display_count(value: &Value) -> String {

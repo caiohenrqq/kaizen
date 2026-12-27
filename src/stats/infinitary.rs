@@ -7,6 +7,7 @@ use crate::{date, git, local};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::fs::{self, OpenOptions, TryLockError};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -324,7 +325,7 @@ fn origins(week: &Week, branches: &Branches, roles: &BTreeMap<String, Group>) ->
     json!({"infinitary": infinitary.origin(imported), "cli": cli.origin(local)})
 }
 
-pub(super) fn print(week: &Value) {
+pub(super) fn write(out: &mut impl fmt::Write, week: &Value) -> fmt::Result {
     if let Some(origins) = week["origins"].as_object() {
         for name in ["infinitary", "cli"] {
             let counts = &origins[name];
@@ -334,7 +335,8 @@ pub(super) fn print(week: &Value) {
                     .as_f64()
                     .map_or_else(|| "-".into(), |n| format!("{n:.0}"))
             };
-            println!(
+            writeln!(
+                out,
                 "  Origin {name:?}  merged {}, closed {}, fix-ups/PR {}, CI-failed {}, tokens/merged PR input {} output {}",
                 counts["merged_prs"],
                 counts["closed_unmerged_prs"],
@@ -342,20 +344,22 @@ pub(super) fn print(week: &Value) {
                 counts["ci_failed_prs"],
                 average("input"),
                 average("output")
-            );
+            )?;
         }
     }
     for (key, label) in GROUPS {
         for (name, group) in week["infinitary"][key].as_object().into_iter().flatten() {
             let tokens = &group["tokens"];
-            println!(
+            writeln!(
+                out,
                 "  Infinitary {label} {name:?}  records {}, tasks {}, input {}, cached {}, output {}",
                 group["calls"],
                 group["tasks"],
                 tokens["input"],
                 tokens["cached_input"],
                 tokens["output"]
-            );
+            )?;
         }
     }
+    Ok(())
 }

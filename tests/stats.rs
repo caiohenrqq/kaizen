@@ -852,3 +852,25 @@ fn unavailable_task_branches_warn_once_and_preserve_weekly_stats() {
     assert_eq!(report, expected);
     assert_eq!(warning, "");
 }
+
+#[test]
+fn a_closed_pipe_ends_the_report_quietly_but_other_write_errors_fail() {
+    let fixture = Fixture::new();
+    for args in [&["--weeks", "1"][..], &["--weeks", "1", "--json"]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = fixture.command(args).stdout(writer).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(!error.contains("panicked"), "{error}");
+
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let output = fixture.command(args).stdout(full).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains("cannot print stats: "), "{error}");
+    }
+}
