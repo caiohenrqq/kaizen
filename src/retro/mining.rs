@@ -23,6 +23,34 @@ use std::time::{Duration, SystemTime};
 
 const BATCH_BYTES: usize = 150_000;
 const RETENTION: Duration = Duration::from_hours(35 * 24);
+const READ_MARKERS: &str = "retro-read-markers.json";
+
+pub(super) type ReadMarkers = BTreeMap<String, u64>;
+
+fn load_markers(path: &Path) -> Result<ReadMarkers, String> {
+    let error =
+        |detail: &dyn std::fmt::Display| format!("cannot read {}: {detail}", path.display());
+    match fs::read_to_string(path) {
+        Ok(contents) => serde_json::from_str(&contents).map_err(|cause| error(&cause)),
+        Err(cause) if cause.kind() == ErrorKind::NotFound => Ok(ReadMarkers::new()),
+        Err(cause) => Err(error(&cause)),
+    }
+}
+
+pub(super) fn save_markers(state: &Path, updates: &ReadMarkers) -> Result<(), String> {
+    if updates.is_empty() {
+        return Ok(());
+    }
+    let path = state.join(READ_MARKERS);
+    let mut markers = load_markers(&path)?;
+    for (session, stamp) in updates {
+        let marker = markers.entry(session.clone()).or_insert(*stamp);
+        *marker = (*marker).max(*stamp);
+    }
+    let contents = serde_json::to_string(&markers)
+        .map_err(|error| format!("cannot encode {}: {error}", path.display()))?;
+    private_write(&path, &contents).map_err(|error| format!("{}: {error}", path.display()))
+}
 
 pub(super) fn prune(state: &Path) -> Result<(), String> {
     let files = match fs::read_dir(state.join("skeletons")) {
@@ -74,6 +102,12 @@ struct Source {
     checkout: Option<PathBuf>,
 }
 
+pub(super) struct Mined {
+    pub findings: Vec<Combined>,
+    pub quality: SignalQuality,
+    pub read_markers: ReadMarkers,
+}
+
 pub(super) fn mine(
     cwd: &Path,
     state: &Path,
@@ -81,7 +115,9 @@ pub(super) fn mine(
     rules: &Rules,
     evidence: &mut Evidence,
     seen: &BTreeSet<&str>,
-) -> Result<(Vec<Combined>, SignalQuality), String> {
+) -> Result<Mined, String> {
+    let previous_markers = load_markers(&state.join(READ_MARKERS))?;
+    let mut read_markers = ReadMarkers::new();
     let mut sources = BTreeMap::new();
     let mut findings = Vec::new();
     let dir = state.join("skeletons");
@@ -103,6 +139,13 @@ pub(super) fn mine(
             Err(error) if error.kind() == ErrorKind::NotFound => continue,
             Err(error) => return Err(format!("cannot read session transcript: {error}")),
         };
+        if let Some(stamp) = skeleton.newest_timestamp()
+            && previous_markers
+                .get(key)
+                .is_none_or(|&marker| stamp > marker)
+        {
+            read_markers.insert(key.clone(), stamp);
+        }
         let text = skeleton.render();
         if text.is_empty() {
             continue;
@@ -140,10 +183,9 @@ pub(super) fn mine(
     let mut valid = Vec::new();
     for item in findings {
         let source = &sources[&item.session];
-        let Some(cost) = source
-            .skeleton
-            .cost(item.lines, item.kind == FindingKind::Correction)
-        else {
+        let marker = previous_markers.get(&item.session).copied();
+        let correction = item.kind == FindingKind::Correction;
+        let Some(cost) = source.skeleton.cost(item.lines, correction, marker) else {
             continue;
         };
         if evidence.public_text(&item.summary, 120)
@@ -166,11 +208,11 @@ pub(super) fn mine(
     });
     valid.dedup_by(|(left, _), (right, _)| keys(left) == keys(right));
     retain_citations(state, &valid, &sources, evidence)?;
-    let quality = signal_quality(&valid, evidence);
-    Ok((
-        combine(cwd, &candidates(&valid, evidence, &sources), seen)?,
-        quality,
-    ))
+    Ok(Mined {
+        findings: combine(cwd, &candidates(&valid, evidence, &sources), seen)?,
+        quality: signal_quality(&valid, evidence),
+        read_markers,
+    })
 }
 
 fn candidates<'a>(

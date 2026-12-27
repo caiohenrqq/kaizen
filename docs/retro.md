@@ -63,6 +63,8 @@ Eval rows record the observed model and configuration fingerprint for each arm. 
 
 Kaizen keeps the scrubbed lines cited by validated miner findings and their session repository commit in the local `cited-evidence` directory under `$XDG_STATE_HOME/kaizen`. For older unstamped sessions it records the checkout HEAD observed at mining time when available. These files survive the 35-day cleanup of full skeletons. Qualified correction events keep their scrubbed snippets separately under local state so checkpoints can revisit the same evidence.
 
+Weekly publishing saves the latest transcript entry timestamp for each scanned session in the private `retro-read-markers.json` file. The miner still gets the full skeleton for context, and Kaizen keeps findings that cite at least one newer or undated line. Dry runs and daily previews leave the markers untouched.
+
 ## Change ledger
 
 `retro/operations.tsv` tracks retro proposals, hotfixes, and manual PRs. Hotfixes record the rule ID as both the target and the signal in the same commit as the rule edit. To record a manual change, run this from the checkout root and include the ledger edit in a topic branch PR.

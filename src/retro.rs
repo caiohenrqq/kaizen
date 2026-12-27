@@ -284,10 +284,27 @@ struct Plan {
     public_ledger: String,
     private_before: String,
     private_ledger: String,
+    read_markers: mining::ReadMarkers,
     operations_before: String,
     operations_after: String,
     issues: Vec<Issue>,
     eval_budget: f64,
+}
+
+struct PrivateUpdates {
+    ledger: Option<String>,
+    read_markers: mining::ReadMarkers,
+}
+
+fn save_private_evidence(
+    state: &Path,
+    ledger: Option<&str>,
+    read_markers: &mining::ReadMarkers,
+) -> Result<(), String> {
+    if let Some(contents) = ledger {
+        private_write(&state.join(PRIVATE_LEDGER), contents)?;
+    }
+    mining::save_markers(state, read_markers)
 }
 
 #[derive(Default)]
@@ -544,8 +561,11 @@ fn execute(
         quality.record(state, week)?;
     }
     let issues = std::mem::take(&mut plan.issues);
-    let private_ledger = (mode == Mode::Publish && plan.private_before != plan.private_ledger)
-        .then(|| std::mem::take(&mut plan.private_ledger));
+    let private = PrivateUpdates {
+        ledger: (plan.private_before != plan.private_ledger)
+            .then(|| std::mem::take(&mut plan.private_ledger)),
+        read_markers: std::mem::take(&mut plan.read_markers),
+    };
     let changes = plan.changes();
     for &(path, contents) in &changes {
         if mode != Mode::Daily || matches!(path, RULES | PROBATION) {
@@ -553,8 +573,8 @@ fn execute(
         }
     }
     if changes.is_empty() {
-        if let Some(contents) = private_ledger {
-            private_write(&state.join(PRIVATE_LEDGER), &contents)?;
+        if mode == Mode::Publish {
+            save_private_evidence(state, private.ledger.as_deref(), &private.read_markers)?;
         }
         return Ok("nothing to change".into());
     }
@@ -576,14 +596,7 @@ fn execute(
         print!("{}", checkout.diff()?);
         return Ok(format!("Dry run. {}", summary.short()));
     }
-    let tag = checkout.publish(
-        week,
-        summary,
-        &changes,
-        issues,
-        private_ledger,
-        plan.eval_budget,
-    )?;
+    let tag = checkout.publish(week, summary, &changes, issues, private, plan.eval_budget)?;
     after_publish(checkout, state, summary);
     Ok(format!("Published {tag}. {}", summary.short()))
 }
@@ -677,7 +690,11 @@ fn plan(
     let mut public_ledger = public_before.clone();
     let mut private_ledger = private_before.clone();
     let classified = classify(cwd, librarian, &rules, &evidence, summary)?;
-    let (mined, quality) = mining::mine(cwd, state, mining_program, &rules, &mut evidence, &seen)?;
+    let mining::Mined {
+        findings: mined,
+        quality,
+        read_markers,
+    } = mining::mine(cwd, state, mining_program, &rules, &mut evidence, &seen)?;
     summary.signal_quality = Some(evidence.add_signal_quality(quality)?);
     summary.mined(&mined, today, &mut public_ledger)?;
     record_classifications(
@@ -752,6 +769,7 @@ fn plan(
         public_ledger,
         private_before,
         private_ledger,
+        read_markers,
         operations_before,
         operations_after: String::new(),
         issues: Vec::new(),
