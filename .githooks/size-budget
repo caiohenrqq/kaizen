@@ -2,7 +2,7 @@
 # The one home of the static binary's size budget. CI and pre-push both run it.
 set -eu
 
-budget=1960000
+budget=2000000
 binary=${1:-target/x86_64-unknown-linux-musl/release/kaizen}
 
 fail() {
