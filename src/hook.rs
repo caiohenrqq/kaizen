@@ -113,16 +113,7 @@ fn capture(selector: &str, input: &[u8]) -> Option<()> {
         return None;
     }
 
-    // CLAUDECODE is also present in an owner Claude's own hooks. Inspect the
-    // process chain for Claude-in-Claude after the launcher clears that variable.
-    let delegated = std::env::var_os("KAIZEN_DELEGATED").is_some_and(|value| value == "1")
-        || match harness {
-            Harness::Claude => {
-                std::env::var_os("CODEX_THREAD_ID").is_some_and(|id| !id.is_empty())
-                    || nested_claude(Path::new("/proc"), std::process::id())
-            }
-            Harness::Codex => std::env::var_os("CLAUDECODE").is_some(),
-        };
+    let delegated = is_delegated(harness);
     let signal = if event == "UserPromptSubmit" && !delegated {
         prompt_signal(data["prompt"].as_str().unwrap_or_default())
     } else {
@@ -197,6 +188,27 @@ fn capture(selector: &str, input: &[u8]) -> Option<()> {
         stamp::link(&dir, harness, session, &mut record);
     }
     local::append_event(&log, &record, &mut Vec::new()).ok()
+}
+
+/// Reports whether an agent, rather than the owner, launched this session.
+///
+/// `KAIZEN_DELEGATED=1` marks a delegated session. `0` skips only the process check, so tests don't
+/// depend on what runs them.
+fn is_delegated(harness: Harness) -> bool {
+    let marker = std::env::var_os("KAIZEN_DELEGATED");
+    if marker.as_ref().is_some_and(|value| value == "1") {
+        return true;
+    }
+    match harness {
+        // CLAUDECODE is also present in an owner Claude's own hooks. Inspect the
+        // process chain for Claude-in-Claude after the launcher clears that variable.
+        Harness::Claude => {
+            std::env::var_os("CODEX_THREAD_ID").is_some_and(|id| !id.is_empty())
+                || marker.is_none_or(|value| value != "0")
+                    && nested_claude(Path::new("/proc"), std::process::id())
+        }
+        Harness::Codex => std::env::var_os("CLAUDECODE").is_some(),
+    }
 }
 
 /// Reports whether another Claude session launched this one.

@@ -11,7 +11,8 @@ struct Fixture {
     repo: PathBuf,
     claudecode: bool,
     codex_child: bool,
-    marked: bool,
+    marker: Option<&'static str>,
+    nested: bool,
 }
 
 impl Fixture {
@@ -38,7 +39,8 @@ impl Fixture {
             repo,
             claudecode: false,
             codex_child: false,
-            marked: false,
+            marker: Some("0"),
+            nested: false,
         }
     }
 
@@ -78,7 +80,16 @@ impl Fixture {
     }
 
     fn run_output(&self, args: &[&str], payload: &[u8], xdg: bool, retro: bool) -> Vec<u8> {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_kaizen"));
+        let kaizen = env!("CARGO_BIN_EXE_kaizen");
+        let mut command = if self.nested {
+            let mut command = Command::new(self.root.join("claude"));
+            command
+                .arg(self.root.join("nested.sh"))
+                .args(["outer", kaizen]);
+            command
+        } else {
+            Command::new(kaizen)
+        };
         command
             .arg("hook")
             .args(args)
@@ -102,8 +113,8 @@ impl Fixture {
         if self.codex_child {
             command.env("CODEX_THREAD_ID", "example-parent");
         }
-        if self.marked {
-            command.env("KAIZEN_DELEGATED", "1");
+        if let Some(marker) = self.marker {
+            command.env("KAIZEN_DELEGATED", marker);
         }
         let mut child = command.spawn().unwrap();
         child.stdin.take().unwrap().write_all(payload).unwrap();
@@ -521,9 +532,29 @@ fn marks_claude_under_codex_as_delegated_and_ignores_its_prompts() {
 }
 
 #[test]
+fn marks_a_nested_claude_from_the_real_process_tree() {
+    for (marker, delegated) in [(None, true), (Some("0"), false)] {
+        let mut fixture = Fixture::new();
+        fixture.nested = true;
+        fixture.marker = marker;
+        fs::copy("/bin/sh", fixture.root.join("claude")).unwrap();
+        fs::write(
+            fixture.root.join("nested.sh"),
+            include_str!("fixtures/hooks/nested.sh"),
+        )
+        .unwrap();
+        let start = "claude:SessionStart";
+        fixture.hook(start, &fixture.payload(start));
+        let log = fixture.log();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0]["delegated"] == true, delegated, "{marker:?}");
+    }
+}
+
+#[test]
 fn marks_sessions_launched_with_the_delegation_marker() {
     let mut fixture = Fixture::new();
-    fixture.marked = true;
+    fixture.marker = Some("1");
     let prompt = "codex:UserPromptSubmit";
     let mut payload = fixture.payload(prompt);
     payload["prompt"] = "No, use tabs.".into();
