@@ -36,4 +36,7 @@ fi
 if [ "${RETRO_CASE:-}" = pull-failure ] && [ "$1" = pull ]; then
     exit 1
 fi
+if [ "$1" = commit ] && [ "${FIXTURE_BLOCK_READ_MARKERS:-}" = 1 ]; then
+    mkdir "$FIXTURE_ROOT/state/kaizen/retro-read-markers.json"
+fi
 exec "$FIXTURE_GIT" "$@"

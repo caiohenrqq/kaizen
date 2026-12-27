@@ -94,6 +94,13 @@ case "$model" in
                     {items: map(
                         if $mode == "correction-classifier" then
                             []
+                        elif $mode == "reopened" then
+                            if (.skeleton | contains("owner: Reopened prompt.")) then
+                                [{session, kind: "correction", lines: [1, 1], summary: "Use the available fixture helper."},
+                                 {session, kind: "correction", lines: [1, 2], summary: "Assert the added scenario."}]
+                            else
+                                [{session, kind: "correction", lines: [1, 1], summary: "Reuse the fixture helper."}]
+                            end
                         elif $mode == "self-mistake" then
                             if .session == "claude-example-claude" then
                                 [{session, kind: "mistake", lines: [1, 1], summary: "Changed the parser incorrectly."}]

@@ -1,4 +1,7 @@
-use super::{PRIVATE_LEDGER, Summary, command, evidence::valid_hash, optional, private_write};
+use super::{
+    PrivateUpdates, Summary, command, evidence::valid_hash, mining::ReadMarkers, optional,
+    private_write, save_private_evidence,
+};
 use crate::{check, git, hotfix, release_binary};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -161,7 +164,7 @@ impl<'a> Checkout<'a> {
         summary: &Summary,
         changes: &[(&str, &str)],
         issues: Vec<Issue>,
-        private_ledger: Option<String>,
+        private: PrivateUpdates,
         baseline_budget_usd: f64,
     ) -> Result<String, String> {
         let title = format!("{RETRO_TITLE}{week}");
@@ -192,7 +195,8 @@ impl<'a> Checkout<'a> {
             highlights: summary.highlights(),
             tag_pushed: false,
             issues,
-            private_ledger,
+            private_ledger: private.ledger,
+            read_markers: private.read_markers,
             baseline_budget_usd: Some(baseline_budget_usd),
         });
         self.save()?;
@@ -294,15 +298,20 @@ impl<'a> Checkout<'a> {
     }
 
     fn finish(&mut self) -> Result<String, String> {
-        if let Some(contents) = &self.state()?.private_ledger {
-            private_write(
-                &self.journal_path()?.with_file_name(PRIVATE_LEDGER),
-                contents,
+        let journal = self.state()?;
+        if journal.private_ledger.is_some() || !journal.read_markers.is_empty() {
+            let state = self
+                .journal_path()?
+                .parent()
+                .ok_or("publish record has no state directory")?;
+            save_private_evidence(
+                state,
+                journal.private_ledger.as_deref(),
+                &journal.read_markers,
             )?;
-            self.journal
-                .as_mut()
-                .ok_or("missing publish state")?
-                .private_ledger = None;
+            let journal = self.journal.as_mut().ok_or("missing publish state")?;
+            journal.private_ledger = None;
+            journal.read_markers.clear();
             self.save()?;
         }
         let retro = self.merge(Stage::Retro)?;
@@ -641,6 +650,8 @@ struct PublishState {
     issues: Vec<Issue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     private_ledger: Option<String>,
+    #[serde(default, skip_serializing_if = "ReadMarkers::is_empty")]
+    read_markers: ReadMarkers,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     baseline_budget_usd: Option<f64>,
 }

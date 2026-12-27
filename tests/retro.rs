@@ -1772,6 +1772,151 @@ fn mining_codex(f: &Fixture, session: &str) -> PathBuf {
     codex_home
 }
 
+const READ_MARKERS: &str = "retro-read-markers.json";
+const FIRST_READ_STAMP: u64 = 1_767_225_600_000;
+
+fn reopened_transcript(f: &Fixture) -> PathBuf {
+    let projects = f.root.join("home/.claude/projects/example");
+    fs::create_dir_all(&projects).unwrap();
+    projects.join("reopened.jsonl")
+}
+
+fn reopened_end(f: &Fixture, timestamp: u64) {
+    f.log(
+        &json!({"timestamp":timestamp, "signal":"session_end", "harness":"claude",
+                  "session_id":"reopened"}),
+    );
+}
+
+fn original_transcript(f: &Fixture) -> PathBuf {
+    let transcript = reopened_transcript(f);
+    fs::write(
+        &transcript,
+        "{\"type\":\"user\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"content\":\"Original prompt.\"}}\n",
+    )
+    .unwrap();
+    transcript
+}
+
+#[test]
+fn counts_only_new_findings_when_a_published_session_reopens() {
+    let first = Fixture::new();
+    let transcript = original_transcript(&first);
+    let end = unix_time_ms();
+    reopened_end(&first, end);
+    success(first.retro("reopened", &["--dry-run"]));
+    success(first.daily("reopened", "2026-12-03"));
+    assert!(!first.state.join(READ_MARKERS).exists());
+    success(first.retro("reopened", &[]));
+    let ledger = first.remote(&["show", &format!("main:{LEDGER}")]);
+    assert!(ledger.contains("Reuse the fixture helper."));
+    assert_eq!(first.signal_quality_events()[0]["mined_corrections"], 1);
+    let markers = first.state.join(READ_MARKERS);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&markers).unwrap()).unwrap(),
+        json!({"claude-reopened": FIRST_READ_STAMP})
+    );
+    assert_eq!(
+        fs::metadata(&markers).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // Set up the next weekly run with the previous week's ledger and local state.
+    let next = Fixture::new();
+    next.write(LEDGER, &ledger);
+    next.commit("chore(retro): weekly retro 2000-W01", &days_ago(0));
+    fs::copy(markers, next.state.join(READ_MARKERS)).unwrap();
+    let reopened = reopened_transcript(&next);
+    fs::copy(transcript, &reopened).unwrap();
+    writeln!(
+        OpenOptions::new().append(true).open(reopened).unwrap(),
+        "{}",
+        json!({"type":"user", "timestamp":"2026-01-01T00:00:01Z",
+               "message":{"content":"Reopened prompt."}})
+    )
+    .unwrap();
+    reopened_end(&next, end);
+    reopened_end(&next, unix_time_ms());
+    success(next.retro("reopened", &[]));
+    let ledger = next.remote(&["show", &format!("main:{LEDGER}")]);
+    assert!(ledger.contains("Assert the added scenario."));
+    assert_eq!(ledger.matches("\tmined_correction\t").count(), 2);
+    assert_eq!(next.signal_quality_events()[0]["mined_corrections"], 1);
+    assert!(
+        !next
+            .state
+            .join("cited-evidence/claude-reopened-1-1.json")
+            .exists()
+    );
+    assert!(
+        next.state
+            .join("cited-evidence/claude-reopened-1-2.json")
+            .is_file()
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(
+            &fs::read(next.state.join(READ_MARKERS)).unwrap()
+        )
+        .unwrap(),
+        json!({"claude-reopened": FIRST_READ_STAMP + 1_000})
+    );
+}
+
+#[test]
+fn resumes_saving_read_markers_from_the_publish_journal() {
+    let f = Fixture::new();
+    original_transcript(&f);
+    reopened_end(&f, unix_time_ms());
+    failure(
+        f.retro_command("reopened", &[])
+            .env("FIXTURE_BLOCK_READ_MARKERS", "1")
+            .output()
+            .unwrap(),
+        "cannot read ",
+    );
+    let markers = f.state.join(READ_MARKERS);
+    fs::remove_dir(&markers).unwrap();
+    assert_eq!(
+        f.publish_state()["read_markers"],
+        json!({"claude-reopened": FIRST_READ_STAMP})
+    );
+    assert!(!f.root.join("pr-1.md").exists());
+    success(f.retro("reopened", &["--dry-run"]));
+    assert!(!markers.exists());
+    success(f.retro("reopened", &[]));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(markers).unwrap()).unwrap(),
+        json!({"claude-reopened": FIRST_READ_STAMP})
+    );
+    assert!(f.publish_state().get("read_markers").is_none());
+    assert!(
+        f.remote(&["show", &format!("main:{LEDGER}")])
+            .contains("Reuse the fixture helper.")
+    );
+}
+
+#[test]
+fn saves_read_markers_when_the_retro_has_no_changes() {
+    let f = Fixture::new();
+    fs::write(
+        reopened_transcript(&f),
+        "{\"type\":\"system\",\"timestamp\":\"2026-01-01T00:00:00Z\"}\n",
+    )
+    .unwrap();
+    reopened_end(&f, unix_time_ms());
+    let markers = f.state.join(READ_MARKERS);
+    fs::write(&markers, "").unwrap();
+    failure(f.retro("empty", &[]), "retro-read-markers.json:");
+    fs::remove_file(&markers).unwrap();
+    success(f.retro("empty", &[]));
+    assert!(f.summary().1.contains("nothing to change"));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(markers).unwrap()).unwrap(),
+        json!({"claude-reopened": FIRST_READ_STAMP})
+    );
+    f.assert_no_publish();
+}
+
 #[test]
 fn reports_weekly_signal_quality_and_keeps_preview_counts_ephemeral() {
     let f = Fixture::new();

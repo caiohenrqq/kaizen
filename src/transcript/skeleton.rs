@@ -1,5 +1,5 @@
 use super::{claude_entries, claude_usage, codex_usage, entries, prompt};
-use crate::{hook::Harness, local::Tokens, scrub};
+use crate::{date, hook::Harness, local::Tokens, scrub};
 use serde_json::Value;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -19,10 +19,13 @@ pub(crate) struct Skeleton {
     tail_bytes: usize,
     next: usize,
     turns: Vec<(String, usize)>,
+    entry_timestamp: Option<u64>,
+    newest_timestamp: Option<u64>,
 }
 
 struct Line {
     number: usize,
+    timestamp: Option<u64>,
     content: Content,
     bytes: usize,
 }
@@ -42,11 +45,24 @@ impl Skeleton {
         let mut reader = Extractor::default();
         match harness {
             Harness::Claude => claude_entries(path, &mut |entry, subagent| {
+                reader.skeleton.observe_timestamp(entry);
                 reader.claude(entry, subagent, seen);
             })?,
-            Harness::Codex => entries(path, &mut |entry| reader.codex(entry, seen))?,
+            Harness::Codex => entries(path, &mut |entry| {
+                reader.skeleton.observe_timestamp(entry);
+                reader.codex(entry, seen);
+            })?,
         }
         Ok(reader.skeleton)
+    }
+
+    fn observe_timestamp(&mut self, entry: &Value) {
+        self.entry_timestamp = entry["timestamp"].as_str().and_then(date::parse_utc_time);
+        self.newest_timestamp = self.newest_timestamp.max(self.entry_timestamp);
+    }
+
+    pub(crate) fn newest_timestamp(&self) -> Option<u64> {
+        self.newest_timestamp
     }
 
     pub(crate) fn turn_contains(
@@ -107,13 +123,19 @@ impl Skeleton {
         output
     }
 
-    /// An evidence range must have both endpoints and include only retained lines.
-    pub(crate) fn cost(&self, [first, last]: [usize; 2], correction: bool) -> Option<(u64, u64)> {
+    /// Return costs for a complete retained range that cites at least one unread line.
+    pub(crate) fn cost(
+        &self,
+        [first, last]: [usize; 2],
+        correction: bool,
+        marker: Option<u64>,
+    ) -> Option<(u64, u64)> {
         if first == 0 || last < first {
             return None;
         }
         let mut next = first;
         let (mut tools, mut tokens, mut owner) = (0, 0_u64, false);
+        let mut unread = false;
         for line in self
             .lines()
             .filter(|line| (first..=last).contains(&line.number))
@@ -122,6 +144,7 @@ impl Skeleton {
                 return None;
             }
             next += 1;
+            unread |= line.timestamp.is_none_or(|stamp| Some(stamp) > marker);
             match &line.content {
                 Content::Tool(_) => tools += 1,
                 Content::Tokens(count) => tokens = tokens.saturating_add(count.get()),
@@ -132,7 +155,7 @@ impl Skeleton {
                 }
             }
         }
-        (next > last && (!correction || owner)).then_some((tools, tokens))
+        (next > last && unread && (!correction || owner)).then_some((tools, tokens))
     }
 
     fn push(&mut self, make_content: impl FnOnce(usize) -> Content) {
@@ -147,6 +170,7 @@ impl Skeleton {
             };
         let line = Line {
             number: self.next,
+            timestamp: self.entry_timestamp,
             content,
             bytes,
         };
@@ -456,6 +480,10 @@ pub(super) fn owner_text(mut raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{LINE_LIMIT, Skeleton, owner_text};
+    use crate::{hook::Harness, local::Scratch, transcript::PromptDedup};
+    use serde_json::json;
+    use std::fs;
+    use std::io::Write;
 
     #[test]
     fn suppresses_nested_and_incomplete_wrappers() {
@@ -470,7 +498,9 @@ mod tests {
     fn keeps_numbered_ends_with_character_and_byte_limits() {
         let mut skeleton = Skeleton::default();
         let long = "é".repeat(400);
-        for _ in 0..200 {
+        for number in 1..=200 {
+            let timestamp = (number == 100).then_some("2026-01-01T00:00:00Z");
+            skeleton.observe_timestamp(&json!({"timestamp": timestamp}));
             skeleton.text("owner", &long);
         }
         let text = skeleton.render();
@@ -483,6 +513,49 @@ mod tests {
                 .is_some_and(|line| line.starts_with("200 owner: "))
         );
         assert!(!text.lines().any(|line| line.starts_with("100 owner: ")));
-        assert_eq!(skeleton.cost([1, 200], false), None);
+        assert_eq!(skeleton.cost([1, 200], false, None), None);
+        assert_eq!(skeleton.newest_timestamp(), Some(1_767_225_600_000));
+    }
+
+    #[test]
+    fn reopening_moves_subagent_lines_but_preserves_their_read_status() {
+        let scratch = Scratch::new(&std::env::temp_dir()).unwrap();
+        let path = scratch.0.join("session.jsonl");
+        let subagents = path.with_extension("").join("subagents");
+        fs::create_dir_all(&subagents).unwrap();
+        fs::write(
+            subagents.join("worker.jsonl"),
+            r#"{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"example"}}]}}"#,
+        )
+        .unwrap();
+        let mut main = fs::File::create(&path).unwrap();
+        main.write_all(
+            br#"{"type":"user","timestamp":"2026-01-01T00:00:00Z","message":{"content":"Initial prompt."}}
+"#,
+        ).unwrap();
+        let read = || Skeleton::read(&path, Harness::Claude, &mut PromptDedup::default()).unwrap();
+        let first = read();
+        let marker = first.newest_timestamp().unwrap();
+        assert_eq!(marker, 1_767_225_601_000);
+        assert!(first.render_range([2, 2]).starts_with("2 tool:"));
+
+        for (timestamp, content) in [
+            (Some("2026-01-01T00:00:02Z"), "Later prompt."),
+            (None, "Undated prompt."),
+        ] {
+            writeln!(
+                main,
+                "{}",
+                json!({"type":"user","timestamp":timestamp,"message":{"content":content}})
+            )
+            .unwrap();
+        }
+        let reopened = read();
+        assert!(reopened.render_range([4, 4]).starts_with("4 tool:"));
+        let cost = |line| reopened.cost([line, line], false, Some(marker));
+        assert_eq!(cost(1), None);
+        assert_eq!(cost(2), Some((0, 0)));
+        assert_eq!(cost(3), Some((0, 0)));
+        assert_eq!(cost(4), None);
     }
 }
