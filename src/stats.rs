@@ -164,11 +164,19 @@ struct Week {
     signal_quality: Option<SignalQuality>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum GitHub {
+    #[default]
+    Disabled,
+    Counted,
+    Unavailable,
+}
+
 pub(crate) struct Report {
     first: u64,
     today: u64,
     weeks: Vec<Week>,
-    has_github: bool,
+    github: GitHub,
     qualified_corrections: bool,
     control: Option<Value>,
     has_ledger: bool,
@@ -191,7 +199,7 @@ impl Report {
                     ..Week::default()
                 })
                 .collect(),
-            has_github: false,
+            github: GitHub::default(),
             qualified_corrections: false,
             control: None,
             has_ledger: false,
@@ -221,12 +229,13 @@ impl Report {
                     "local": week.local.json(),
                     "by_harness": grouped(&week.by_harness),
                     "by_repository": grouped(&week.by_repository),
-                    "github": self.has_github.then(|| week.github.json()),
-                    "friction_per_10_sessions": ratio(10.0 * (
+                    "github": (self.github == GitHub::Counted).then(|| week.github.json()),
+                    // Local friction alone would look like an improvement.
+                    "friction_per_10_sessions": (self.github != GitHub::Unavailable).then(|| ratio(10.0 * (
                         f64::from(week.local.failure_loops)
                         + f64::from(if self.qualified_corrections { week.local.classifier_corrections } else { 0 })
                         + f64::from(week.github.ci_failed_prs) + f64::from(week.github.reverts)
-                    ), week.local.sessions),
+                    ), week.local.sessions)),
                 });
                 if let Some(usage) = week.infinitary {
                     value["infinitary"] = usage;
@@ -291,10 +300,14 @@ pub(crate) fn run(options: &Options) -> Result<(), String> {
         options.weeks,
         Path::new("."),
         &state,
-        &repos,
+        &BTreeSet::new(),
         std::iter::empty(),
         |_, _, _| Ok(()),
     )?;
+    report.github = github::collect(&repos, &mut report).unwrap_or_else(|error| {
+        eprintln!("GitHub counts are left out: {error}");
+        GitHub::Unavailable
+    });
     infinitary::attach(&mut report, &state);
     let output = report.into_json();
     let text = if options.json {
@@ -321,6 +334,7 @@ fn print(text: &str) -> Result<(), String> {
     }
 }
 
+/// Fails when GitHub does, so that a retro never publishes incomplete counts.
 pub(crate) fn report<'a>(
     today: u64,
     weeks: usize,
@@ -376,7 +390,7 @@ pub(crate) fn report<'a>(
             week.baseline = rows;
         }
     }
-    report.has_github = github::collect(repos, &mut report)?;
+    report.github = github::collect(repos, &mut report)?;
     Ok(report)
 }
 

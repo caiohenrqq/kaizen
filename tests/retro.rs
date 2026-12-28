@@ -908,6 +908,19 @@ fn rejects_matching_phrases_configured_repo_names_and_git_email() {
 }
 
 #[test]
+fn a_github_failure_stops_the_retro_before_it_publishes() {
+    let f = Fixture::new();
+    f.evidence();
+    fs::write(
+        f.root.join("config/kaizen/config.toml"),
+        "repos = [\"example/project\"]\n",
+    )
+    .unwrap();
+    failure(f.retro("stats-limited", &[]), "API rate limit exceeded");
+    f.assert_no_publish();
+}
+
+#[test]
 fn rejects_links_and_headings_but_accepts_backticks_in_rule_text() {
     let f = Fixture::new();
     f.evidence();
