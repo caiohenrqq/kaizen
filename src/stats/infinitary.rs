@@ -2,7 +2,7 @@
 //! kaizen's hooks, so `kaizen stats` copies them from Infinitary's database.
 //! Only `stats` calls this: retro publishes from its report.
 
-use super::{Report, Week, display_rate, github};
+use super::{GitHub, Report, Week, display_rate, github};
 use crate::{date, git, local};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -118,7 +118,7 @@ pub(super) fn attach(report: &mut Report, state: &Path) {
     let database = database.as_deref().filter(|path| path.is_file());
     let records = import(state, database);
     // Without Infinitary every PR is a CLI PR, so the split would only repeat `github`.
-    let branches = if report.has_github && database.is_some() && records.is_ok() {
+    let branches = if report.github == GitHub::Counted && database.is_some() && records.is_ok() {
         match read_branches(database) {
             Ok(tasks) => Some(tasks),
             Err(error) => {

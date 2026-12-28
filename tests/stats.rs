@@ -874,3 +874,29 @@ fn a_closed_pipe_ends_the_report_quietly_but_other_write_errors_fail() {
         assert!(error.contains("cannot print stats: "), "{error}");
     }
 }
+
+#[test]
+fn a_github_failure_on_any_page_keeps_only_the_local_counts() {
+    let fixture = Fixture::new();
+    fixture.with_events();
+    let mut expected: Value =
+        serde_json::from_slice(&fixture.run(&["--json", "--weeks", "3"]).stdout).unwrap();
+    for week in expected["weeks"].as_array_mut().unwrap() {
+        week["friction_per_10_sessions"] = Value::Null;
+    }
+    fixture.with_github();
+    for page in ["github-next.json", "github.json"] {
+        fs::remove_file(fixture.root.join(page)).unwrap();
+        let output = fixture.run(&["--json", "--weeks", "3"]);
+        assert!(output.status.success(), "{output:?}");
+        let warning = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            warning.starts_with("GitHub counts are left out: GitHub sample-owner/sample-repo: "),
+            "{warning}"
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report, expected);
+    }
+    let table = String::from_utf8(fixture.run(&["--weeks", "3"]).stdout).unwrap();
+    assert!(table.contains("sample-repo"), "{table}");
+}

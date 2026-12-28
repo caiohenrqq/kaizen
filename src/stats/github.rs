@@ -1,4 +1,4 @@
-use super::{Report, ratio};
+use super::{GitHub, Report, ratio};
 use crate::{date, git, local};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -141,12 +141,16 @@ impl Counts {
 pub(super) fn collect(
     repos: &BTreeSet<(String, String)>,
     report: &mut Report,
-) -> Result<bool, String> {
+) -> Result<GitHub, String> {
     for (owner, name) in repos {
         collect_repo(report, owner, name)
             .map_err(|error| format!("GitHub {owner}/{name}: {error}"))?;
     }
-    Ok(!repos.is_empty())
+    Ok(if repos.is_empty() {
+        GitHub::Disabled
+    } else {
+        GitHub::Counted
+    })
 }
 
 pub(super) fn read_repos(path: &Path) -> Result<BTreeSet<(String, String)>, String> {

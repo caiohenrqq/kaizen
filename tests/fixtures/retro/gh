@@ -6,6 +6,10 @@ case "$1" in
     release|attestation) exec "$FIXTURE_ROOT/bin/release-gh" "$@" ;;
     api)
         if [ "$2" = graphql ]; then
+            if [ "${RETRO_CASE:-}" = stats-limited ]; then
+                echo 'API rate limit exceeded' >&2
+                exit 1
+            fi
             echo '{"data":{"repository":{"pullRequests":{"nodes":[],"pageInfo":{"hasNextPage":false}},"defaultBranchRef":null}}}'
             exit
         fi
